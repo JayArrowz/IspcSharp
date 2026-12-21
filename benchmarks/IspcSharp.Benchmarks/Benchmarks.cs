@@ -9,6 +9,12 @@ public static class Program
     public static void Main(string[] args)
     {
         PrintEnvironmentBanner();
+        if (args is ["--lookup-pairs", string path])
+        {
+            CoherentLookupBench.WritePairs(path);
+            return;
+        }
+
         _ = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
     }
 

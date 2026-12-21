@@ -176,6 +176,31 @@ public class FeatureTests
         Assert.Equal(-1, Memory.Gather(table, keys, new int[1024], -1, 1000));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(129)]
+    public void CoherentSamplingRespectsPartialBlocksAndInteriorKeys(int tailGangs)
+    {
+        const int Start = 5;
+        int w = VInt.LaneCount;
+        int end = Start + 32768 + (w * tailGangs);
+        int[] table = [17, -43, 25];
+        int[] keys = new int[end];
+        int[] output = new int[end];
+        // All endpoints agree, but the interiors in the second half differ.
+        for (int i = Start + 16384; i < end; i += w)
+            keys[i + 1] = 2;
+        Assert.Equal(end, Memory.GatherCoherent(table, keys, output, Start, end));
+        Assert.All(output.Take(Start), value => Assert.Equal(0, value));
+        Assert.Equal(keys.Skip(Start).Select(k => table[k]), output.Skip(Start));
+        keys[end - 2] = -1;
+        _ = Assert.Throws<IndexOutOfRangeException>(() => Memory.GatherCoherent(table, keys, output, Start, end));
+    }
+
     [Fact]
     public void LookupBlocksVerifyAllLanesAndRespectOffsets()
     {

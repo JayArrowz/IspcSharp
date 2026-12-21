@@ -58,6 +58,8 @@ jobs:
             label: windows-x64
           - os: macos-latest
             label: macos-arm64-neon
+          - os: macos-15-intel
+            label: macos-x64-intel
 
     runs-on: ${{ matrix.os }}
 
@@ -71,6 +73,13 @@ jobs:
             10.0.x
             11.0.x
 
+      - name: Verify Intel hardware and test the library
+        if: matrix.label == 'macos-x64-intel'
+        run: |
+          sysctl -n machdep.cpu.brand_string
+          test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
+          dotnet test tests/IspcSharp.Tests/IspcSharp.Tests.csproj -c Release --nologo
+
       - name: Run benchmarks
         run: >
           dotnet run
@@ -79,6 +88,13 @@ jobs:
           --
           --filter '*'
           --job short
+
+      - name: Compare lookups on the same arrays
+        env:
+          DOTNET_TieredCompilation: "0"
+        run: >
+          dotnet run -c Release --no-build --project benchmarks/IspcSharp.Benchmarks
+          -- --lookup-pairs BenchmarkDotNet.Artifacts/results/lookup-pairs.csv
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@v7
@@ -114,6 +130,16 @@ jobs:
           --job short
           --artifacts BenchmarkDotNet.Artifacts.NoAvx512
 
+      - name: Compare lookups on the same arrays (AVX-512 disabled)
+        if: steps.isa.outputs.avx512 == 'true'
+        env:
+          DOTNET_TieredCompilation: "0"
+          DOTNET_EnableAVX512: "0"
+          DOTNET_EnableAVX10v1: "0"
+        run: >
+          dotnet run -c Release --no-build --project benchmarks/IspcSharp.Benchmarks
+          -- --lookup-pairs BenchmarkDotNet.Artifacts.NoAvx512/results/lookup-pairs.csv
+
       - name: Upload benchmark results (AVX-512 disabled)
         if: steps.isa.outputs.avx512 == 'true'
         uses: actions/upload-artifact@v7
@@ -147,8 +173,8 @@ jobs:
       # Run it locally the same way against a folder of downloaded artifacts.
       - name: Build comparison report
         run: |
-          for runner in linux-x64 windows-x64 macos-arm64-neon; do
-            test -d "benchmark-results/benchmark-results-$runner"
+          for runner in linux-x64 windows-x64 macos-arm64-neon macos-x64-intel; do
+            test -s "benchmark-results/benchmark-results-$runner/lookup-pairs.csv"
           done
           python3 .github/scripts/benchmark_report.py benchmark-results benchmark-summary.md
 

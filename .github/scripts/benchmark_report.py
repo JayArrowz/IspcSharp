@@ -16,8 +16,10 @@ Standard library only, so it runs on a bare GitHub runner.
 
 from __future__ import annotations
 
+import csv
 import math
 import re
+import statistics
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -85,6 +87,7 @@ class Runner:
     jit: str = "?"
     # results[(bench, params)][method] = Measurement
     results: dict = field(default_factory=lambda: defaultdict(dict))
+    lookup_pairs: dict[int, list[float]] = field(default_factory=lambda: defaultdict(list))
 
 
 def parse_time(cell: str) -> float | None:
@@ -170,6 +173,19 @@ def load(root: Path) -> list[Runner]:
         runner = Runner(d.name.replace("benchmark-results-", ""))
         for md in sorted(d.rglob("*-report-github.md")):
             parse_report(md, runner)
+        pairs = d / "lookup-pairs.csv"
+        if pairs.exists():
+            with pairs.open(encoding="utf-8-sig", newline="") as f:
+                for sample in csv.DictReader(f):
+                    percent = int(sample["SharedPercent"])
+                    plain, hinted = float(sample["GatherUs"]), float(sample["CoherentUs"])
+                    if not (0 < plain < math.inf and 0 < hinted < math.inf):
+                        raise ValueError(f"Invalid lookup pair in {pairs}")
+                    runner.lookup_pairs[percent].append(plain / hinted)
+            expected = {int(dict(params)["SharedPercent"]) for bench, params in runner.results
+                        if bench == "CoherentLookup"}
+            if not expected or runner.lookup_pairs.keys() != expected:
+                raise ValueError(f"Incomplete lookup pairs in {pairs}")
         if not runner.results:
             raise ValueError(f"No results found in {d}")
         for key, row in runner.results.items():
@@ -326,6 +342,23 @@ def build(runners: list[Runner]) -> str:
         cells = [f"{bar(v, smax)} **{fmt_speedup(v)}**" + (" ⚠️" if v < 1 else "") if v else "–" for v in row]
         out.append(f"| {name} | " + " | ".join(cells) + " |")
     out.append("")
+
+    if any(r.lookup_pairs for r in runners):
+        out += [
+            "## Paired coherent lookups", "",
+            "Each pair times ordinary gather and the coherent hint on the same arrays in alternating order. "
+            "The table shows the median of gather time divided by hinted time across seeds and pairs "
+            "with tiered compilation disabled. Values above 1× favor the hint. "
+            "The separate BenchmarkDotNet launches are shown below under Coherent vs Gather.", "",
+            "| Shared groups | " + " | ".join(labels) + " |", "|---|" + "---|" * len(labels),
+        ]
+        for percent in sorted({p for r in runners for p in r.lookup_pairs}):
+            cells = []
+            for r in runners:
+                ratios = r.lookup_pairs.get(percent)
+                cells.append(f"{statistics.median(ratios):.3f}×" if ratios else "–")
+            out.append(f"| {percent}% | " + " | ".join(cells) + " |")
+        out.append("")
 
     # --- AVX-512 on vs off -------------------------------------------------------------------
     # Both passes ran on the same machine in the same job, so here raw times ARE comparable.

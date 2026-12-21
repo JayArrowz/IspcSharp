@@ -30,7 +30,7 @@ The .NET JIT auto-vectorizes almost nothing beyond trivial loops. Hardware intri
 
 See the [SIMD feature benchmarks](benchmarks/FeatureResults.md) for single-core comparisons of filtering, shared lookups, branches, paired trig, compact tiles and unsigned arithmetic.
 
-The [latest CI benchmark report] compares Linux x64, Windows x64 and macOS ARM64 (Apple Silicon / NEON). Run CI manually on `main` or include `[benchmarks]` in the head commit pushed to `main` to refresh this link after the combined report is published.
+The [latest CI benchmark report] compares Linux x64, Windows x64, Intel macOS and Apple Silicon. It includes paired lookup timings on the same arrays alongside the separate BenchmarkDotNet launches. Run CI manually on `main` or include `[benchmarks]` in the head commit pushed to `main` to refresh this link after the combined report is published.
 
 [latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/50879539702/attempts/1#summary-157059405156
 
@@ -392,7 +392,7 @@ Simple comparisons on contiguous float or int inputs start by combining four gan
 - `Memory.PackedStoreActive(output, offset, values, mask)` returns the count written. `Memory.PackedLoadActive(input, offset, mask)` expands that many consecutive elements into the selected lanes of a `VFloat` or `VInt`. Inactive lanes are zero. Advance the read offset by `mask.CountActive()`.
 - `Lanes.ExclusiveScanAdd(values, mask)` gives each float or int lane the sum of earlier active values. `ExclusiveScanOr` and `ExclusiveScanAnd` work on integers with identities 0 and -1. Carry the gang total separately for a scan across gangs.
 - `Reduce.Equal(values, mask, out var shared)` tests active lanes across the six primitive vector types. An empty mask returns false. Only use the output on success.
-- Use `output[i] = table[Spmd.CoherentIndex(indices[i])];` for float or int lookups when keys often repeat across a whole gang. On eight-lane AVX2, direct unmasked lookups sample blocks of up to 4,096 keys. Mixed blocks use bounds-checked hardware gathers. For mostly shared blocks the generator checks each gang for a common key before broadcasting. Masked lookups check only active lanes.
+- Use `output[i] = table[Spmd.CoherentIndex(indices[i])];` for float or int lookups when keys often repeat across a whole gang. Direct unmasked lookups sample blocks of up to 32,768 keys. After three mixed groups they switch to the ordinary gather loop. Otherwise they sample whole groups in both halves of the block. The broadcast path verifies every key before reusing a value. Masked lookups check only active lanes.
 - `foreach (int lane in Spmd.ForeachActive(mask))` visits active lanes in order. `foreach (var (key, group) in Spmd.ForeachUnique(keys, mask))` visits each active integer key once in first-occurrence order. Both are allocation-free runtime enumerators.
 - `Lanes.Shuffle(a, b, indices)` indexes the concatenation of two float, int, byte or short vectors. Out-of-range lanes become zero.
 - `VectorMath.SinCos(x)` returns a sine/cosine pair with one range reduction for `VFloat` or `VDouble`. The generator recognizes adjacent local declarations calling sine and cosine on identical expressions, in either order, and their direct product.

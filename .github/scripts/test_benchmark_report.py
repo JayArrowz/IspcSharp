@@ -59,6 +59,21 @@ class BenchmarkReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No complete benchmark job"):
             report.load(self.root)
 
+    def test_paired_lookup_median_is_separate_from_benchmark_means(self):
+        self.write("CoherentLookup", "| Gather | Short | 3 | 0 | 1 ms | 0 ns |\n"
+                                     "| Coherent | Short | 3 | 0 | 2 ms | 0 ns |\n")
+        path = self.runner / "IspcSharp.Benchmarks.CoherentLookupBench-report-github.md"
+        path.write_text(path.read_text().replace("| N |", "| SharedPercent |"))
+        pairs = self.runner / "lookup-pairs.csv"
+        header = "SharedPercent,Seed,Pair,GatherUs,CoherentUs\n"
+        pairs.write_text(header + "0,42,0,100,50\n0,42,1,110,100\n0,42,2,1,100\n")
+        text = report.build(report.load(self.root))
+        self.assertIn("| 0% | 1.100× |", text)
+        self.assertIn("0.50× ⚠️", text)
+        pairs.write_text(header + "0,42,0,1,0\n")
+        with self.assertRaisesRegex(ValueError, "Invalid lookup pair"):
+            report.load(self.root)
+
     def test_invalid_results_cannot_publish_a_partial_report(self):
         for bad in ("", "| GeneratedSimd | Short | 3 | 42 | NA | NA |\n",
                     "| GeneratedSimd | Short | 3 | 42 | 1 ms | 0 ns |\n"):

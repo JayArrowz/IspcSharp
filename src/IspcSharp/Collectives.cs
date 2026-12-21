@@ -156,66 +156,104 @@ public static partial class Memory
         while (i < end)
         {
             int stop = i + Math.Min(32768, end - i);
-            if (coherent && MostlyShared(keys, i, stop))
+            if (coherent && MostlyShared(ref input, i, stop))
             {
                 fixed (int* ptr = source)
                 {
-                    for (; i < stop; i += width)
+                    for (; i <= stop - (2 * width); i += 2 * width)
+                    {
+                        var lo = new VInt(Vector.LoadUnsafe(ref input, (uint)i));
+                        var hi = new VInt(Vector.LoadUnsafe(ref input, (uint)(i + width)));
+                        var a = LookupShared(source, ptr, lo);
+                        var b = LookupShared(source, ptr, hi);
+                        Vector.StoreUnsafe(a, ref dest, (uint)i);
+                        Vector.StoreUnsafe(b, ref dest, (uint)(i + width));
+                    }
+
+                    if (i < stop)
                     {
                         var k = new VInt(Vector.LoadUnsafe(ref input, (uint)i));
-                        Vector<int> values;
-                        if (Reduce.Equal(k, out int key))
-                        {
-                            values = new Vector<int>(source[key]);
-                        }
-                        else if (Avx2.IsSupported && width == 8)
-                        {
-                            CheckGatherIndices(k, VMask.All, source.Length);
-                            values = Avx2.GatherVector256(ptr, k.V.AsVector256(), 4).AsVector();
-                        }
-                        else
-                        {
-                            values = Gather(source, k).V;
-                        }
-
-                        Vector.StoreUnsafe(values, ref dest, (uint)i);
+                        Vector.StoreUnsafe(LookupShared(source, ptr, k), ref dest, (uint)i);
+                        i = stop;
                     }
                 }
             }
             else
             {
-                // Independent reads expose memory parallelism on large tables.
-                // Only sequential accesses have been validated above. Every
-                // indirect access still uses the span's own bounds check.
-                for (; i < stop; i += 4)
-                {
-                    int a = source[Unsafe.Add(ref input, i)];
-                    int b = source[Unsafe.Add(ref input, i + 1)];
-                    int c = source[Unsafe.Add(ref input, i + 2)];
-                    int d = source[Unsafe.Add(ref input, i + 3)];
-                    Vector128.Create(a, b, c, d).StoreUnsafe(ref dest, (uint)i);
-                }
+                LookupIndependent(source, ref input, ref dest, i, stop);
+                i = stop;
             }
         }
 
         return i;
     }
 
-    private static bool MostlyShared(ReadOnlySpan<int> keys, int start, int stop)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe Vector<int> LookupShared(ReadOnlySpan<int> source, int* ptr, VInt keys)
     {
-        // Sampling only selects a loop. Every broadcast verifies every key.
-        int width = VInt.LaneCount;
-        int groups = Math.Min(128, (stop - start) / width);
-        int changes = 0;
-        for (int j = 0; j < groups; j++)
+        if (Reduce.Equal(keys, out int key))
+            return new Vector<int>(source[key]);
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
         {
-            int i = start + (j * width);
-            changes += keys[i] != keys[i + width - 1] ? 1 : 0;
+            CheckGatherIndices(keys, VMask.All, source.Length);
+            return Avx2.GatherVector256(ptr, keys.V.AsVector256(), 4).AsVector();
         }
 
-        // Four lanes save fewer loads per broadcast. Favor independent
-        // reads unless virtually every group shares a key.
-        return changes <= (width == 4 ? groups / 32 : groups / 6);
+        return Gather(source, keys).V;
+    }
+
+    // Both ordinary gathers and mixed coherent blocks use this exact loop.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void LookupIndependent(ReadOnlySpan<int> source, ref int input, ref int dest, int start, int stop)
+    {
+        // Independent reads expose memory parallelism on large tables.
+        // Only sequential accesses have been validated above. Every
+        // indirect access still uses the span's own bounds check.
+        for (nint i = start; i < stop; i += 4)
+        {
+            int a = source[Unsafe.Add(ref input, i)];
+            int b = source[Unsafe.Add(ref input, i + 1)];
+            int c = source[Unsafe.Add(ref input, i + 2)];
+            int d = source[Unsafe.Add(ref input, i + 3)];
+            Vector128.Create(a, b, c, d).StoreUnsafe(ref dest, (nuint)i);
+        }
+    }
+
+    // The caller validated the complete range and rounded it to full gangs.
+    // This is only a dispatch decision. The broadcast loop rechecks every key.
+    private static bool MostlyShared(ref int input, int start, int stop)
+    {
+        int width = VInt.LaneCount;
+        int count = (stop - start) / width;
+        if (count < 3)
+            return false;
+
+        // Reject random keys from the first few gangs, while the line is hot.
+        if (!Shared(ref input, start) && !Shared(ref input, start + width) && !Shared(ref input, start + (2 * width)))
+            return false;
+
+        // Sample both halves so a dense prefix cannot choose the loop for
+        // the entire block.
+        int middle = start + (count / 2 * width);
+
+        // Look at every lane, including when the first and last keys match.
+        // Four lanes save fewer reads per broadcast, so require more sharing.
+        int half = Math.Min(64, count / 2);
+        int budget = width == 4 ? half / 16 : half / 3;
+        for (int j = 0; j < half; j++)
+        {
+            int offset = j * width;
+            budget -= Shared(ref input, start + offset) ? 0 : 1;
+            budget -= Shared(ref input, middle + offset) ? 0 : 1;
+            if (budget < 0)
+                return false;
+        }
+
+        return true;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool Shared(ref int keys, int i)
+            => Reduce.Equal(new VInt(Vector.LoadUnsafe(ref keys, (uint)i)), out _);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

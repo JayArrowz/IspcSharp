@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Numerics;
 using BenchmarkDotNet.Attributes;
 
@@ -138,9 +140,11 @@ public class CoherentLookupBench
     public int SharedPercent;
 
     [GlobalSetup]
-    public void Setup()
+    public void Setup() => Prepare(42);
+
+    private void Prepare(int seed)
     {
-        var random = new Random(42);
+        var random = new Random(seed);
         for (int i = 0; i < _table.Length; i++)
             _table[i] = random.NextSingle();
 
@@ -151,11 +155,55 @@ public class CoherentLookupBench
                 _indices[i + j] = shared && j > 0 ? _indices[i] : random.Next(_table.Length);
         }
 
-        Coherent();
+        Verify(Gather);
+        Verify(Coherent);
+    }
+
+    private void Verify(Action lookup)
+    {
+        Array.Fill(_output, float.NaN);
+        lookup();
         for (int i = 0; i < N; i++)
         {
             if (_output[i] != _table[_indices[i]])
-                throw new InvalidOperationException("Coherent lookup read the wrong key.");
+                throw new InvalidOperationException("Lookup read the wrong key.");
+        }
+    }
+
+    // Supplement BenchmarkDotNet's separate launches with paired measurements
+    // on identical arrays. Alternate order to balance cache and clock effects.
+    internal static void WritePairs(string path)
+    {
+        const int Calls = 8;
+        static double Measure(Action lookup)
+        {
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < Calls; i++)
+                lookup();
+            return Stopwatch.GetElapsedTime(start).TotalMicroseconds / Calls;
+        }
+
+        using var writer = new StreamWriter(path);
+        writer.WriteLine("SharedPercent,Seed,Pair,GatherUs,CoherentUs");
+        foreach (int percent in new[] { 0, 10, 25, 50, 75, 90, 100 })
+        {
+            foreach (int seed in new[] { 42, 77, 911 })
+            {
+                var bench = new CoherentLookupBench { SharedPercent = percent };
+                Action gather = bench.Gather, coherent = bench.Coherent;
+                bench.Prepare(seed);
+                _ = Measure(gather);
+                _ = Measure(coherent);
+                for (int pair = 0; pair < 12; pair++)
+                {
+                    bool plainFirst = pair % 2 == 0;
+                    double first = Measure(plainFirst ? gather : coherent);
+                    double second = Measure(plainFirst ? coherent : gather);
+                    double plain = plainFirst ? first : second;
+                    double hinted = plainFirst ? second : first;
+                    writer.WriteLine(FormattableString.Invariant($"{percent},{seed},{pair},{plain:F4},{hinted:F4}"));
+                }
+            }
         }
     }
 
