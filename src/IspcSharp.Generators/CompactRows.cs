@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace IspcSharp.Generators;
 
 /// <summary>Alternative traversal for independent row-major countdown loops.</summary>
-internal sealed record CompactRows(string Index, string Counts, SyntaxList<StatementSyntax> Body, ContiguousLoop Plan)
+internal sealed record CompactRows(string Index, string Counts, string Counter, SyntaxList<StatementSyntax> Body, ContiguousLoop Plan)
 {
     public static CompactRows? Match(SyntaxList<StatementSyntax> body, string x, string y, string width,
         List<ParamInfo> parameters, HashSet<string> uniforms)
@@ -48,7 +48,9 @@ internal sealed record CompactRows(string Index, string Counts, SyntaxList<State
 
         var locals = flat.OfType<LocalDeclarationStatementSyntax>().SelectMany(st => st.Declaration.Variables).ToList();
         string name = counter.Identifier.Text;
-        if (locals.FirstOrDefault(v => v.Identifier.Text == name)?.Initializer?.Value is not ElementAccessExpressionSyntax counts ||
+        var declaration = locals.FirstOrDefault(v => v.Identifier.Text == name);
+        if (declaration?.Parent is not VariableDeclarationSyntax type || type.Type.ToString() != "int" ||
+            declaration.Initializer?.Value is not ElementAccessExpressionSyntax counts ||
             !parameters.Any(p => p.Name == counts.Expression.ToString() && p.PKind == ParamKind.IntArray) ||
             !block.Statements.Any(st => st is ExpressionStatementSyntax
             { Expression: PostfixUnaryExpressionSyntax { OperatorToken.Text: "--", Operand: IdentifierNameSyntax id } }
@@ -75,7 +77,19 @@ internal sealed record CompactRows(string Index, string Counts, SyntaxList<State
                 return null;
         }
 
+        // A scalar loop bound is valid only for exactly one unconditional
+        // decrement per iteration, including writes nested in expressions.
+        int writes = block.DescendantNodes().Count(n => n switch
+        {
+            AssignmentExpressionSyntax a => a.Left.ToString() == name,
+            PostfixUnaryExpressionSyntax post => post.Operand.ToString() == name,
+            PrefixUnaryExpressionSyntax pre => pre.Operand.ToString() == name && pre.OperatorToken.Text is "++" or "--",
+            _ => false
+        });
+        if (writes != 1)
+            return null;
+
         var plan = ContiguousLoop.TryCreate(nodes.OfType<ElementAccessExpressionSyntax>(), index, parameters, uniforms);
-        return plan == null ? null : new CompactRows(index, counts.Expression.ToString(), flat, plan);
+        return plan == null ? null : new CompactRows(index, counts.Expression.ToString(), name, flat, plan);
     }
 }

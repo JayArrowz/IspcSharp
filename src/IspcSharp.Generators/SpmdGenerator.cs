@@ -681,8 +681,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             !paramInfos.Any(p => p.IsSpan || p.Is2D) &&
             CompactRows.Match(body, loopVar, rowVar, widthExpr, paramInfos, uniformPreLocals) is { } rows)
         {
-            string RowBody(bool prefix) => new VectorBodyEmitter(rows.Index, paramInfos, uniformPreLocals, preLocals,
-                reductions, false, false, structMap, fnMap, constants, contiguous: rows.Plan, fullLanePrefix: prefix)
+            string RowBody(bool prefix, string? countdown = null) => new VectorBodyEmitter(rows.Index, paramInfos, uniformPreLocals, preLocals,
+                reductions, false, false, structMap, fnMap, constants, contiguous: rows.Plan, fullLanePrefix: prefix, countdown: countdown)
                 .EmitStatements(rows.Body, null, "                ");
             tryRows = $"{name}__TryRows({paramPass}, __y, __width, __height)";
             _ = src.AppendLine($"    private static bool {name}__TryRows({paramDecl}, int __strip, int __width, int __height)");
@@ -697,7 +697,13 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             _ = src.AppendLine("        int __i = __start, __w = VInt.LaneCount;");
             // Choose once per strip. Short, mixed countdowns rarely have a
             // full first iteration and pay for an unpredictable branch per gang.
-            _ = src.AppendLine($"        if (__end - __i >= __w && {rows.Counts}[__i] > 0 && Reduce.Equal(VInt.Load({rows.Counts}, __i)))");
+            // Long loops also amortize the cost of computing
+            // the min/max once instead of testing all lanes on each iteration.
+            _ = src.AppendLine($"        if (__end - __i >= __w && Reduce.Max(VInt.Load({rows.Counts}, __i)) >= 16)");
+            _ = src.AppendLine("        {");
+            EmitVectorLoop(src, "            ", RowBody(false, rows.Counter), reductions, false, false, 1, "");
+            _ = src.AppendLine("        }");
+            _ = src.AppendLine($"        else if (__end - __i >= __w && {rows.Counts}[__i] > 0 && Reduce.Equal(VInt.Load({rows.Counts}, __i)))");
             _ = src.AppendLine("        {");
             EmitVectorLoop(src, "            ", RowBody(true), reductions, false, false, 1, "");
             _ = src.AppendLine("        }");

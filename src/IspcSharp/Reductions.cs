@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 #if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
@@ -86,8 +87,21 @@ public static partial class Reduce
     /// </summary>
     /// <param name="v">The input vector.</param>
     /// <returns>The minimum value.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Min(VInt v)
     {
+        if (AdvSimd.Arm64.IsSupported && VInt.LaneCount == 4)
+            return AdvSimd.Arm64.MinAcross(v.V.AsVector128()).ToScalar();
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        {
+            var lanes = v.V.AsVector256();
+            var pairs = Vector128.Min(lanes.GetLower(), lanes.GetUpper());
+            var halves = Vector128.Min(pairs, Sse2.Shuffle(pairs, 0x4E));
+            return Vector128.Min(halves, Sse2.Shuffle(halves, 0xB1)).ToScalar();
+        }
+
+        if (VInt.LaneCount == 4)
+            return Math.Min(Math.Min(v.V[0], v.V[1]), Math.Min(v.V[2], v.V[3]));
         int m = v.V[0];
         for (int l = 1; l < VInt.LaneCount; l++)
             m = Math.Min(m, v.V[l]);
@@ -108,8 +122,21 @@ public static partial class Reduce
     /// </summary>
     /// <param name="v">The input vector.</param>
     /// <returns>The maximum value.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Max(VInt v)
     {
+        if (AdvSimd.Arm64.IsSupported && VInt.LaneCount == 4)
+            return AdvSimd.Arm64.MaxAcross(v.V.AsVector128()).ToScalar();
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        {
+            var lanes = v.V.AsVector256();
+            var pairs = Vector128.Max(lanes.GetLower(), lanes.GetUpper());
+            var halves = Vector128.Max(pairs, Sse2.Shuffle(pairs, 0x4E));
+            return Vector128.Max(halves, Sse2.Shuffle(halves, 0xB1)).ToScalar();
+        }
+
+        if (VInt.LaneCount == 4)
+            return Math.Max(Math.Max(v.V[0], v.V[1]), Math.Max(v.V[2], v.V[3]));
         int m = v.V[0];
         for (int l = 1; l < VInt.LaneCount; l++)
             m = Math.Max(m, v.V[l]);

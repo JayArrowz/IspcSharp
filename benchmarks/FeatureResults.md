@@ -1,6 +1,18 @@
 # SIMD feature benchmarks
 
-## Regression checks against `ab8ce9e`
+## Long countdowns
+
+A follow-up to `0216486` computes the shortest and longest countdowns once per gang for strips with long loops. Lanes that finish early retain their last active value. On a Ryzen 9 5900X, the following medians compare the updated kernels with `ab8ce9e` using 11 alternating samples, seed 42, .NET 10.0.10 and a single pinned CPU. Each probe checked the results against horizontal traversal. Both columns use x64 hardware. The four-lane run disabled AVX2.
+
+| Workload | Eight lanes (µs before → after) | Four lanes (µs before → after) |
+|---|---:|---:|
+| Mixed 0–96 steps | 3,704 → 2,575 | 6,354 → 4,959 |
+| One long lane | 1,987 → 1,423 | 3,842 → 2,832 |
+| Uniform 96 steps | 2,983 → 2,140 | 6,374 → 4,040 |
+| Mixed 0–2 steps | 79.4 → 79.6 | 229.3 → 222.0 |
+| Stripes | 1,783 → 1,787 | 3,682 → 3,710 |
+
+## Regression checks for `0216486` against `ab8ce9e`
 
 We ran all 141 BenchmarkDotNet cases on a Ryzen 9 5900X running Linux x64 with .NET 10.0.10 and AVX2. The table shows elapsed time for the affected methods. Each build used the same 51 configurations and a single job per configuration, including RMQ. We removed the redundant RMQ job attributes from the baseline for this comparison.
 

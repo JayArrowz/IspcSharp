@@ -64,6 +64,7 @@ internal sealed class VectorBodyEmitter
     private readonly bool _d;                       // double-lane kernel (VDouble/VMaskD gangs)
     private readonly bool _l;                       // long-lane kernel (VLong/VMaskD gangs)
     private readonly ContiguousLoop? _contiguous;
+    private readonly string? _countdown;
     private readonly bool _fullLanePrefix;
     private readonly bool _streaming;               // emit non-temporal stores ([Spmd(Streaming=true)])
     private bool Wide => _d || _l;                  // 64-bit gang (double or long)
@@ -129,11 +130,12 @@ internal sealed class VectorBodyEmitter
         IReadOnlyDictionary<string, ConstInfo> consts,
         bool streaming = false,
         ContiguousLoop? contiguous = null,
-        string? profile = null, string? compactRow = null, string? packedCursor = null, bool fullLanePrefix = false)
+        string? profile = null, string? compactRow = null, string? packedCursor = null, bool fullLanePrefix = false, string? countdown = null)
     {
         _profile = profile;
         _packedCursor = packedCursor;
         _compact = compactRow != null;
+        _countdown = countdown;
         _fullLanePrefix = _compact || fullLanePrefix;
         if (compactRow != null)
         {
@@ -1129,6 +1131,44 @@ internal sealed class VectorBodyEmitter
         }
     }
 
+    private void EmitCountdown(WhileStatementSyntax whs, BlockSyntax body, string counter, string m,
+        string indent, StringBuilder sb)
+    {
+        // The shortest positive common prefix needs no blends. For the
+        // rest, one scalar bound replaces a horizontal mask test on
+        // every iteration. Never reactivate a retired lane on wraparound.
+        _ = sb.AppendLine($"{indent}for (int __common = Reduce.Min({counter}); __common > 0; --__common)");
+        _ = sb.AppendLine($"{indent}{{");
+        EmitBlock(body, null, indent + "    ", sb);
+        _exprMask = null;
+        _ = sb.AppendLine($"{indent}}}");
+
+        // Keep the blend off the recurrence's critical path. The next
+        // iteration reads the live accumulator while a separate vector
+        // remembers each lane's last active value. EmitBlock still masks
+        // operations that can fault, including division by retired lanes.
+        string? accumulator = null;
+        if (body.Statements.Count == 2 && body.Statements[0] is ExpressionStatementSyntax
+            { Expression: AssignmentExpressionSyntax { Left: IdentifierNameSyntax id } } &&
+            _locals[id.Identifier.Text] == Kind.I && _deadOnExit.Add(id))
+        {
+            accumulator = id.Identifier.Text;
+            _ = sb.AppendLine($"{indent}VInt __result = {accumulator};");
+        }
+
+        _ = sb.AppendLine($"{indent}VMask {m} = {Mask(whs.Condition)};");
+        _ = sb.AppendLine($"{indent}for (int __left = Reduce.Max({counter}); __left > 0; --__left)");
+        _ = sb.AppendLine($"{indent}{{");
+        EmitBlock(body, m, indent + "    ", sb);
+        if (accumulator != null)
+            _ = sb.AppendLine($"{indent}    __result = VInt.Select({m}, {accumulator}, __result);");
+        _exprMask = m;
+        _ = sb.AppendLine($"{indent}    {m} &= {Mask(whs.Condition)};");
+        _ = sb.AppendLine($"{indent}}}");
+        if (accumulator != null)
+            _ = sb.AppendLine($"{indent}{accumulator} = __result;");
+    }
+
     /// <summary>
     /// Divergent while: iterate until no lane's condition holds. Writes inside the body are
     /// blended by the shrinking loop mask, so exited lanes keep their values frozen.
@@ -1139,6 +1179,13 @@ internal sealed class VectorBodyEmitter
         InvalidateAffineAssignedIn(whs);
         FindDeadLoopWrites(whs, whs.Statement);
         string m = $"__loop{_maskCounter++}";
+        if (_countdown != null && whs.Statement is BlockSyntax countdownBody)
+        {
+            EmitCountdown(whs, countdownBody, _countdown, m, indent, sb);
+            InvalidateAffineAssignedIn(whs);
+            return;
+        }
+
         string cond = Mask(whs.Condition);
         _ = sb.AppendLine(mask == null
             ? $"{indent}{MT} {m} = {cond};"

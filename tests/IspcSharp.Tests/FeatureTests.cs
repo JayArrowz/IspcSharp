@@ -248,6 +248,27 @@ public class FeatureTests
     }
 
     [Fact]
+    public void LongCountdownKeepsRetiredLanesFrozenAndGuardsDivisors()
+    {
+        int width = (VInt.LaneCount * 3) + 1;
+        int height = Spmd.CompactHeight + 1;
+        int[] values = [96, 2, 0, int.MinValue, 3, 77, -1, 0, 17, 18, 19, 20];
+        int[] counts = Enumerable.Range(0, width * height).Select(i => values[i % values.Length]).ToArray();
+        int[] expected = new int[counts.Length], actual = new int[counts.Length];
+        FeatureKernels.TileCountdown(counts, expected, width, height);
+        FeatureKernels.TileCountdown_Simd(counts, actual, width, height);
+        Assert.Equal(expected, actual);
+        Array.Clear(actual);
+        FeatureKernels.TileCountdown_ParallelSimd(counts, actual, width, height, 1);
+        Assert.Equal(expected, actual);
+
+        // An extra counter write invalidates the one-step bound.
+        FeatureKernels.TileDoubleDecrement(counts, expected, width, height);
+        FeatureKernels.TileDoubleDecrement_Simd(counts, actual, width, height);
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
     public void UnmaskedCoherentLookupChecksEveryIndexBeforeGather()
     {
         int[] integers = [7, -8, 9];
