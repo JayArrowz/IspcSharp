@@ -17,6 +17,12 @@ public sealed class SpmdAttribute : Attribute
     public bool GenerateParallel { get; set; } = true;
 
     /// <summary>
+    /// Request optimized JIT code on the first call to the SIMD kernel and parallel workers.
+    /// This trades extra initial compilation time and tiered PGO for faster warmup.
+    /// </summary>
+    public bool AggressiveOptimization { get; set; }
+
+    /// <summary>
     /// Emit non-temporal (streaming, <c>movntps</c>) stores for the contiguous buffer writes, plus a
     /// store fence after the loop. This bypasses the cache, a win only for large, write-once output
     /// that won't be re-read soon (it avoids read-for-ownership traffic), and a loss if the data is

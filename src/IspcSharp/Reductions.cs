@@ -267,6 +267,62 @@ public static class Reduce
     public static long Max(VLong2 v) => Math.Max(Max(v.Lower), Max(v.Upper));
 
     /// <summary>
+    /// Exact sum of a byte span. On x86 accumulate the eight-byte partial sums in
+    /// 64-bit lanes and perform a single horizontal reduction after the loop.
+    /// </summary>
+    public static long SumBytes(ReadOnlySpan<byte> source)
+    {
+        int i = 0;
+        long sum;
+        ref byte start = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source);
+        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && VByte.LaneCount == 64)
+        {
+            var acc = Vector512<ulong>.Zero;
+            for (; i <= source.Length - 64; i += 64)
+            {
+                acc += System.Runtime.Intrinsics.X86.Avx512BW.SumAbsoluteDifferences(
+                    Vector512.LoadUnsafe(ref start, (uint)i), Vector512<byte>.Zero).AsUInt64();
+            }
+
+            sum = (long)Vector512.Sum(acc);
+        }
+        else if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VByte.LaneCount == 32)
+        {
+            var acc = Vector256<ulong>.Zero;
+            for (; i <= source.Length - 32; i += 32)
+            {
+                acc += System.Runtime.Intrinsics.X86.Avx2.SumAbsoluteDifferences(
+                    Vector256.LoadUnsafe(ref start, (uint)i), Vector256<byte>.Zero).AsUInt64();
+            }
+
+            sum = (long)Vector256.Sum(acc);
+        }
+        else if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && VByte.LaneCount == 16)
+        {
+            var acc = Vector128<ulong>.Zero;
+            for (; i <= source.Length - 16; i += 16)
+            {
+                acc += System.Runtime.Intrinsics.X86.Sse2.SumAbsoluteDifferences(
+                    Vector128.LoadUnsafe(ref start, (uint)i), Vector128<byte>.Zero).AsUInt64();
+            }
+
+            sum = (long)Vector128.Sum(acc);
+        }
+        else
+        {
+            // Includes ARM64's single-instruction widening horizontal add.
+            sum = 0;
+            for (; i <= source.Length - VByte.LaneCount; i += VByte.LaneCount)
+                sum += Add(VByte.Load(source, i));
+        }
+
+        for (; i < source.Length; i++)
+            sum += source[i];
+
+        return sum;
+    }
+
+    /// <summary>
     /// Sum of all byte lanes, widened to int (a full gang can exceed 255).
     /// One hardware <c>psadbw</c> against zero (SSE2/AVX2/AVX-512BW) sums 8 bytes per
     /// 64-bit lane in a single instruction, and NEON <c>uaddlv</c> sums the whole gang in one;

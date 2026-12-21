@@ -57,6 +57,7 @@ internal sealed class VectorBodyEmitter
     private readonly Dictionary<string, ReductionInfo> _reductions;
     private readonly bool _d;                       // double-lane kernel (VDouble/VMaskD gangs)
     private readonly bool _l;                       // long-lane kernel (VLong/VMaskD gangs)
+    private readonly ContiguousLoop? _contiguous;
     private readonly bool _streaming;               // emit non-temporal stores ([Spmd(Streaming=true)])
     private bool Wide => _d || _l;                  // 64-bit gang (double or long)
 
@@ -119,8 +120,10 @@ internal sealed class VectorBodyEmitter
         IReadOnlyDictionary<string, StructInfo> structs,
         IReadOnlyDictionary<string, FunctionInfo> functions,
         IReadOnlyDictionary<string, ConstInfo> consts,
-        bool streaming = false)
+        bool streaming = false,
+        ContiguousLoop? contiguous = null)
     {
+        _contiguous = contiguous;
         _loopVar = loopVar;
         _consts = consts;
         _params = parameters.ToDictionary(p => p.Name, p => p);
@@ -238,19 +241,7 @@ internal sealed class VectorBodyEmitter
         _ = sb.AppendLine($"{indent}{MT} {foreachBrkMask} = {MTNone};");
         _loopStack.Push(new LoopContext(foreachBrkMask, foreachContMask, maskExpr ?? MTAll));
 
-        // Each statement's mask is the base mask minus any lane that has already continued/broken —
-        // computed fresh (not accumulated) so it stays 'base & !cnt & !brk', not a growing chain.
-        string baseMask = maskExpr ?? MTAll;
-        foreach (var st in statements)
-        {
-            // Local declarations at the foreach top level are not divergent, they allocate a gang;
-            // pass the original mask (null at top level) so EmitLocalDecl doesn't blend them.
-            if (st is LocalDeclarationStatementSyntax)
-                EmitStatement(st, maskExpr, indent, sb);
-            else
-                EmitStatement(st, $"{baseMask} & !{foreachContMask} & !{foreachBrkMask}", indent, sb);
-        }
-
+        EmitSequence(statements, maskExpr, indent, sb);
         _ = _loopStack.Pop();
         return sb.ToString();
     }
@@ -350,30 +341,23 @@ internal sealed class VectorBodyEmitter
         }
     }
 
-    /// <summary>
-    /// Emit a block of statements, threading the continue and break masks: after a 'continue'
-    /// or 'break', subsequent statements in the same block are masked with !continueMask &amp; !breakMask.
-    /// Local declarations are exempt, they allocate per-gang, not per-iteration.
-    /// </summary>
     private void EmitBlock(BlockSyntax block, string? mask, string indent, StringBuilder sb)
+        => EmitSequence(block.Statements, mask, indent, sb);
+
+    // Reuse the same expression after an exit. It reads the current masks at each use,
+    // including inside a declaration's initializer (which may divide or gather).
+    private void EmitSequence(SyntaxList<StatementSyntax> statements, string? mask, string indent, StringBuilder sb)
     {
-        string? currentMask = mask;
-        foreach (var inner in block.Statements)
+        string? active = mask;
+        foreach (var st in statements)
         {
-            // If inside a varying loop and a continue/break was emitted, update the mask
-            // so subsequent statements don't execute for lanes that continued or broke.
-            if (_loopStack.Count > 0 && !_loopStack.Peek().IsUniform)
+            EmitStatement(st, active, indent, sb);
+            if (active == mask && _loopStack.Count > 0 && !_loopStack.Peek().IsUniform &&
+                st.DescendantNodesAndSelf().Any(n => n is ContinueStatementSyntax or BreakStatementSyntax or ReturnStatementSyntax))
             {
                 var ctx = _loopStack.Peek();
-                currentMask = currentMask != null
-                    ? $"{currentMask} & !{ctx.ContinueMask} & !{ctx.BreakMask}"
-                    : $"{MTAll} & !{ctx.ContinueMask} & !{ctx.BreakMask}";
+                active = $"{mask ?? MTAll} & !{ctx.ContinueMask} & !{ctx.BreakMask}";
             }
-            // Local declarations are not divergent, they allocate VFloat/VInt per gang.
-            if (inner is LocalDeclarationStatementSyntax)
-                EmitStatement(inner, mask, indent, sb);
-            else
-                EmitStatement(inner, currentMask, indent, sb);
         }
     }
 
@@ -381,17 +365,15 @@ internal sealed class VectorBodyEmitter
     {
         string t = decl.Declaration.Type.ToString();
 
-        // Struct locals: 'S v = <struct expr>;' → 'S__V v = ...;' (blended for masked branches).
+        // A newly declared struct has no previous value to preserve.
         if (_structs.TryGetValue(t, out var si))
         {
             foreach (var v in decl.Declaration.Variables)
             {
                 _structLocals[v.Identifier.Text] = t;
-                bool isDefault = v.Initializer == null || IsDefaultExpr(v.Initializer.Value);
-                string init = isDefault ? "default" : VecStruct(v.Initializer.Value).Code;
-                _ = mask != null && !isDefault
-                    ? sb.AppendLine($"{indent}{si.VName} {v.Identifier.Text} = {si.VName}.Select({mask}, {init}, default);")
-                    : sb.AppendLine($"{indent}{si.VName} {v.Identifier.Text} = {init};");
+                var value = v.Initializer?.Value;
+                string init = value == null || IsDefaultExpr(value) ? "default" : VecStruct(value).Code;
+                _ = sb.AppendLine($"{indent}{si.VName} {v.Identifier.Text} = {init};");
             }
 
             return;
@@ -424,12 +406,6 @@ internal sealed class VectorBodyEmitter
         }
         // double/long locals in float/int kernels are fine: they become VDouble2 / VLong2 pairs
         // (64-bit precision at full float/int-gang width, the cross-gang-width bridge).
-        // Note: we no longer reject local declarations inside masked branches.
-        // The continue/break mask threading handles correctness, locals are
-        // allocated once per gang, and their initializers are masked appropriately
-        // by the enclosing if/while/for mask. A local declared after a 'continue'
-        // simply gets initialized with a masked select.
-
         string vtype = VType(kind);
         foreach (var v in decl.Declaration.Variables)
         {
@@ -438,9 +414,8 @@ internal sealed class VectorBodyEmitter
                 _narrowLocals[v.Identifier.Text] = t;
             else
                 _ = _narrowLocals.Remove(v.Identifier.Text);
-            // Record affine-in-lane int locals declared unmasked, so uses as array indices
-            // become contiguous loads/stores. (In a masked branch the initializer is blended
-            // with 0 for inactive lanes, which breaks the affine property, so skip those.)
+            // Only unmasked declarations guarantee valid contiguous indices in every lane.
+            // A masked index may be out of bounds in inactive lanes, so keep its gather mask.
             if (kind is Kind.I or Kind.L && mask == null &&
                 v.Initializer != null && TryClassifyAffine(v.Initializer.Value, out string? aoff))
             {
@@ -463,10 +438,9 @@ internal sealed class VectorBodyEmitter
             string init = v.Initializer != null
                 ? Coerce(Vec(v.Initializer.Value), kind, v.Initializer.Value)
                 : $"{vtype}.Zero";
-            // If inside a masked branch, blend the initializer with zero for inactive lanes.
-            _ = mask != null
-                ? sb.AppendLine($"{indent}{vtype} {v.Identifier.Text} = {SelectOf(kind)}({mask}, {init}, {vtype}.Zero);")
-                : sb.AppendLine($"{indent}{vtype} {v.Identifier.Text} = {init};");
+            // A new local has no previous value to preserve. Its uses are confined to
+            // this scope, and Vec still guards faulting operations with _exprMask.
+            _ = sb.AppendLine($"{indent}{vtype} {v.Identifier.Text} = {init};");
         }
     }
 
@@ -644,7 +618,7 @@ internal sealed class VectorBodyEmitter
             // ('b += 100' is 'b = (byte)(b + 100)'); the int lane has to wrap the same way.
             if (op != "=")
                 rhs = NarrowWrap(name, rhs);
-            _ = sb.AppendLine(mask == null
+            _ = sb.AppendLine(mask == null || _deadOnExit.Contains(asg)
                 ? $"{indent}{name} = {rhs};"
                 : $"{indent}{name} = {SelectOf(lkind)}({mask}, {rhs}, {name});");
             return;
@@ -680,6 +654,12 @@ internal sealed class VectorBodyEmitter
 
             string rhs = CombineCompoundOnExpr(op, load, asg, laneKind);
             _redundantNarrowCast = null;
+            if (_contiguous != null)
+            {
+                _ = sb.AppendLine(indent + _contiguous.Store(p, rhs));
+                return;
+            }
+
             // Streaming: a full-gang, non-compound contiguous write to a float/double buffer can use a
             // non-temporal store (cache-bypassing). Masked/compound/other paths keep the ordinary store.
             string store = narrowStore
@@ -955,6 +935,33 @@ internal sealed class VectorBodyEmitter
         return false;
     }
 
+    private readonly HashSet<AssignmentExpressionSyntax> _deadOnExit = [];
+
+    // For a straight-line loop directly inside the gang body, active lanes only shrink.
+    // Scratch locals unused after the loop can keep evolving in retired lanes. Never
+    // apply this to conditional writes, loop exits, or a nested loop that may re-enter.
+    private void FindDeadLoopWrites(StatementSyntax loop, StatementSyntax body)
+    {
+        if (loop.Parent is not BlockSyntax { Parent: CommonForEachStatementSyntax } outer ||
+            body is not BlockSyntax block ||
+            block.Statements.Any(st => st is not (LocalDeclarationStatementSyntax or ExpressionStatementSyntax)))
+        {
+            return;
+        }
+
+        var live = new HashSet<string>(outer.Statements.Skip(outer.Statements.IndexOf(loop) + 1)
+            .SelectMany(st => st.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+            .Select(id => id.Identifier.ValueText));
+        foreach (var st in block.Statements)
+        {
+            if (st is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Left: IdentifierNameSyntax id } asg } &&
+                _locals.ContainsKey(id.Identifier.Text) && !live.Contains(id.Identifier.ValueText))
+            {
+                _ = _deadOnExit.Add(asg);
+            }
+        }
+    }
+
     /// <summary>
     /// Divergent while: iterate until no lane's condition holds. Writes inside the body are
     /// blended by the shrinking loop mask, so exited lanes keep their values frozen.
@@ -963,6 +970,7 @@ internal sealed class VectorBodyEmitter
     private void EmitWhile(WhileStatementSyntax whs, string? mask, string indent, StringBuilder sb)
     {
         InvalidateAffineAssignedIn(whs);
+        FindDeadLoopWrites(whs, whs.Statement);
         string m = $"__loop{_maskCounter++}";
         string cond = Mask(whs.Condition);
         _ = sb.AppendLine(mask == null
@@ -987,7 +995,7 @@ internal sealed class VectorBodyEmitter
             EmitStatement(whs.Statement, m, indent + "    ", sb);
         // Continue mask: lanes that 'continue'd rejoin for next iteration.
         // Break mask: lanes that 'break'd are removed from the loop mask.
-        _exprMask = m;   // loop-epilogue condition re-check runs under the loop mask
+        _exprMask = $"{m} & !{breakMask}";   // broken lanes must not evaluate the condition
         _ = sb.AppendLine($"{indent}    {m} = ({m} & ({Mask(whs.Condition)})) & !{breakMask};");
         _ = sb.AppendLine($"{indent}}}");
 
@@ -1122,6 +1130,7 @@ internal sealed class VectorBodyEmitter
                 _exprMask = mask;
             }
 
+            FindDeadLoopWrites(fors, fors.Statement);
             string m = $"__loop{_maskCounter++}";
             string cond = Mask(fors.Condition!);
             _ = sb.AppendLine(mask == null
@@ -1173,7 +1182,7 @@ internal sealed class VectorBodyEmitter
                 }
             }
 
-            _exprMask = m;   // loop-epilogue condition re-check runs under the loop mask
+            _exprMask = $"{m} & !{breakMask}";   // broken lanes must not evaluate the condition
             _ = sb.AppendLine($"{indent}    {m} = ({m} & ({Mask(fors.Condition!)})) & !{breakMask};");
             _ = sb.AppendLine($"{indent}}}");
 
@@ -1224,18 +1233,6 @@ internal sealed class VectorBodyEmitter
             // Set the continue mask and deactivate lanes for the rest of this iteration.
             string activeMask = mask ?? MTAll;
             _ = sb.AppendLine($"{indent}{ctx.ContinueMask} |= {activeMask};");
-            // We can't actually 'skip' the rest of the body in the generated code,
-            // so we rely on the mask being passed to subsequent statements.
-            // The caller (EmitStatement for blocks) will use the updated mask.
-            // However, since we process statements sequentially, we need a way to
-            // communicate that the mask changed. The simplest approach: emit a
-            // comment and let the loop re-check the mask at the top.
-            // For correctness, statements after 'continue' in the same block will
-            // still execute but with the continued lanes masked out, IF the mask
-            // is threaded through. Since we emit inline, we need to re-derive the
-            // mask. The cleanest way: wrap the rest of the block in a conditional.
-            // For now, we use the approach of AND-ing the current mask with !continue.
-            // This is handled by the caller seeing the continue mask in the loop epilogue.
         }
     }
 
@@ -1405,7 +1402,7 @@ internal sealed class VectorBodyEmitter
     {
         Kind.B => ($"VInt.LoadZeroExtend({buf}, {idx})", Kind.I),
         Kind.S => ($"VInt.LoadSignExtend({buf}, {idx})", Kind.I),
-        _ => ($"{VType(p.ElemKind)}.Load({buf}, {idx})", p.ElemKind),
+        _ => (_contiguous?.Load(p, VType(p.ElemKind)) ?? $"{VType(p.ElemKind)}.Load({buf}, {idx})", p.ElemKind),
     };
 
     private static (string, Kind) WrapParen((string Code, Kind Kind) inner)
@@ -2607,7 +2604,7 @@ internal sealed class VectorBodyEmitter
             k = Kind.F;
         else if (full.StartsWith("Math.") || full.StartsWith("double."))
             k = Kind.D;
-        else if (full.StartsWith("int."))
+        else if (full.StartsWith("int.") || full.StartsWith("byte.") || full.StartsWith("short."))
             k = Kind.I;
         else
             return false;
@@ -2626,7 +2623,7 @@ internal sealed class VectorBodyEmitter
         var idx0 = ea.ArgumentList.Arguments[0].Expression;
         var idx1 = ea.ArgumentList.Arguments[1].Expression;
         if (TryGet2DContiguous(idx0, idx1, p.ColsName, out string? flatBase))
-            return ($"{VType(p.ElemKind)}.Load({p.FlatName}, {flatBase})", p.ElemKind);
+            return (_contiguous?.Load(p, VType(p.ElemKind)) ?? $"{VType(p.ElemKind)}.Load({p.FlatName}, {flatBase})", p.ElemKind);
 
         Warn(Descriptors.GatherPerf, ea, ea.ToString());
         string flatIdx = Build2DFlatIndex(idx0, idx1, p.ColsName);
@@ -2653,8 +2650,14 @@ internal sealed class VectorBodyEmitter
         if (TryGet2DContiguous(idx0, idx1, p.ColsName, out string? flatBase))
         {
             string vtype = VType(ek);
-            string load = $"{vtype}.Load({p.FlatName}, {flatBase})";
+            string load = _contiguous?.Load(p, vtype) ?? $"{vtype}.Load({p.FlatName}, {flatBase})";
             string rhs = CombineCompoundOnExpr(op, load, asg, ek);
+            if (_contiguous != null)
+            {
+                _ = sb.AppendLine(indent + _contiguous.Store(p, rhs));
+                return;
+            }
+
             _ = mask == null
                 ? sb.AppendLine($"{indent}({rhs}).Store({p.FlatName}, {flatBase});")
                 : sb.AppendLine($"{indent}{vtype}.Select({mask}, {rhs}, {load}).Store({p.FlatName}, {flatBase});");

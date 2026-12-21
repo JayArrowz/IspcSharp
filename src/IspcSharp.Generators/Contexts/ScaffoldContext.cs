@@ -9,7 +9,7 @@ internal sealed class ScaffoldContext(
     string loopVar,
     string startExpr,
     string endExpr,
-    string vectorBody,
+    LoopBody vectorBody,
     string scalarBody,
     List<ReductionInfo> reductions,
     string laneCountExpr,
@@ -23,7 +23,7 @@ internal sealed class ScaffoldContext(
     public readonly string LoopVar = loopVar;
     public readonly string StartExpr = startExpr;
     public readonly string EndExpr = endExpr;
-    public readonly string VectorBody = vectorBody;
+    public readonly LoopBody VectorBody = vectorBody;
     public readonly string ScalarBody = scalarBody;
     public readonly string LaneCountExpr = laneCountExpr;
     public readonly List<ReductionInfo> Reductions = reductions;

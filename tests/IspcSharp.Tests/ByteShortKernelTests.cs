@@ -4,16 +4,13 @@ using Xunit;
 namespace IspcSharp.Tests;
 
 /// <summary>
-/// [Spmd] kernels over byte[] and short[] buffers, ISPC-style narrow types: the gang width
-/// stays the full int-gang width, loads widen (vpmovzxbd/vpmovsxwd) into int lanes, compute
-/// follows C#'s own byte/short-to-int promotion, and stores truncate back (StoreNarrow).
+/// Native narrow operations and the general widening path over byte[] and short[] buffers.
 /// Narrow buffers mix freely with int/float buffers in the same kernel.
 /// </summary>
 public static partial class ByteShortKernels
 {
     /// <summary>
-    /// Byte image brighten with clamp: widening load, uniform byte param, int-lane
-    /// Math.Min, narrowing cast + store.
+    /// Byte image brighten with a uniform byte parameter and saturating add.
     /// </summary>
     /// <param name="input"></param>
     /// <param name="output"></param>

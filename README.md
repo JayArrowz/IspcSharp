@@ -301,14 +301,16 @@ Spmd.While(
 
 ### 8/16-bit data: `byte[]`/`short[]` kernels and the `VByte`/`VShort` gangs
 
-`byte[]` and `short[]` buffers work directly in `[Spmd]` kernels, the same model ISPC uses for `int8`/`int16` on its i32 targets: the gang width stays fixed (`VInt.LaneCount`), loads **widen** into int lanes with one instruction (`vpmovzxbd` / `vpmovsxwd`), compute runs in int exactly as C# itself promotes byte/short in every expression (so SIMD results are bit-exact with your scalar loop), and stores **narrow** back (`vpmovdb` / pack). Narrow buffers mix freely with `int[]`/`float[]` in the same kernel, and cut memory traffic to a quarter/half:
+The generator uses **native byte or short lanes** for a single compatible pointwise store. On AVX2 this processes 32 bytes or 16 shorts per gang. Recognized operations include full-range saturating add/subtract, signed high-half multiplication (`>> 16`), wrapping addition and subtraction, bitwise operations, min/max and simple comparisons with a ternary selection. Operands must fit the lane type. Other expressions use `VInt` lanes, so mixed buffers and intermediate results follow C# integer promotion.
+
+A single `sum += input[i]` over bytes with an `int` or `long` accumulator uses `Reduce.SumBytes` unless you set an explicit unroll factor. On x86 the partial sums accumulate in 64-bit lanes until the loop ends. The result follows the accumulator type's wrapping behavior.
 
 ```csharp
 [Spmd]
 public static void Brighten(byte[] input, byte[] output, byte amount, int count)
 {
     foreach (int i in Spmd.Range(count))
-        output[i] = (byte)Math.Min(input[i] + amount, 255);   // widen → add → pminsd → narrow
+        output[i] = (byte)Math.Min(input[i] + amount, 255);   // VByte.AddSaturate
 }
 
 [Spmd]
@@ -328,7 +330,7 @@ public static void Q15Mul(short[] a, short[] b, short[] output, int count)
 }
 ```
 
-For **maximum 8/16-bit throughput** — ISPC's `avx2-i8x32`/`i16x16` targets — the runtime types `VByte` and `VShort` run gangs at **4× and 2× the int-gang lane count** (AVX2: 32 bytes or 16 shorts per instruction; AVX-512: 64/32), with the ops that make narrow integer code fast: saturating arithmetic (`paddusb`/`paddsw`), byte averaging (`pavgb`), high-half multiply (`pmulhw`), and `psadbw`-powered byte sums. These are hand-written gang loops (the generator doesn't emit multi-register pumped kernels):
+For manual control, `VByte` and `VShort` expose the full set of native-width operations. The example below uses the same saturating add as the generated `Brighten_Simd`.
 
 ```csharp
 using IspcSharp;
@@ -348,8 +350,8 @@ public static void Brighten(byte[] pixels, byte[] output, byte amount)
 // Q16 fixed-point multiply on shorts: one pmulhw per 8/16/32 lanes.
 var q = VShort.MultiplyHigh(VShort.Load(a, i), VShort.Load(b, i));
 
-// Sum a byte buffer: Reduce.Add(VByte) is one hardware psadbw per gang, widened to int.
-sum += Reduce.Add(VByte.Load(data, i));
+// Sum a whole byte span into a long, including its scalar tail.
+long sum = Reduce.SumBytes(data);
 
 // Cross-width bridges when you need int-precision intermediates:
 var (lo, hi) = VByte.Widen(pixels8);       // 2× VShort (zero-extended)
@@ -375,7 +377,7 @@ KernelVerifier.AssertMatches(
 | ISPC | IspcSharp |
 |---|---|
 | `varying float` / `int` / `double` / `long` | `VFloat` / `VInt` / `VDouble` / `VLong` (+ `VDouble2` / `VLong2` for double / 64-bit-int precision at float-gang width) |
-| `varying int8` / `int16` (ISPC i32-target style) | `byte[]`/`short[]` buffers in `[Spmd]` kernels: fixed gang width, widening loads (`vpmovzxbd`/`vpmovsxwd`) into int lanes, narrowing stores; mixes freely with int/float buffers. Plus `VShort` / `VByte` runtime gangs (2× / 4× the int-gang lane count, like ISPC's i16x16/i8x32 targets) with saturating `AddSaturate`/`SubtractSaturate` and `Widen`/`Narrow` bridges |
+| `varying int8` / `int16` | Native byte/short lanes for compatible pointwise stores. General expressions use widening loads into int lanes and narrowing stores. |
 | `varying bool` / execution mask | `VMask` (32-bit float/int gangs) / `VMaskD` (64-bit double/long gangs) / `VMaskS` / `VMaskB` (16/8-bit gangs), `Widen`/`Narrow` to convert |
 | `uniform float` | plain `float` (broadcasts implicitly in mixed expressions) |
 | `programIndex` / `programCount` | `VInt.ProgramIndex` / `Spmd.LaneCount` |
@@ -403,7 +405,7 @@ KernelVerifier.AssertMatches(
 The generator handles a deliberately constrained, verifiable subset. Kernel shape: optional pre-loop locals, one `foreach` over a `Spmd.Range*` marker, optional trailing statements (including `return`). The foreach may also be **nested inside uniform control flow**, `for`/`while`/`if` scaffolding whose statements (loop counters, swaps, `MathF.PI`, `j ^= bit`, `for (i += len)`, `arr.Length`, …) run as plain scalar C# around the vectorized loop. This is what lets an iterative FFT or a matrix multiply be a single `[Spmd]` method (see the matmul example above); only the innermost `Spmd.Range` loop is vectorized, so its body must still be per-lane parallel (no loop-carried recurrence).
 
 - **Types:** `float`, `int`, `double`, and `long` lane variables (locals declared in the loop body), parameters of `float[]`/`int[]`/`double[]`/`long[]`, `float[,]`/`int[,]`/`double[,]`/`long[,]` (2-D matrices), `Span<T>`/`ReadOnlySpan<T>` of those, uniform `float`/`int`/`double`/`long`, and uniform `[SpmdStruct]` values (see the structs bullet). Implicit int→float promotion; explicit `(float)`/`(int)`/`(double)` casts.
-  - **Narrow (8/16-bit) types, ISPC's `int8`/`int16` on i32 targets:** `byte[]`/`short[]` buffers (and `Span`/`ReadOnlySpan` of them), uniform `byte`/`short`, and `byte`/`sbyte`/`short`/`ushort` lane locals — all at the same int-gang width, mixing freely with int/float buffers in one kernel. Loads widen into int lanes with one hardware instruction (`vpmovzxbd` zero-extend for `byte`, `vpmovsxwd` sign-extend for `short`), compute follows C#'s own byte/short→int promotion (so results are bit-exact with the scalar reference), stores truncate back with one narrowing instruction (`vpmovdb`/`vpmovdw` or a pack sequence), and `(byte)`/`(sbyte)`/`(short)`/`(ushort)` casts lower to mask/shift pairs.
+  - **Narrow types** include `byte[]` and `short[]` buffers, spans, uniform `byte` and `short` parameters and `byte`, `sbyte`, `short` and `ushort` locals. The general int-lane path allows mixing narrow buffers with int and float data.
     - `Math.Min/Max/Abs/Clamp` over int lanes stay integer (`pminsd`/`pmaxsd`/`pabsd`) — the byte-clamp pattern `(byte)Math.Min(x + amount, 255)` is fully vectorized.
   - **Wide (64-bit) kernels:** a kernel with `double` **buffers** becomes a `VDouble`/`VMaskD` gang; a kernel with `long` **buffers** becomes a `VLong`/`VMaskD` gang (64-bit integers: arithmetic, bitwise `& | ^ ~`, shifts, `/` `%`, `Math.Min/Max/Abs`, gather/scatter, reductions). Both are half the lane count of float/int, and a wide kernel can't mix in 32-bit buffers.
     - In float/int kernels, `double` locals/uniforms/`d`-literals/`(double)` casts give **double-precision intermediates at full gang width** (`VDouble2` pairs), e.g. a `double` accumulator over float data; likewise `long` locals/`L`-literals/`(long)` casts give **64-bit integer intermediates at full gang width** (`VLong2` pairs), e.g. an exact `long` sum over `int` data, or an overflow-free `(long)a[i] * b[i]` widening multiply.
@@ -492,6 +494,10 @@ Accuracy: `VectorMath` transcendentals are branch-free polynomial/rational appro
 
 **FMA:** on float/double lanes the generator fuses `acc += x*y` (dot product, matmul, sum of squares) and `a*b + c` (AXPY, Lerp, polynomials) into a hardware **fused multiply-add**, one instruction, higher throughput, and a single rounding. Because C# does **not** contract `a*b+c` by default, a `_Simd` result can differ from the naive scalar reference by ~1 ULP (FMA is *more* accurate, one rounding instead of two). Compare with a small tolerance, not bit-exact. FMA is used only where no operand needs a precision-changing coercion, so it still tracks the scalar computation's precision.
 
+**Bounds checks.** For small straight-line kernels using `a[i]` or `a[row, i]`, the generator checks the complete range once and reuses the buffer or row reference for full vector loads and stores. If validation fails, the original checked loop runs. Offset accesses, gathers, streaming stores and larger kernels keep their existing checks.
+
+**JIT warmup.** Use `[Spmd(AggressiveOptimization = true)]` to request optimized code on the first call to the SIMD kernel and parallel workers. This can help short bursts of repeated calls. It adds compilation cost and bypasses tiered profile-guided optimization, so it defaults to off. Measure startup and sustained throughput separately.
+
 **Reduction unrolling:** a straight-line reduction loop (`sum += …`, `Math.Min/Max`) is unrolled with **independent accumulators per copy**, combined and horizontally reduced after the loop. A single accumulator is latency-bound (each `+=`/FMA waits on the previous); independent accumulators fill the pipeline, so wide compute-bound reductions (dot product, matmul, sum of squares) run closer to peak.
 
 The factor is chosen automatically and is **not always 4**. A `double`/`long` accumulator is a `VDouble2`/`VLong2` *pair*, which costs two registers and — because the halves add independently — already supplies two dependency chains before any unrolling. So the generator spends a budget of 4 accumulator registers across all copies: one `float` accumulator unrolls 4×, two `float` or one `double` unroll 2×, two `double` accumulators don't unroll at all. Those come from measurement on L2-resident loops, where unrolling two `double` reductions 2× ran **2.2× slower** than not unrolling, and a Monte Carlo kernel at 4× ran ~20% slower.
@@ -522,7 +528,7 @@ Override with **`[Spmd(Unroll = n)]`** (1–4). The unroll is baked into the gen
 - **`long` lanes accelerate partially**, add/subtract/bitwise/compare/shift/min-max vectorize well on AVX2+, but there's no single-instruction 64-bit packed multiply before AVX-512DQ (`vpmullq`; else a JIT sequence) and integer divide is scalar on all ISAs. So `long` kernels fly for bitwise/additive/hashing/indexing work and are only partly accelerated for multiply/divide-heavy code.
 - **`float[,]`/`int[,]`/`double[,]`/`long[,]` kernels are `_Simd`-only**, the flat row-major span view can't be captured across threads, so no `_ParallelSimd` (parallelize the outer loop yourself).
 - **Integer `/` `%`, masked tail load/store, and non-contiguous 2-D access are per-lane loops**, there's no SIMD instruction for them; expect scalar-ish speed on those specific ops.
-- **`byte`/`short` in `[Spmd]` kernels run at int-gang width (ISPC's i32-target model), not 4×/2× lane count.** Narrow buffers cut memory traffic to a quarter/half and loads/stores are single widening/narrowing instructions, but each gang still processes `VInt.LaneCount` elements — exactly like `int8` on an ISPC `avx2-i32x8` target. For genuine 32/64-lanes-per-instruction 8-bit throughput (ISPC's `i8x32` targets), use the `VByte`/`VShort` runtime types and write the gang loop by hand. Lane-varying indexing into byte/short buffers works too: gathers widen per lane into int lanes and indexed stores truncate per lane (portable loops — no 8/16-bit hardware gather/scatter exists), flagged `ISPC101`/`ISPC102` like every gather/scatter. 2-D `byte[,]`/`short[,]` params aren't supported yet.
+- **Narrow buffers** use int-width gangs for mixed expressions, control flow and indexed access. Byte and short gathers widen per lane and indexed stores truncate per lane. These operations trigger `ISPC101` or `ISPC102`. Two-dimensional byte and short buffers remain unsupported.
 - `VByte`/`VShort` multiplies note: 16-bit low multiply is native (`pmullw`), but x86 has no 8-bit packed multiply, so `VByte.operator *` is a JIT widening sequence — fine, just not single-instruction. Integer divide/remainder is scalar per-lane on all types.
 - The generator matches `Math`/`Span` symbols syntactically rather than via full semantic-model resolution, so exotic shadowing of those names could confuse it. Named constants are the exception, they're bound through the semantic model; the trade-off is that if one name in a method binds to *different* things in different scopes (a `Scale` local in one block, the `Scale` constant in another), the constant is conservatively left unresolved and you get the usual `ISPC003` — rename one of them.
 

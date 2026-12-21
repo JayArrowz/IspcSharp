@@ -583,9 +583,7 @@ public static partial class GeneratedKernels
     }
 
     /// <summary>
-    /// ISPC-style narrow buffers: byte pixels brighten with clamp. Loads widen
-    /// (vpmovzxbd) into int lanes, Math.Min stays int (pminsd), the store narrows back
-    /// (pack / vpmovdb) — a quarter of the memory traffic of an int kernel.
+    /// Byte brighten with a saturating add at native byte width.
     /// </summary>
     /// <param name="input"></param>
     /// <param name="output"></param>
@@ -601,8 +599,7 @@ public static partial class GeneratedKernels
     }
 
     /// <summary>
-    /// ISPC-style narrow buffers: Q16 fixed-point multiply over short[] data
-    /// (widening loads, int multiply, shift, narrowing store).
+    /// Signed high-half multiplication at native short width.
     /// </summary>
     /// <param name="a"></param>
     /// <param name="b"></param>
@@ -616,6 +613,26 @@ public static partial class GeneratedKernels
             output[i] = (short)((a[i] * b[i]) >> 16);
         }
     }
+
+    /// <summary>Sum a byte buffer into a wide accumulator.</summary>
+    [Spmd]
+    public static long ByteSum(byte[] input, int count)
+    {
+        long sum = 0;
+        foreach (int i in Spmd.Range(count))
+            sum += input[i];
+
+        return sum;
+    }
+
+    /// <summary>Saturating signed addition at native short width.</summary>
+    [Spmd]
+    public static void ShortMix(short[] a, short[] b, short[] output, int count)
+    {
+        foreach (int i in Spmd.Range(count))
+            output[i] = (short)Math.Clamp(a[i] + b[i], short.MinValue, short.MaxValue);
+    }
+
 }
 
 /// <summary>
@@ -1607,6 +1624,12 @@ public class ByteSumBench
             sum += _input[i];
         return sum;
     }
+
+    [Benchmark]
+    public long GeneratedSimd() => GeneratedKernels.ByteSum_Simd(_input, N);
+
+    [Benchmark]
+    public long GeneratedParallelSimd() => GeneratedKernels.ByteSum_ParallelSimd(_input, N);
 }
 
 /// <summary>
@@ -1712,6 +1735,12 @@ public class ShortSaturateMixBench
         for (; i < N; i++)
             _output[i] = (short)Math.Clamp(_a[i] + _b[i], short.MinValue, short.MaxValue);
     }
+
+    [Benchmark]
+    public void GeneratedSimd() => GeneratedKernels.ShortMix_Simd(_a, _b, _output, N);
+
+    [Benchmark]
+    public void GeneratedParallelSimd() => GeneratedKernels.ShortMix_ParallelSimd(_a, _b, _output, N);
 }
 
 

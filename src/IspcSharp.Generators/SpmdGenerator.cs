@@ -526,11 +526,39 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             preLocals.Keys.Where(n => reductions.All(r => r.Name != n)));
 
         string laneCountExpr = doubleMode ? "VDouble.LaneCount" : longMode ? "VLong.LaneCount" : "VFloat.LaneCount";
-        int unroll = UnrollFactor(body, reductions, fnMap, GetSpmdIntArg(method, "Unroll"));
+        int explicitUnroll = GetSpmdIntArg(method, "Unroll");
+        int unroll = UnrollFactor(body, reductions, fnMap, explicitUnroll);
         bool streaming = GetSpmdBoolArg(method, "Streaming");
 
-        var emitter = new VectorBodyEmitter(loopVar, paramInfos, uniformPreLocals, preLocals, reductions, doubleMode, longMode, structMap, fnMap, NameQualifyRewriter.BuildMap(kernel.Consts), streaming);
-        string vectorBody = emitter.EmitStatements(body, maskExpr: null, indent: "            ");
+        var constants = NameQualifyRewriter.BuildMap(kernel.Consts);
+        VectorBodyEmitter MakeEmitter(ContiguousLoop? plan = null)
+            => new(loopVar, paramInfos, uniformPreLocals, preLocals, reductions, doubleMode, longMode,
+                structMap, fnMap, constants, streaming, plan);
+
+        var emitter = MakeEmitter();
+        string checkedBody = emitter.EmitStatements(body, maskExpr: null, indent: "            ");
+        var vectorBody = new LoopBody(checkedBody);
+        if (body.Count == 1 && body[0] is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax assignment } &&
+            paramInfos.Any(p => p.IsBuffer && p.ElemKind is Kind.B or Kind.S))
+        {
+            var narrow = new NarrowKernel(loopVar, paramInfos);
+            if (narrow.TryStore(assignment, out string width, out string native))
+            {
+                vectorBody = new LoopBody(native);
+                laneCountExpr = width;
+            }
+            else if (explicitUnroll == 0 && narrow.ByteSum(assignment, reductions) is { } bytes)
+            {
+                vectorBody = new LoopBody(checkedBody, ByteSum: bytes);
+            }
+        }
+        else if (!streaming && ContiguousLoop.TryCreate(body, loopVar, paramInfos, uniformPreLocals) is { } plan &&
+                 SmallEnoughToDuplicate(body, fnMap))
+        {
+            string fast = MakeEmitter(plan).EmitStatements(body, maskExpr: null, indent: "            ");
+            vectorBody = new LoopBody(checkedBody, plan, fast);
+        }
+
         foreach (var diag in emitter.Diagnostics)
             report(diag);
         string? peelBuffer = emitter.StreamingTarget;
@@ -573,7 +601,11 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         // The kernel stays its own JIT root. Inlined into a caller it shares that caller's
         // inlining budget, and once the budget runs out the lane operators inside the hot loop
         // are left as real calls (vectors passed through memory): several times slower.
-        _ = src.AppendLine("    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
+        const string Options = "global::System.Runtime.CompilerServices.MethodImplOptions";
+        const string Impl = "global::System.Runtime.CompilerServices.MethodImpl";
+        bool optimize = GetSpmdBoolArg(method, "AggressiveOptimization");
+        string jit = optimize ? $" | {Options}.AggressiveOptimization" : "";
+        _ = src.AppendLine($"    [{Impl}({Options}.NoInlining{jit})]");
         _ = src.AppendLine($"    public static {returnType} {name}_Simd({paramDecl})");
         _ = src.AppendLine("    {");
         EmitFlatSpanSetup(src, "        ", paramInfos, structMap);
@@ -664,6 +696,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 ? Reindent(RenameIdentifiers(tailBody, reductions.Select(r => r.Name), "__loc_"), "            ")
                 : scalarBody;
 
+            string worker = optimize ? $"[{Impl}({Options}.AggressiveOptimization)] " : "";
             string fallback = returnType == "void"
                 ? $"{{ {name}_Simd({paramPass}); return; }}"
                 : $"{{ return {name}_Simd({paramPass}); }}";
@@ -688,7 +721,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine("        int __numTiles = __tilesX * __tilesY;");
                 foreach (var r in reductions)
                     _ = src.AppendLine($"        {ScalarType(r)}[] __part_{r.Name} = new {ScalarType(r)}[__numTiles];");
-                _ = src.AppendLine("        System.Threading.Tasks.Parallel.For(0, __numTiles, __t =>");
+                _ = src.AppendLine($"        System.Threading.Tasks.Parallel.For(0, __numTiles, {worker}(__t) =>");
                 _ = src.AppendLine("        {");
                 _ = src.AppendLine("            int __tx = (__t % __tilesX) * __tw0;");
                 _ = src.AppendLine("            int __ty = (__t / __tilesX) * __th0;");
@@ -720,7 +753,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine("        if ((long)__width0 * __height0 <= minChunkSize) " + fallback);
                 foreach (var r in reductions)
                     _ = src.AppendLine($"        {ScalarType(r)}[] __part_{r.Name} = new {ScalarType(r)}[__height0];");
-                _ = src.AppendLine("        System.Threading.Tasks.Parallel.For(0, __height0, __y =>");
+                _ = src.AppendLine($"        System.Threading.Tasks.Parallel.For(0, __height0, {worker}(__y) =>");
                 _ = src.AppendLine("        {");
                 _ = src.AppendLine($"            int {rowVar} = __y;");
                 foreach (var r in reductions)
@@ -747,7 +780,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine("        int __numChunks = (__total + __chunk - 1) / __chunk;");
                 foreach (var r in reductions)
                     _ = src.AppendLine($"        {ScalarType(r)}[] __part_{r.Name} = new {ScalarType(r)}[__numChunks];");
-                _ = src.AppendLine("        System.Threading.Tasks.Parallel.For(0, __numChunks, __c =>");
+                _ = src.AppendLine($"        System.Threading.Tasks.Parallel.For(0, __numChunks, {worker}(__c) =>");
                 _ = src.AppendLine("        {");
                 _ = src.AppendLine("            int __cs = __start0 + __c * __chunk;");
                 _ = src.AppendLine("            int __ce = System.Math.Min(__cs + __chunk, __end0);");
@@ -780,7 +813,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
     }
 
     private static void EmitLoopCore(StringBuilder src, string ind, string startExpr, string endExpr,
-        string loopVar, string vectorBody, string scalarBody, List<ReductionInfo> reductions,
+        string loopVar, LoopBody vectorBody, string scalarBody, List<ReductionInfo> reductions,
         string laneCountExpr, bool doubleMode, bool longMode, int unroll = 1, string redTargetPrefix = "", bool hasLaneReturns = false,
         string? peelBuffer = null)
     {
@@ -808,6 +841,51 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             _ = src.AppendLine($"{ind}}}");
         }
 
+        if (vectorBody.ByteSum is { } bytes)
+        {
+            var r = reductions[0];
+            _ = src.AppendLine($"{ind}if (__start >= 0 && __end > __start && __end <= {bytes}.Length)");
+            _ = src.AppendLine($"{ind}{{");
+            _ = src.AppendLine($"{ind}    {redTargetPrefix}{r.Name} += unchecked(({ScalarType(r)})Reduce.SumBytes(((ReadOnlySpan<byte>){bytes}).Slice(__start, __end - __start)));");
+            _ = src.AppendLine($"{ind}    __i = __end;");
+            _ = src.AppendLine($"{ind}}}");
+        }
+        else if (vectorBody.Contiguous is { } plan)
+        {
+            _ = src.AppendLine($"{ind}if ({plan.Guard})");
+            _ = src.AppendLine($"{ind}{{");
+            foreach (string setup in plan.Setup)
+                _ = src.AppendLine($"{ind}    {setup}");
+            EmitVectorLoop(src, ind + "    ", vectorBody.Fast!, reductions, doubleMode, longMode, unroll, redTargetPrefix);
+            _ = src.AppendLine($"{ind}}}");
+        }
+
+        if (vectorBody.Contiguous != null || vectorBody.ByteSum != null)
+        {
+            _ = src.AppendLine($"{ind}else");
+            _ = src.AppendLine($"{ind}{{");
+            EmitVectorLoop(src, ind + "    ", vectorBody.Checked, reductions, doubleMode, longMode, unroll, redTargetPrefix);
+            _ = src.AppendLine($"{ind}}}");
+        }
+        else
+        {
+            EmitVectorLoop(src, ind, vectorBody.Checked, reductions, doubleMode, longMode, unroll, redTargetPrefix);
+        }
+
+        _ = src.AppendLine($"{ind}// Scalar tail (original body; per-lane returns advance to the next element).");
+        _ = src.AppendLine($"{ind}for (; __i < __end; __i++)");
+        _ = src.AppendLine($"{ind}{{");
+        _ = src.AppendLine($"{ind}    int {loopVar} = __i;");
+        _ = src.Append(Reindent(scalarBody, bodyIndent));
+        if (hasLaneReturns)
+            _ = src.AppendLine($"{ind}    __tail_next: ;");
+        _ = src.AppendLine($"{ind}}}");
+    }
+
+    private static void EmitVectorLoop(StringBuilder src, string ind, string vectorBody,
+        List<ReductionInfo> reductions, bool doubleMode, bool longMode, int unroll, string redTargetPrefix)
+    {
+        int bodyIndent = ind.Length + 4;
         if (unroll > 1 && reductions.Count > 0)
         {
             // Multiple-accumulator unroll: 'unroll' independent accumulators per reduction break the
@@ -862,15 +940,6 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             foreach (var r in reductions)
                 EmitFinalReduce(src, ind, r, $"__red_{r.Name}", redTargetPrefix);
         }
-
-        _ = src.AppendLine($"{ind}// Scalar tail (original body; per-lane returns advance to the next element).");
-        _ = src.AppendLine($"{ind}for (; __i < __end; __i++)");
-        _ = src.AppendLine($"{ind}{{");
-        _ = src.AppendLine($"{ind}    int {loopVar} = __i;");
-        _ = src.Append(Reindent(scalarBody, bodyIndent));
-        if (hasLaneReturns)
-            _ = src.AppendLine($"{ind}    __tail_next: ;");
-        _ = src.AppendLine($"{ind}}}");
     }
 
     /// <summary>
@@ -903,6 +972,14 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         }
 
         return s;
+    }
+
+    // A second loop is worthwhile for cheap memory operations. Avoid duplicating
+    // large expressions and expensive helpers that already dominate the access cost.
+    private static bool SmallEnoughToDuplicate(SyntaxList<StatementSyntax> body, Dictionary<string, FunctionInfo> fnMap)
+    {
+        var memo = new Dictionary<string, int>(StringComparer.Ordinal);
+        return body.Sum(st => BodyCost(st, fnMap, memo, depth: 0)) <= UnrollCostLimit / 3;
     }
 
     /// <summary>
@@ -1617,6 +1694,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         foreach (var p in paramInfos.Where(p => p.Is2D))
         {
             string elem = p.ElemKind switch { Kind.I => "int", Kind.D => "double", Kind.L => "long", _ => "float" };
+            _ = src.AppendLine($"{indent}int __rows_{p.Name} = {p.Name}.GetLength(0);");
             _ = src.AppendLine($"{indent}int {p.ColsName} = {p.Name}.GetLength(1);");
             _ = src.AppendLine($"{indent}Span<{elem}> {p.FlatName} = System.Runtime.InteropServices.MemoryMarshal.CreateSpan("
                 + $"ref System.Runtime.CompilerServices.Unsafe.As<byte, {elem}>("

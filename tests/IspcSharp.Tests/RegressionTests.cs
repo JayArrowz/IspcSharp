@@ -1216,6 +1216,51 @@ public class LoweringShapeTests
     }
 
     [Fact]
+    public void FullRangeGuards_ProtectOnlyDirectAccesses()
+    {
+        string src = Generate("o[i] = a[i] * 2f;");
+        Assert.Contains("__start >= 0", src);
+        Assert.Contains("__end <= a.Length", src);
+        Assert.Contains("__end <= o.Length", src);
+        Assert.Contains("Vector.LoadUnsafe(", src);
+        Assert.Contains("Vector.StoreUnsafe(", src);
+        Assert.Contains("VFloat.Load(a, __i)", src);  // checked fallback
+        Assert.DoesNotContain("LoadUnsafe(", Generate("o[i] = a[i - 1];"));
+        Assert.DoesNotContain("StoreUnsafe(", Generate("if (a[i] > 0f) o[i] = a[i];"));
+    }
+
+    [Theory]
+    [InlineData("o[i] = (byte)Math.Min(a[i] + b[i], 255);", "VByte.AddSaturate")]
+    [InlineData("o[i] = (byte)Math.Max(a[i] - b[i], 0);", "VByte.SubtractSaturate")]
+    [InlineData("o[i] = Math.Max(a[i], b[i]);", "VByte.Max")]
+    [InlineData("o[i] = (byte)(a[i] ^ b[i]);", "VByte.LaneCount")]
+    [InlineData("o[i] = a[i] > b[i] ? a[i] : b[i];", "VByte.Select")]
+    [InlineData("o[i] = (byte)Math.Min(a[i] + b[i], 200);", "VInt.LoadZeroExtend")]
+    public void ByteStore_ChoosesWidthByExpression(string body, string operation)
+    {
+        string src = Generate(body, "byte[] a, byte[] b, byte[] o, int n");
+        Assert.Contains(operation, src);
+    }
+
+    [Fact]
+    public void NativeShortMultiply_RequiresHighHalfShift()
+    {
+        const string Parameters = "short[] a, short[] b, short[] o, int n";
+        Assert.Contains("VShort.MultiplyHigh", Generate("o[i] = (short)((a[i] * b[i]) >> 16);", Parameters));
+        Assert.Contains("VInt.LoadSignExtend", Generate("o[i] = (short)((a[i] * b[i]) >> 15);", Parameters));
+        Assert.Contains("VShort.AddSaturate", Generate("o[i] = (short)Math.Clamp(a[i] + b[i], short.MinValue, short.MaxValue);", Parameters));
+    }
+
+    [Fact]
+    public void StraightLineWhile_OnlyBlendsLiveState()
+    {
+        string src = Generate("float x = a[i]; float y = 0f; while (x > 0f) { float t = x - 1f; x = t; y += x; } o[i] = y;");
+        Assert.Contains("x = t;", src);
+        Assert.Contains("y = VFloat.Select(", src);
+        Assert.DoesNotContain("t = VFloat.Select(", src);
+    }
+
+    [Fact]
     public void SubtractedOffset_IsAContiguousLoad()
     {
         string src = Generate("o[i] = a[i - 1] + a[i - mode] + a[(i + 2) - 3];");
