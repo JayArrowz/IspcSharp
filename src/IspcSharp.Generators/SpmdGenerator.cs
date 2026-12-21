@@ -623,6 +623,9 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             }
         }
 
+        if (!is2D && !streaming && profile == null && body.Count == 1)
+            vectorBody = vectorBody with { Lookup = DirectLookup(body[0], loopVar, paramInfos) };
+
         vectorBody = vectorBody with { Profile = profile };
         foreach (var diag in emitter.Diagnostics)
             report(diag);
@@ -671,6 +674,37 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine($"        using var __timer = {profile}.Measure();");
         }
 
+        // Keep the horizontal loop in its own JIT root so the indexed path
+        // doesn't consume its inlining and register budget.
+        string? tryRows = null;
+        if (compact && !pre.Any() && profile == null && !streaming && reductions.Count == 0 &&
+            !paramInfos.Any(p => p.IsSpan || p.Is2D) &&
+            CompactRows.Match(body, loopVar, rowVar, widthExpr, paramInfos, uniformPreLocals) is { } rows)
+        {
+            var horizontal = new VectorBodyEmitter(rows.Index, paramInfos, uniformPreLocals, preLocals,
+                reductions, false, false, structMap, fnMap, constants, contiguous: rows.Plan);
+            string rowBody = horizontal.EmitStatements(rows.Body, null, "            ");
+            tryRows = $"{name}__TryRows({paramPass}, __y, __width, __height)";
+            _ = src.AppendLine($"    private static bool {name}__TryRows({paramDecl}, int __strip, int __width, int __height)");
+            _ = src.AppendLine("    {");
+            _ = src.AppendLine("        int __first = __strip * Spmd.CompactHeight;");
+            _ = src.AppendLine("        int __last = __first + Math.Min(Spmd.CompactHeight, __height - __first);");
+            _ = src.AppendLine("        if (__width <= 0 || (long)__last * __width > int.MaxValue) return false;");
+            _ = src.AppendLine("        int __start = __first * __width, __end = __last * __width;");
+            _ = src.AppendLine($"        if (!({rows.Plan.Guard}) || !Spmd.PreferRows({rows.Counts}, __start, __width, __last - __first)) return false;");
+            foreach (string setup in rows.Plan.Setup)
+                _ = src.AppendLine($"        {setup}");
+            _ = src.AppendLine("        int __i = __start, __w = VInt.LaneCount;");
+            EmitVectorLoop(src, "        ", rowBody, reductions, false, false, 1, "");
+            _ = src.AppendLine("        for (; __i < __end; __i++)");
+            _ = src.AppendLine("        {");
+            _ = src.AppendLine($"            int {rows.Index} = __i;");
+            _ = src.Append(Reindent(rows.Body, "            "));
+            _ = src.AppendLine("        }");
+            _ = src.AppendLine("        return true;");
+            _ = src.AppendLine("    }");
+        }
+
         _ = src.AppendLine($"    /// <summary>Vectorized version of <see cref=\"{name}\"/> (generated).</summary>");
         // The kernel stays its own JIT root. Inlined into a caller it shares that caller's
         // inlining budget, and once the budget runs out the lane operators inside the hot loop
@@ -703,7 +737,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine("        int __strips = __height <= 0 ? 0 : 1 + (__height - 1) / Spmd.CompactHeight;");
                 _ = src.AppendLine("        for (int __y = 0; __y < __strips; __y++)");
                 _ = src.AppendLine("        {");
-                EmitCompactStrip(src, loopVar, rowVar, vectorBody, reductions, "");
+                EmitCompactStrip(src, loopVar, rowVar, vectorBody, tryRows, reductions, "");
                 _ = src.AppendLine("        }");
             }
             else if (is2D && isTiled)
@@ -805,7 +839,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine("        {");
                 foreach (var r in reductions)
                     _ = src.AppendLine($"            {ScalarType(r)} __loc_{r.Name} = {ScalarIdentity(r)};");
-                EmitCompactStrip(src, loopVar, rowVar, vectorBody, reductions, "__loc_");
+                EmitCompactStrip(src, loopVar, rowVar, vectorBody, tryRows, reductions, "__loc_");
                 foreach (var r in reductions)
                     _ = src.AppendLine($"            __part_{r.Name}[__y] = __loc_{r.Name};");
                 _ = src.AppendLine("        });");
@@ -963,9 +997,49 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         return src.ToString();
     }
 
-    private static void EmitCompactStrip(StringBuilder src, string x, string y, LoopBody body,
-        List<ReductionInfo> reductions, string prefix)
+    // Only batch the exact direct store. Conditional reads, expressions
+    // around the lookup and profiling retain the ordinary per-gang lowering.
+    private static string? DirectLookup(StatementSyntax statement, string index, List<ParamInfo> parameters)
     {
+        if (statement is not ExpressionStatementSyntax
+            {
+                Expression: AssignmentExpressionSyntax
+                {
+                    OperatorToken.Text: "=",
+                    Left: ElementAccessExpressionSyntax dest,
+                    Right: ElementAccessExpressionSyntax table
+                }
+            } || table.ArgumentList.Arguments.Count != 1 ||
+            table.ArgumentList.Arguments[0].Expression is not InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } hint ||
+            hint.Expression.ToString() is not ("Spmd.CoherentIndex" or "IspcSharp.Spmd.CoherentIndex") ||
+            hint.ArgumentList.Arguments[0].Expression is not ElementAccessExpressionSyntax keys ||
+            !Direct(keys) || !Direct(dest))
+        {
+            return null;
+        }
+
+        bool Direct(ElementAccessExpressionSyntax e) => e.ArgumentList.Arguments.Count == 1 &&
+            e.ArgumentList.Arguments[0].Expression.ToString() == index;
+        ParamInfo Buffer(ElementAccessExpressionSyntax e) => parameters.FirstOrDefault(p =>
+            p.Name == e.Expression.ToString() && p.IsBuffer && !p.Is2D && !p.IsHalf && !p.IsUnsigned);
+        var src = Buffer(table);
+        var dst = Buffer(dest);
+        var input = Buffer(keys);
+        if (src.Name == null || dst.Name == null || input.Name == null || input.ElemKind != Kind.I ||
+            src.ElemKind is not (Kind.I or Kind.F) || dst.ElemKind != src.ElemKind)
+        {
+            return null;
+        }
+
+        return $"Memory.GatherCoherent({src.Name}, {input.Name}, {dst.Name}, __i, __end)";
+    }
+
+    private static void EmitCompactStrip(StringBuilder src, string x, string y, LoopBody body,
+        string? tryRows, List<ReductionInfo> reductions, string prefix)
+    {
+        if (tryRows != null)
+            _ = src.AppendLine($"            if ({tryRows}) {(prefix.Length == 0 ? "continue" : "return")};");
+
         foreach (var r in reductions)
             _ = src.AppendLine($"            {VType(r.LaneKind, false, false)} __red_{r.Name} = {VectorIdentity(r, false, false)};");
         _ = src.AppendLine($"            VInt {y} = Spmd.CompactY + (__y * Spmd.CompactHeight);");
@@ -1018,6 +1092,9 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine($"{ind}int __byteTail = 0;");
         }
 
+        if (vectorBody.Lookup != null)
+            _ = src.AppendLine($"{ind}__i = {vectorBody.Lookup};");
+
         if (vectorBody.ByteSum is { } bytes)
         {
             var r = reductions[0];
@@ -1036,8 +1113,24 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             foreach (string setup in plan.Setup)
                 _ = src.AppendLine($"{ind}    {setup}");
             if (vectorBody.Sparse is { } sparse)
-                EmitSparsePrefix(src, ind + "    ", loopVar, sparse, vectorBody.Predicate!, redTargetPrefix);
-            EmitVectorLoop(src, ind + "    ", vectorBody.Fast!, reductions, doubleMode, longMode, unroll, redTargetPrefix);
+            {
+                // Retry sparse processing after a bounded run of packed stores.
+                // A dense burst should only affect the nearby gangs.
+                _ = src.AppendLine($"{ind}    while (__i <= __end - __w)");
+                _ = src.AppendLine($"{ind}    {{");
+                EmitSparsePrefix(src, ind + "        ", loopVar, sparse, vectorBody.Predicate!, redTargetPrefix, plan);
+                _ = src.AppendLine($"{ind}        int __denseEnd = __i + Math.Min(4096, __end - __i);");
+                _ = src.AppendLine($"{ind}        for (; __i <= __denseEnd - __w; __i += __w)");
+                _ = src.AppendLine($"{ind}        {{");
+                _ = src.Append(Reindent(vectorBody.Fast!, ind.Length + 12));
+                _ = src.AppendLine($"{ind}        }}");
+                _ = src.AppendLine($"{ind}    }}");
+            }
+            else
+            {
+                EmitVectorLoop(src, ind + "    ", vectorBody.Fast!, reductions, doubleMode, longMode, unroll, redTargetPrefix);
+            }
+
             _ = src.AppendLine($"{ind}}}");
         }
 
@@ -1070,12 +1163,15 @@ public sealed class SpmdGenerator : IIncrementalGenerator
     }
 
     private static void EmitSparsePrefix(StringBuilder src, string ind, string loopVar,
-        PackedFilter sparse, string predicate, string redTargetPrefix)
+        PackedFilter sparse, string predicate, string redTargetPrefix, ContiguousLoop inputs)
     {
         // Four gangs fit in one 64-bit mask at all supported widths. Walk
         // only the set bits in lane order. A dense group transfers control
         // to the packed loop at the same index, before committing stores.
         string cursor = redTargetPrefix + sparse.Cursor;
+        // For short runs a bit walk is cheaper than setting up the packed
+        // loop, even at moderate occupancy.
+        _ = src.AppendLine($"{ind}int __limit = __end - __i < 1024 ? 3 * __w : __w;");
         _ = src.AppendLine($"{ind}for (; __i <= __end - 4 * __w; __i += 4 * __w)");
         _ = src.AppendLine($"{ind}{{");
         for (int k = 0; k < 4; k++)
@@ -1085,11 +1181,13 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             _ = src.AppendLine($"{ind}    {lhs} ({test}).ToBitmask() << ({k} * __w);");
         }
 
-        _ = src.AppendLine($"{ind}    if (global::System.Numerics.BitOperations.PopCount(__hits) > __w) break;");
+        _ = src.AppendLine($"{ind}    if (global::System.Numerics.BitOperations.PopCount(__hits) > __limit) break;");
         _ = src.AppendLine($"{ind}    while (__hits != 0)");
         _ = src.AppendLine($"{ind}    {{");
         _ = src.AppendLine($"{ind}        int {loopVar} = __i + global::System.Numerics.BitOperations.TrailingZeroCount(__hits);");
-        _ = src.AppendLine($"{ind}        {sparse.Output}[{cursor}++] = {sparse.Value};");
+        string value = sparse.Value is ElementAccessExpressionSyntax access
+            ? inputs.ScalarLoad(access.Expression.ToString(), loopVar) : sparse.Value.ToString();
+        _ = src.AppendLine($"{ind}        {sparse.Output}[{cursor}++] = {value};");
         _ = src.AppendLine($"{ind}        __hits &= __hits - 1;");
         _ = src.AppendLine($"{ind}    }}");
         _ = src.AppendLine($"{ind}}}");

@@ -39,6 +39,30 @@ public static partial class Spmd
         }
     }
 
+    /// <summary>Estimate whether a strip of independent countdown loops favors contiguous loads.</summary>
+    public static bool PreferRows(ReadOnlySpan<int> counts, int start, int width, int rows)
+    {
+        // Short loops cannot amortize gathers and scatters. Long loops benefit
+        // from compact traversal when nearby pixels have similar trip counts.
+        if (rows < CompactHeight || width < VInt.LaneCount)
+            return true;
+
+        int longest = 0;
+        for (int column = 0; column < VInt.LaneCount; column += CompactWidth)
+        {
+            int first = counts[start + column];
+            longest = Math.Max(longest, first);
+            for (int row = 0; row < CompactHeight; row++)
+            {
+                int offset = start + row * width + column;
+                if (counts[offset] != first || counts[offset + CompactWidth - 1] != first)
+                    return true;
+            }
+        }
+
+        return longest < 32;
+    }
+
     // Two rows for 128/256 bits, four for 512 bits.
     public static int CompactHeight => VInt.LaneCount == 16 ? 4 : 2;
     public static int CompactWidth => VInt.LaneCount / CompactHeight;

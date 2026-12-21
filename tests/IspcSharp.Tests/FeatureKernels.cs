@@ -50,6 +50,51 @@ internal static partial class FeatureKernels
         return written;
     }
 
+    [Spmd]
+    public static void DirectLookup(int[] table, int[] keys, int[] output, int start, int end)
+    {
+        foreach (int i in Spmd.Range(start, end))
+            output[i] = table[Spmd.CoherentIndex(keys[i])];
+    }
+
+    [Spmd]
+    public static void LookupSpan(ReadOnlySpan<float> table, ReadOnlySpan<int> keys, Span<float> output, int end)
+    {
+        foreach (int i in Spmd.Range(end))
+            output[i] = table[Spmd.CoherentIndex(keys[i])];
+    }
+
+    [Spmd]
+    public static void CheapBranch(float[] input, float[] output, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+        {
+            float x = input[i];
+            if (Spmd.Coherent(x > 0f))
+                output[i] = (x * 2f) + 1f;
+            else
+                output[i] = x - 1f;
+        }
+    }
+
+    [Spmd]
+    public static void TileCountdown(int[] counts, int[] output, int width, int height)
+    {
+        foreach (var (x, y) in Spmd.Range2DCompact(width, height))
+        {
+            int index = (y * width) + x;
+            int remaining = counts[index];
+            int sum = index;
+            while (remaining > 0)
+            {
+                sum += 120 / remaining;
+                remaining--;
+            }
+
+            output[index] = sum;
+        }
+    }
+
     [Spmd(Instrument = true)]
     public static void TileSteps(int[] counts, int[] output, int width, int height)
     {

@@ -48,13 +48,15 @@ public static partial class Memory
         ulong bits = mask.ToBitmask();
         if (bits == 0)
             return 0;
+        if (bits == (1UL << VInt.LaneCount) - 1)
+        {
+            values.V.CopyTo(destination.Slice(offset, VInt.LaneCount));
+            return VInt.LaneCount;
+        }
+
         int count = BitOperations.PopCount(bits);
         var prefix = destination.Slice(offset, count);
-        if (count == VInt.LaneCount)
-        {
-            values.V.CopyTo(prefix);
-        }
-        else if (count == 1)
+        if (count == 1)
         {
             prefix[0] = values.V[BitOperations.TrailingZeroCount(bits)];
         }

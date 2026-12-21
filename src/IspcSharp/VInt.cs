@@ -23,6 +23,7 @@ public readonly struct VInt : IEquatable<VInt>
     public static VInt Zero => new(Vector<int>.Zero);
     public static VInt One => new(Vector<int>.One);
 
+#if !NET9_0_OR_GREATER
     private static readonly Vector<int> LaneIndex = CreateLaneIndex();
     private static Vector<int> CreateLaneIndex()
     {
@@ -31,11 +32,20 @@ public readonly struct VInt : IEquatable<VInt>
             tmp[i] = i;
         return new Vector<int>(tmp);
     }
+#endif
 
     /// <summary>
     /// {0, 1, 2, ... LaneCount-1}, ISPC's <c>programIndex</c>.
     /// </summary>
-    public static VInt ProgramIndex => new(LaneIndex);
+    public static VInt ProgramIndex
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#if NET9_0_OR_GREATER
+        get => new(Vector<int>.Indices);
+#else
+        get => new(LaneIndex);
+#endif
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public VInt(Vector<int> v) => V = v;

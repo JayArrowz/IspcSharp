@@ -102,6 +102,31 @@ public class PackedFilterBench
     public int Packed() => GeneratedKernels.Filter_Simd(_input, _output, _threshold, N);
 }
 
+public class BurstPackedFilterBench
+{
+    private const int N = 1 << 20;
+    private readonly float[] _first = new float[N];
+    private readonly float[] _last = new float[N];
+    private readonly float[] _output = new float[N];
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        var random = new Random(42);
+        for (int i = 0; i < N; i++)
+        {
+            _first[i] = i < 32 ? 1f : random.NextSingle();
+            _last[(i + N - 32) % N] = _first[i];
+        }
+    }
+
+    [Benchmark(Baseline = true)]
+    public int DenseLast() => GeneratedKernels.Filter_Simd(_last, _output, 0.99f, N);
+
+    [Benchmark]
+    public int DenseFirst() => GeneratedKernels.Filter_Simd(_first, _output, 0.99f, N);
+}
+
 public class CoherentLookupBench
 {
     private const int N = 1 << 20;
@@ -109,8 +134,8 @@ public class CoherentLookupBench
     private readonly int[] _indices = new int[N];
     private readonly float[] _output = new float[N];
 
-    [Params(true, false)]
-    public bool Grouped;
+    [Params(0, 10, 25, 50, 75, 90, 100)]
+    public int SharedPercent;
 
     [GlobalSetup]
     public void Setup()
@@ -118,8 +143,20 @@ public class CoherentLookupBench
         var random = new Random(42);
         for (int i = 0; i < _table.Length; i++)
             _table[i] = random.NextSingle();
+
+        for (int i = 0; i < N; i += VInt.LaneCount)
+        {
+            bool shared = SharedPercent == 100 || (SharedPercent != 0 && random.Next(100) < SharedPercent);
+            for (int j = 0; j < VInt.LaneCount; j++)
+                _indices[i + j] = shared && j > 0 ? _indices[i] : random.Next(_table.Length);
+        }
+
+        Coherent();
         for (int i = 0; i < N; i++)
-            _indices[i] = Grouped && i % VInt.LaneCount != 0 ? _indices[i - 1] : random.Next(_table.Length);
+        {
+            if (_output[i] != _table[_indices[i]])
+                throw new InvalidOperationException("Coherent lookup read the wrong key.");
+        }
     }
 
     [Benchmark(Baseline = true)]
@@ -262,14 +299,24 @@ public class SpatialWorkBench
     private readonly int[] _steps = new int[Size * Size];
     private readonly int[] _output = new int[Size * Size];
 
-    [Params(true, false)]
-    public bool VerticalStripes;
+    [Params("Uniform96", "Stripes", "Mixed0-2", "Mixed0-96", "OneLong")]
+    public string Pattern { get; set; } = "";
 
     [GlobalSetup]
     public void Setup()
     {
+        var random = new Random(42);
         for (int i = 0; i < _steps.Length; i++)
-            _steps[i] = VerticalStripes && (i / Spmd.CompactWidth) % 2 == 0 ? 2 : 96;
+        {
+            _steps[i] = Pattern switch
+            {
+                "Stripes" => (i / Spmd.CompactWidth) % 2 == 0 ? 2 : 96,
+                "Mixed0-2" => random.Next(3),
+                "Mixed0-96" => random.Next(97),
+                "OneLong" => i % Spmd.CompactWidth == 0 && (i / Size) % Spmd.CompactHeight == 0 ? 96 : 1,
+                _ => 96
+            };
+        }
 
         Rows();
         int[] reference = (int[])_output.Clone();

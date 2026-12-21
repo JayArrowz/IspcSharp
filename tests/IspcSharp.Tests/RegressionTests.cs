@@ -1224,7 +1224,10 @@ public class LoweringShapeTests
         Assert.Contains("VFloat.Select(", code);
         Assert.DoesNotContain("_Profile", code);
         Assert.Contains("Run_Profile.Branch(", Generate(simple, attr: "Instrument = true"));
-        Assert.Contains("Memory.GatherCoherent(", Generate("o[i] = a[Spmd.CoherentIndex(k[i])];",
+        string cheap = Generate("float x = a[i]; if (Spmd.Coherent(x > 0f)) o[i] = x * 2f; else o[i] = x - 1f;");
+        Assert.Contains("VFloat.Select(", cheap);
+        Assert.DoesNotContain("ToBitmask()", cheap);
+        Assert.Contains("Memory.GatherCoherent(a, k, o, __i, __end)", Generate("o[i] = a[Spmd.CoherentIndex(k[i])];",
             "float[] a, int[] k, float[] o, int n"));
         Assert.Contains("VectorMath.SinCosProduct(", Generate("o[i] = MathF.Sin(a[i]) * MathF.Cos(a[i]);"));
         Assert.Contains("VectorMath.SinCos(", Generate("float c = MathF.Cos(a[i]); float s = MathF.Sin(a[i]); o[i] = c - s;"));

@@ -154,6 +154,85 @@ public class FeatureTests
     }
 
     [Fact]
+    public void DenseBurstsReturnToSparseProcessingInOrder()
+    {
+        const int N = (4096 * 5) + 19;
+        var values = Enumerable.Range(0, N).Select(i => i % 8200 < 40 || i % 101 == 0 ? i + 1f : -1f).ToArray();
+        var expected = values.Where(v => v > 0).ToArray();
+        var result = new float[expected.Length];
+        Assert.Equal(result.Length, FeatureKernels.Filter_ParallelSimd(values, result, 0, N, 8192));
+        Assert.Equal(expected.Select(v => v * 2), result);
+        Assert.Equal(result.Length, FeatureKernels.FilterSpan_Simd(values, values, 0, N));
+        Assert.Equal(expected, values.Take(result.Length));
+    }
+
+    [Fact]
+    public void LookupBlocksVerifyAllLanesAndRespectOffsets()
+    {
+        const int Start = 3, End = Start + 8192 + 19;
+        var table = Enumerable.Range(0, 127).Select(i => i * 91).ToArray();
+        var keys = Enumerable.Range(0, End).Select(i => i < Start ? -1 :
+            (i - Start < 4096 ? (i - Start) / 8 : i) % table.Length).ToArray();
+        keys[Start + 2] = 91; // Equal endpoints alone do not imply a shared index.
+        int[] expected = new int[End + 1], actual = new int[End + 1];
+        FeatureKernels.DirectLookup(table, keys, expected, Start, End);
+        FeatureKernels.DirectLookup_Simd(table, keys, actual, Start, End);
+        Assert.Equal(expected, actual);
+        Array.Clear(actual);
+        FeatureKernels.DirectLookup_ParallelSimd(table, keys, actual, Start, End, 1000);
+        Assert.Equal(expected, actual);
+
+        var floats = table.Select(i => (float)i).ToArray();
+        var output = new float[End - Start];
+        FeatureKernels.LookupSpan_Simd(floats, keys.AsSpan(Start), output, output.Length);
+        Assert.Equal(expected.Skip(Start).Take(output.Length).Select(i => (float)i), output);
+        foreach (int position in new[] { Start + 2, Start + 4096 + 2, End - 1 })
+        {
+            int saved = keys[position];
+            foreach (int bad in new[] { -1, table.Length })
+            {
+                keys[position] = bad;
+                _ = Assert.Throws<IndexOutOfRangeException>(() =>
+                    FeatureKernels.DirectLookup_Simd(table, keys, actual, Start, End));
+            }
+
+            keys[position] = saved;
+        }
+    }
+
+    [Fact]
+    public void CheapBranchHandlesUniformMixedAndTailLanes()
+    {
+        int w = VFloat.LaneCount;
+        var input = Enumerable.Range(0, (3 * w) + 1).Select(i => i < w ? 3f : i < 2 * w ? -3f : i % 2).ToArray();
+        var expected = new float[input.Length];
+        FeatureKernels.CheapBranch(input, expected, input.Length);
+        FeatureKernels.CheapBranch_Simd(input, input, input.Length);
+        Assert.Equal(expected, input);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(17, 13)]
+    [InlineData(128, 24)]
+    public void CountdownSwitchesTraversalBetweenStrips(int width, int height)
+    {
+        var counts = Enumerable.Range(0, width * height).Select(i => (i / width / Spmd.CompactHeight % 3) switch
+        {
+            0 => i % 3,
+            1 => 96,
+            _ => i % 5 == 0 ? int.MinValue : i % 97
+        }).ToArray();
+        int[] expected = new int[counts.Length], actual = new int[counts.Length];
+        FeatureKernels.TileCountdown(counts, expected, width, height);
+        FeatureKernels.TileCountdown_Simd(counts, actual, width, height);
+        Assert.Equal(expected, actual);
+        Array.Clear(actual);
+        FeatureKernels.TileCountdown_ParallelSimd(counts, actual, width, height, 1);
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
     public void UnmaskedCoherentLookupChecksEveryIndexBeforeGather()
     {
         int[] integers = [7, -8, 9];

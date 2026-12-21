@@ -1,5 +1,7 @@
+using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
@@ -118,6 +120,73 @@ public static partial class Reduce
 
 public static partial class Memory
 {
+    /// <summary>Process full gangs of a direct lookup and return the first unprocessed index.</summary>
+    public static int GatherCoherent(ReadOnlySpan<float> source, ReadOnlySpan<int> keys, Span<float> output,
+        int start, int end) => GatherCoherent(MemoryMarshal.Cast<float, int>(source), keys,
+            MemoryMarshal.Cast<float, int>(output), start, end);
+
+    /// <summary>Process full gangs of a direct lookup and return the first unprocessed index.</summary>
+    public static unsafe int GatherCoherent(ReadOnlySpan<int> source, ReadOnlySpan<int> keys, Span<int> output,
+        int start, int end)
+    {
+        // Leave short ranges, unsupported targets and invalid ranges to the checked caller.
+        if (!Avx2.IsSupported || VInt.LaneCount != 8 || start < 0 || end <= start ||
+            end > keys.Length || end > output.Length || end - start < 256)
+        {
+            return start;
+        }
+
+        ref int input = ref MemoryMarshal.GetReference(keys);
+        ref int dest = ref MemoryMarshal.GetReference(output);
+        int i = start;
+        fixed (int* ptr = source)
+        {
+            while (i <= end - 8)
+            {
+                int stop = i + Math.Min(4096, end - i);
+                // Estimate coherence from the endpoints of 32 gangs. This only
+                // selects a loop. Every broadcast still verifies all eight keys.
+                int changes = 0;
+                for (int j = i; j <= stop - 8 && j - i < 256; j += 8)
+                    changes += keys[j] != keys[j + 7] ? 1 : 0;
+
+                // Broadcast checks pay off above roughly 85% shared groups.
+                if (changes <= 5)
+                {
+                    for (; i <= stop - 8; i += 8)
+                    {
+                        var k = new VInt(Vector.LoadUnsafe(ref input, (uint)i));
+                        Vector<int> values;
+                        if (Reduce.Equal(k, out int key))
+                        {
+                            values = new Vector<int>(source[key]);
+                        }
+                        else
+                        {
+                            CheckGatherIndices(k, VMask.All, source.Length);
+                            values = Avx2.GatherVector256(ptr, k.V.AsVector256(), 4).AsVector();
+                        }
+
+                        Vector.StoreUnsafe(values, ref dest, (uint)i);
+                    }
+                }
+                else
+                {
+                    // Mixed groups make a per-gang coherence branch unpredictable.
+                    for (; i <= stop - 8; i += 8)
+                    {
+                        var k = new VInt(Vector.LoadUnsafe(ref input, (uint)i));
+                        CheckGatherIndices(k, VMask.All, source.Length);
+                        var values = Avx2.GatherVector256(ptr, k.V.AsVector256(), 4);
+                        Vector.StoreUnsafe(values.AsVector(), ref dest, (uint)i);
+                    }
+                }
+            }
+        }
+
+        return i;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static unsafe VInt GatherCoherent(System.ReadOnlySpan<int> source, VInt indices)
     {

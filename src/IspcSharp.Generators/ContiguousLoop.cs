@@ -101,6 +101,9 @@ internal sealed class ContiguousLoop
         Setup.Add($"ref {SpmdGenerator.ElemTypeName(p.ElemKind)} {name} = ref {reference};");
     }
 
+    public string ScalarLoad(string buffer, string index)
+        => $"global::System.Runtime.CompilerServices.Unsafe.Add(ref {_bases[buffer]}, {index})";
+
     public string Load(ParamInfo p, string type)
         => $"new {type}({Vector}.LoadUnsafe(ref {_bases[p.Name]}, (uint)__i))";
 

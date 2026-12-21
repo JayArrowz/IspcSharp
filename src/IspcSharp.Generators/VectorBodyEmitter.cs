@@ -238,6 +238,7 @@ internal sealed class VectorBodyEmitter
     {
         var sb = new StringBuilder();
 
+        _topLevel = statements;
         // Fast path: no per-lane 'break'/'continue'/'return' targets this foreach, so every lane
         // runs the whole body. Emit statements with the incoming mask unchanged (null at the top
         // level), no foreach continue/break masks, so top-level stores/reductions skip the
@@ -656,7 +657,7 @@ internal sealed class VectorBodyEmitter
             // ('b += 100' is 'b = (byte)(b + 100)'); the int lane has to wrap the same way.
             if (op != "=")
                 rhs = NarrowWrap(name, rhs);
-            _ = sb.AppendLine(mask == null || _deadOnExit.Contains(asg)
+            _ = sb.AppendLine(mask == null || _deadOnExit.Contains(asg.Left)
                 ? $"{indent}{name} = {rhs};"
                 : $"{indent}{name} = {SelectOf(lkind)}({mask}, {rhs}, {name});");
             return;
@@ -743,8 +744,9 @@ internal sealed class VectorBodyEmitter
             if (_packedCursor != null && eaScatter.ArgumentList.Arguments[0].Expression is PostfixUnaryExpressionSyntax)
             {
                 string packed = Coerce(Vec(asg.Right), scatterParam.ElemKind, asg.Right);
-                // Skip both the value expression and the store for empty gangs.
-                if (mask != null)
+                // A range-checked direct load is safe even for an empty mask.
+                // PackedStoreActive already skips the store in that case.
+                if (mask != null && !(_contiguous != null && asg.Right is ElementAccessExpressionSyntax))
                     _ = sb.AppendLine($"{indent}if (({mask}).Any())");
                 _ = sb.AppendLine($"{indent}    {_packedCursor} += Memory.PackedStoreActive({scatterParam.Name}, {_packedCursor}, {packed}, {mask ?? MTAll});");
                 return;
@@ -833,7 +835,7 @@ internal sealed class VectorBodyEmitter
             _ => "new VInt(1)",
         };
         string rhs = NarrowWrap(name, $"({name} {(op == "++" ? "+" : "-")} {one})");
-        _ = sb.AppendLine(mask == null
+        _ = sb.AppendLine(mask == null || _deadOnExit.Contains(operand)
             ? $"{indent}{name} = {rhs};"
             : $"{indent}{name} = {SelectOf(kind)}({mask}, {rhs}, {name});");
     }
@@ -954,10 +956,10 @@ internal sealed class VectorBodyEmitter
         {
             InvalidateAffineAssignedIn(ifs);
             string bits = $"__bits{_maskCounter++}";
-            _ = sb.AppendLine($"{indent}ulong {bits} = {m}.ToBitmask();");
             if (TryCoherentStore(ifs, m, bits, indent, sb))
                 return;
 
+            _ = sb.AppendLine($"{indent}ulong {bits} = {m}.ToBitmask();");
             _ = sb.AppendLine($"{indent}if ({bits} == (1UL << {MT}.LaneCount) - 1)");
             _ = sb.AppendLine($"{indent}{{");
             EmitStatement(ifs.Statement, null, indent + "    ", sb);
@@ -1042,6 +1044,26 @@ internal sealed class VectorBodyEmitter
         var kind = p.ElemKind;
         string yes = Coerce(Vec(a.Right), kind, a.Right);
         string no = Coerce(Vec(b.Right), kind, b.Right);
+        // For a few register-only operations a blend costs less than testing
+        // for both full and empty masks. Never speculate loads or division.
+        static bool Cheap(ExpressionSyntax e, int depth = 2) => e switch
+        {
+            IdentifierNameSyntax or LiteralExpressionSyntax => true,
+            ParenthesizedExpressionSyntax parens => Cheap(parens.Expression, depth),
+            PrefixUnaryExpressionSyntax { OperatorToken.Text: "-" } neg when depth > 0 => Cheap(neg.Operand, depth - 1),
+            BinaryExpressionSyntax { OperatorToken.Text: "+" or "-" or "*" } op when depth > 0 =>
+                Cheap(op.Left, depth - 1) && Cheap(op.Right, depth - 1),
+            _ => false
+        };
+
+        if (_profile == null && Cheap(a.Right) && Cheap(b.Right))
+        {
+            string blend = $"{SelectOf(kind)}({mask}, {yes}, {no})";
+            _ = sb.AppendLine(indent + (_contiguous?.Store(p, blend) ?? $"{blend}.Store({buffer}, {index});"));
+            return true;
+        }
+
+        _ = sb.AppendLine($"{indent}ulong {bits} = {mask}.ToBitmask();");
         _exprMask = mask;
         string mixedYes = Coerce(Vec(a.Right), kind, a.Right);
         _exprMask = "!" + mask;
@@ -1070,30 +1092,38 @@ internal sealed class VectorBodyEmitter
         return false;
     }
 
-    private readonly HashSet<AssignmentExpressionSyntax> _deadOnExit = [];
+    private SyntaxList<StatementSyntax> _topLevel;
+    private readonly HashSet<ExpressionSyntax> _deadOnExit = [];
 
     // For a straight-line loop directly inside the gang body, active lanes only shrink.
     // Scratch locals unused after the loop can keep evolving in retired lanes. Never
     // apply this to conditional writes, loop exits, or a nested loop that may re-enter.
     private void FindDeadLoopWrites(StatementSyntax loop, StatementSyntax body)
     {
-        if (loop.Parent is not BlockSyntax { Parent: CommonForEachStatementSyntax } outer ||
-            body is not BlockSyntax block ||
+        int position = _topLevel.IndexOf(loop);
+        if (position < 0 || body is not BlockSyntax block ||
             block.Statements.Any(st => st is not (LocalDeclarationStatementSyntax or ExpressionStatementSyntax)))
         {
             return;
         }
 
-        var live = new HashSet<string>(outer.Statements.Skip(outer.Statements.IndexOf(loop) + 1)
+        var live = new HashSet<string>(_topLevel.Skip(position + 1)
             .SelectMany(st => st.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
             .Select(id => id.Identifier.ValueText));
         foreach (var st in block.Statements)
         {
-            if (st is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Left: IdentifierNameSyntax id } asg } &&
-                _locals.ContainsKey(id.Identifier.Text) && !live.Contains(id.Identifier.ValueText))
+            if (st is not ExpressionStatementSyntax expression)
+                continue;
+
+            var target = expression.Expression switch
             {
-                _ = _deadOnExit.Add(asg);
-            }
+                AssignmentExpressionSyntax a => a.Left,
+                PostfixUnaryExpressionSyntax post => post.Operand,
+                PrefixUnaryExpressionSyntax pre => pre.Operand,
+                _ => null
+            };
+            if (target is IdentifierNameSyntax id && _locals.ContainsKey(id.Identifier.Text) && !live.Contains(id.Identifier.ValueText))
+                _ = _deadOnExit.Add(target);
         }
     }
 

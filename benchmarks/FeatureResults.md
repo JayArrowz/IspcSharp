@@ -1,35 +1,97 @@
 # SIMD feature benchmarks
 
+In a paired comparison with `049edfe`, 50% shared lookups ran 2.57× faster and 75% shared lookups ran 1.17× faster. The 0–2 step spatial workload improved 7.72×. Moving 32 matches to the front of a sparse filter no longer cost 2.7×. Grouped branches improved 1.31×. A separate check against `ee5266d` with seed 42 put 75% shared lookups at 546 µs versus 713 µs on that earlier revision.
+
+**How to read the two runs.** Use the [paired measurements](#paired-cross-check) for changes between revisions and the BenchmarkDotNet results below for comparisons with other methods in the same launch. Absolute times varied substantially between launches. For example, the unchanged grouped branch reference took 292 µs in the original 25-case baseline, 551 µs in the expanded baseline and 311 µs in the updated run. The expanded runs alone suggest slower random and fully shared lookups and slower branches. Those slowdowns did not repeat when alternating revisions in one process.
+
+**Remaining differences.** The 0–2 step case trailed rows by 4% in BenchmarkDotNet and beat rows by 13% in the paired check. Paired timings for the 99% filter, the dense-last filter and the filters selecting every eighth or sixteenth item were 0.7–2.7% slower than the previous revision. They all retained their lead over the bit walk. The uniform 96-step case was essentially unchanged in paired timings. In BenchmarkDotNet, stripes remained 2.05× faster than rows and uniform work remained 1.28× faster.
+
+## BenchmarkDotNet
+
 These are BenchmarkDotNet 0.15.8 means from one Linux x64 machine running .NET 10.0.10 on a Ryzen 9 5900X. The process used one pinned CPU, AVX2 with eight float lanes, FMA, and disabled tiered compilation. The run used one in-process launch, three warmups and nine measurement iterations targeting 120 ms each. Each input contains 1,048,576 elements except for the 512×512 spatial workloads.
 
-Both runs used the same 25 [benchmark cases](IspcSharp.Benchmarks/FeatureBenchmarks.cs). The **before** columns are a fresh run of `ee5266d`. The **after** columns use the optimized code on the same machine. All times are means in microseconds, so lower is better. The last column divides the reference time by the feature time in the after run. A ratio above 1 means the feature won.
+Both runs used the same 43 [benchmark cases](IspcSharp.Benchmarks/FeatureBenchmarks.cs), including the original 25. The baseline used the runtime and generator at `049edfe` with the expanded benchmark file. The after run used the updated runtime and generator. All timings are means in microseconds. The last column divides the reference time by the feature time in the after run.
 
 | Workload | Reference | Feature | Reference before | Feature before | Reference after | Feature after | Speedup vs reference |
 |---|---|---|---:|---:|---:|---:|---:|
-| Filter, 1% pass | Scalar | Packed | 899.6 | 399.6 | 770.2 | 134.0 | 5.75× |
-| Filter, 50% pass | Scalar | Packed | 4053.1 | 855.5 | 4021.9 | 803.9 | 5.00× |
-| Filter, 99% pass | Scalar | Packed | 817.2 | 435.2 | 803.2 | 436.9 | 1.84× |
-| Filter, 1% pass | MaskWalk | Packed | 178.0 | 399.6 | 168.5 | 134.0 | 1.26× |
-| Filter, 50% pass | MaskWalk | Packed | 1357.8 | 855.5 | 1328.7 | 803.9 | 1.65× |
-| Filter, 99% pass | MaskWalk | Packed | 929.1 | 435.2 | 915.4 | 436.9 | 2.10× |
-| Lookup, one key per gang | Gather | Coherent | 976.2 | 456.3 | 982.8 | 445.7 | 2.21× |
-| Lookup, random keys | Gather | Coherent | 1057.5 | 1165.3 | 1064.2 | 894.3 | 1.19× |
-| Spatial, vertical stripes | Rows | Compact | 4625.0 | 3231.0 | 4486.0 | 1986.0 | 2.26× |
-| Spatial, uniform work | Rows | Compact | 4549.0 | 5626.0 | 4488.0 | 3301.0 | 1.36× |
-| Branch, random signs | AnyGuards | FullBranches | 800.0 | 362.9 | 800.7 | 363.6 | 2.20× |
-| Branch, groups of 256 | AnyGuards | FullBranches | 297.5 | 338.7 | 294.3 | 327.8 | 0.90× |
-| Sine × cosine | Separate | Paired | 1195.0 | 1035.0 | 1186.0 | 1022.0 | 1.16× |
-| Unsigned compare, shift and multiply | Scalar | UnsignedSimd | 3628.1 | 302.8 | 3600.8 | 304.8 | 11.81× |
+| Filter, 1% pass | Scalar | Packed | 786.1 | 133.0 | 786.9 | 136.4 | 5.77× |
+| Filter, 50% pass | Scalar | Packed | 4029.1 | 807.6 | 4028.0 | 865.3 | 4.66× |
+| Filter, 99% pass | Scalar | Packed | 814.0 | 435.2 | 831.6 | 457.3 | 1.82× |
+| Filter, 1% pass | MaskWalk | Packed | 176.6 | 133.0 | 179.3 | 136.4 | 1.31× |
+| Filter, 50% pass | MaskWalk | Packed | 1354.5 | 807.6 | 1417.8 | 865.3 | 1.64× |
+| Filter, 99% pass | MaskWalk | Packed | 948.0 | 435.2 | 1017.4 | 457.3 | 2.22× |
+| Filter, 32 consecutive hits | DenseLast | DenseFirst | 148.4 | 389.4 | 150.4 | 147.2 | 1.02× |
+| Lookup, 0% shared | Gather | Coherent | 1356.4 | 711.6 | 1026.6 | 838.9 | 1.22× |
+| Lookup, 10% shared | Gather | Coherent | 1350.7 | 815.6 | 1023.6 | 825.3 | 1.24× |
+| Lookup, 25% shared | Gather | Coherent | 1336.4 | 1008.9 | 1024.6 | 807.9 | 1.27× |
+| Lookup, 50% shared | Gather | Coherent | 1314.9 | 1381.2 | 1015.6 | 794.0 | 1.28× |
+| Lookup, 75% shared | Gather | Coherent | 1302.2 | 830.3 | 985.8 | 771.3 | 1.28× |
+| Lookup, 90% shared | Gather | Coherent | 1286.5 | 464.1 | 983.9 | 613.8 | 1.60× |
+| Lookup, 100% shared | Gather | Coherent | 1302.8 | 248.4 | 983.8 | 438.8 | 2.24× |
+| Spatial, 0–2 steps | Rows | Compact | 151.6 | 631.3 | 104.0 | 108.0 | 0.96× |
+| Spatial, 0–96 steps | Rows | Compact | 4479.1 | 5060.8 | 4008.0 | 4021.0 | 1.00× |
+| Spatial, one long pixel per tile | Rows | Compact | 2402.7 | 5464.7 | 2175.7 | 2094.1 | 1.04× |
+| Spatial, vertical stripes | Rows | Compact | 4502.6 | 2031.3 | 4131.5 | 2017.3 | 2.05× |
+| Spatial, 96 uniform steps | Rows | Compact | 4501.7 | 3165.0 | 4104.1 | 3217.6 | 1.28× |
+| Branch, random signs | AnyGuards | FullBranches | 686.6 | 206.4 | 773.8 | 299.3 | 2.59× |
+| Branch, groups of 256 | AnyGuards | FullBranches | 551.0 | 164.2 | 310.9 | 306.2 | 1.02× |
+| Sine × cosine | Separate | Paired | 1008.0 | 1446.0 | 1300.0 | 1075.0 | 1.21× |
+| Unsigned compare, shift and multiply | Scalar | UnsignedSimd | 3672.3 | 306.8 | 3812.2 | 313.1 | 12.18× |
 
-## Reading the results
+## Workloads
 
-- The generated filter packs selected values in order. For simple comparisons it first walks the hits from four gangs together. The first batch over 25% occupancy switches the remainder of that chunk to vector stores. The mask-walk reference walks each gang separately.
-- The lookup table contains 16,384 floats. On eight-lane AVX2, a failed shared-index check now falls through to an inline, bounds-checked hardware gather. Grouped indices still use a broadcast.
-- The spatial loop alternates 2 and 96 steps in vertical stripes as wide as a compact gang. The uniform case always runs 96 steps. Compact gangs skip masked updates while all lanes remain active. Short, memory-bound kernels can still favor row traversal.
-- The branch reference uses a pair of masked `Any()` guards. The full-branch version won with random signs but was slower with groups of 256 in both runs. This benchmark is separate from the shared-index optimization.
-- The trig reference calls separate SIMD functions. The unsigned scalar comparison uses random input and roughly 50% branch probability. Small differences between runs can reflect CPU and measurement variation.
+- The filter emits selected values in input order. The mask walk visits each gang separately. The burst test rotates the same 32 matches from the end of a 1% filter to the front, so its ideal ratio is 1.
+- Lookup percentages are the probability that all eight lanes share one index into a 16,384-float table. Other groups use independent random keys.
+- Spatial tests use 512×512 countdowns. Stripes alternate 2 and 96 steps every four columns. The one-long-pixel case assigns 96 steps to the first pixel of each 4×2 tile and one step to each neighbor.
+- The branch reference uses two masked `Any()` guards. The generated kernel can blend these two short arithmetic arms into a single store. The trig reference uses two SIMD calls. The unsigned scalar reference takes its branch about half the time.
 
-## Reproduce
+## Paired cross-check
+
+The 33 additional workload combinations plus two branch cases, trig and unsigned arithmetic ran in a separate timing harness. The two builds ran in the same .NET process using separate assembly load contexts and the same input arrays. Each case rotated the old kernel, new kernel and a reference through 11 timed batches per seed. The table gives the median of the three per-seed medians in microseconds. Seeds were 42, 77 and 911. Output checks ran before timing. Compare times within each table. The branch inputs use the same seed 42 in all three runs.
+
+| Workload | Input | Before | After | Reference | Before ÷ after |
+|---|---|---:|---:|---:|---:|
+| Lookup | 0% shared | 561.4 | 429.8 | 849.6 | 1.31× |
+| Lookup | 10% shared | 660.1 | 426.8 | 845.3 | 1.55× |
+| Lookup | 25% shared | 837.0 | 421.8 | 833.5 | 1.98× |
+| Lookup | 50% shared | 1374.7 | 535.0 | 818.8 | 2.57× |
+| Lookup | 75% shared | 648.8 | 556.0 | 837.3 | 1.17× |
+| Lookup | 90% shared | 343.2 | 305.2 | 1087.2 | 1.12× |
+| Lookup | 100% shared | 171.4 | 143.6 | 787.6 | 1.19× |
+| Tile | 0 steps | 514.3 | 27.4 | 49.1 | 18.74× |
+| Tile | 1 step | 529.8 | 40.9 | 58.8 | 12.96× |
+| Tile | 4 steps | 536.5 | 108.9 | 128.9 | 4.93× |
+| Tile | 16 steps | 852.6 | 507.6 | 532.4 | 1.68× |
+| Tile | 96 steps | 3010.0 | 3004.2 | 3982.9 | 1.00× |
+| Tile | Mixed 0-2 | 579.4 | 75.0 | 86.5 | 7.72× |
+| Tile | Mixed 1-3 | 591.1 | 99.2 | 110.2 | 5.96× |
+| Tile | Mixed 0-96 | 5008.1 | 3711.2 | 3732.4 | 1.35× |
+| Tile | Mixed 1-96 | 4978.3 | 3705.3 | 3734.0 | 1.34× |
+| Tile | One long pixel | 5439.2 | 1997.1 | 2018.0 | 2.72× |
+| Tile | One zero pixel | 5015.2 | 3945.6 | 3976.6 | 1.27× |
+| Filter | 1% hits | 140.9 | 139.2 | 228.4 | 1.01× |
+| Filter | 3% hits | 275.6 | 270.5 | 452.7 | 1.02× |
+| Filter | 5% hits | 327.8 | 325.0 | 677.1 | 1.01× |
+| Filter | 10% hits | 1063.5 | 597.8 | 1038.8 | 1.78× |
+| Filter | 25% hits | 1007.0 | 974.6 | 1292.7 | 1.03× |
+| Filter | 50% hits | 861.4 | 825.3 | 1492.7 | 1.04× |
+| Filter | 99% hits | 423.2 | 429.1 | 1170.0 | 0.99× |
+| Filter | Dense first | 395.0 | 147.8 | 228.3 | 2.67× |
+| Filter | Dense last | 146.8 | 147.8 | 232.0 | 0.99× |
+| Filter | Every 16th | 89.7 | 92.1 | 168.3 | 0.97× |
+| Filter | Every 8th | 142.8 | 144.7 | 231.8 | 0.99× |
+| Filter | Every 4th | 241.4 | 233.4 | 352.3 | 1.03× |
+| Filter | N = 32 | 0.0467 | 0.0184 | 0.0190 | 2.54× |
+| Filter | N = 128 | 0.1704 | 0.0589 | 0.0768 | 2.89× |
+| Filter | N = 512 | 0.5474 | 0.2157 | 0.2887 | 2.54× |
+| Branch | Random signs | 157.1 | 99.4 | 371.1 | 1.58× |
+| Branch | Groups of 256 | 134.4 | 102.6 | 257.7 | 1.31× |
+| Trig | Sine × cosine | 765.4 | 773.9 | 804.8 | 0.99× |
+| Unsigned | Unsigned arithmetic | 308.4 | 276.6 | 3741.0 | 1.11× |
+
+The references are plain gathers, row traversal, a per-gang bit walk, two branch guards, separate trig functions and scalar unsigned arithmetic. The small filters use 50% random matches. The periodic filters select one item every 4, 8 or 16 elements. In spatial cases with a single outlier, each 4×2 tile has either one 96-step pixel among one-step neighbors or one zero-step pixel among 96-step neighbors.
+
+## Reproduce the BenchmarkDotNet run
 
 Run from the repository root and select an available CPU for `taskset`.
 
