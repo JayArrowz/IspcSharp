@@ -151,3 +151,34 @@ jobs:
         with:
           name: benchmark-report
           path: benchmark-summary.md
+
+  update-benchmark-link:
+    name: Update README benchmark link
+    needs: combine-benchmarks
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Benchmark runs can take hours. Start from the current README.
+          ref: main
+          sparse-checkout: .github/scripts
+
+      - name: Link to the published job summary
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
+            python3 .github/scripts/update_benchmark_link.py
+
+      - name: Commit README if the link changed
+        run: |
+          if git diff --quiet -- README.md; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "[skip ci] Update benchmark report link" -- README.md
+          git push origin HEAD:main
