@@ -44,7 +44,9 @@ public static partial class Spmd
     {
         // Short loops cannot amortize gathers and scatters. Long loops benefit
         // from compact traversal when nearby pixels have similar trip counts.
-        if (rows < CompactHeight || width < VInt.LaneCount)
+        // On NEON, indexed tile loads and stores cost more than
+        // the extra work saved by grouping two adjacent pixels per row.
+        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported || rows < CompactHeight || width < VInt.LaneCount)
             return true;
 
         int longest = 0;
@@ -54,13 +56,13 @@ public static partial class Spmd
             longest = Math.Max(longest, first);
             for (int row = 0; row < CompactHeight; row++)
             {
-                int offset = start + row * width + column;
+                int offset = start + (row * width) + column;
                 if (counts[offset] != first || counts[offset + CompactWidth - 1] != first)
                     return true;
             }
         }
 
-        return longest < 32;
+        return longest < 32 || counts[start] == counts[start + CompactWidth];
     }
 
     // Two rows for 128/256 bits, four for 512 bits.

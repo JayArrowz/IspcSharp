@@ -24,10 +24,10 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: |
             10.0.x
@@ -43,7 +43,10 @@ jobs:
 
   benchmarks:
     name: benchmarks (${{ matrix.label }})
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+       contains(github.event.head_commit.message, '[benchmarks]'))
 
     strategy:
       fail-fast: false
@@ -59,10 +62,10 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: |
             10.0.x
@@ -78,11 +81,11 @@ jobs:
           --job short
 
       - name: Upload benchmark results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-results-${{ matrix.label }}
           path: BenchmarkDotNet.Artifacts/results/**
-          if-no-files-found: warn
+          if-no-files-found: error
 
       # Hosted runners are sometimes AVX-512 machines (JIT target x86-64-v4) and sometimes not, and
       # SIMD kernels have measured very differently on the two. When this runner has AVX-512, run
@@ -113,41 +116,47 @@ jobs:
 
       - name: Upload benchmark results (AVX-512 disabled)
         if: steps.isa.outputs.avx512 == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-results-${{ matrix.label }}-no-avx512
           path: BenchmarkDotNet.Artifacts.NoAvx512/results/**
-          if-no-files-found: warn
+          if-no-files-found: error
 
   combine-benchmarks:
     name: Combine benchmark results
-    if: github.event_name == 'workflow_dispatch'
-
     needs: benchmarks
 
     runs-on: ubuntu-latest
 
     steps:
       - name: Check out the report script
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           sparse-checkout: .github/scripts
 
       - name: Download all benchmark artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: benchmark-results
+          pattern: benchmark-results-*
 
-      # Speedup-over-scalar tables with bars, Mermaid charts, and the raw times.
+      - name: Test report comparisons
+        run: python3 -B -m unittest discover -s .github/scripts
+
+      # Same-run comparisons, charts and raw times.
       # Run it locally the same way against a folder of downloaded artifacts.
       - name: Build comparison report
-        run: python3 .github/scripts/benchmark_report.py benchmark-results benchmark-summary.md
+        run: |
+          for runner in linux-x64 windows-x64 macos-arm64-neon; do
+            test -d "benchmark-results/benchmark-results-$runner"
+          done
+          python3 .github/scripts/benchmark_report.py benchmark-results benchmark-summary.md
 
       - name: Publish summary
         run: cat benchmark-summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-report
           path: benchmark-summary.md
@@ -155,13 +164,13 @@ jobs:
   update-benchmark-link:
     name: Update README benchmark link
     needs: combine-benchmarks
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           # Benchmark runs can take hours. Start from the current README.
           ref: main

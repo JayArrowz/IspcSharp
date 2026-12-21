@@ -539,7 +539,8 @@ public class ScatterWidthTests
     private static VLong Iota()
     {
         long[] v = new long[VLong.LaneCount];
-        for (int i = 0; i < v.Length; i++) v[i] = i;
+        for (int i = 0; i < v.Length; i++)
+            v[i] = i;
         return VLong.Load(v, 0);
     }
 
@@ -548,7 +549,8 @@ public class ScatterWidthTests
     {
         int w = VDouble.LaneCount;
         double[] vals = new double[w];
-        for (int i = 0; i < w; i++) vals[i] = i + 1;
+        for (int i = 0; i < w; i++)
+            vals[i] = i + 1;
 
         double[] dest = new double[w];
         Memory.Scatter(dest, Iota(), VDouble.Load(vals, 0), AlternatingD(w, 0));
@@ -569,7 +571,8 @@ public class ScatterWidthTests
     {
         int w = VLong.LaneCount;
         long[] vals = new long[w];
-        for (int i = 0; i < w; i++) vals[i] = (i + 1) * 7;
+        for (int i = 0; i < w; i++)
+            vals[i] = (i + 1) * 7;
 
         long[] dest = new long[w];
         Memory.Scatter(dest, Iota(), VLong.Load(vals, 0), AlternatingD(w, 1));
@@ -586,7 +589,8 @@ public class ScatterWidthTests
     {
         int w = VInt.LaneCount;
         int[] vals = new int[w];
-        for (int i = 0; i < w; i++) vals[i] = 0x100 + i + 1;   // must truncate to the low byte
+        for (int i = 0; i < w; i++)
+            vals[i] = 0x100 + i + 1;   // must truncate to the low byte
 
         byte[] dest = new byte[w];
         Memory.Scatter(dest, VInt.ProgramIndex, VInt.Load(vals, 0), Alternating(w, 0));
@@ -603,7 +607,8 @@ public class ScatterWidthTests
     {
         int w = VInt.LaneCount;
         int[] vals = new int[w];
-        for (int i = 0; i < w; i++) vals[i] = 0x10000 + i + 1;
+        for (int i = 0; i < w; i++)
+            vals[i] = 0x10000 + i + 1;
 
         short[] dest = new short[w];
         Memory.Scatter(dest, VInt.ProgramIndex, VInt.Load(vals, 0), Alternating(w, 1));

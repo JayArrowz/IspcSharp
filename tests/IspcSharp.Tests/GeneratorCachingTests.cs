@@ -428,11 +428,11 @@ public class AttributeArgCachingTests
         }
         """;
 
-    private static CSharpCompilation Compile(string attrArgs) =>
-        GeneratorCachingTests.CreateCompilationFor(Template.Replace("__ATTR__", attrArgs));
+    private static CSharpCompilation Compile(string attrArgs)
+        => GeneratorCachingTests.CreateCompilationFor(Template.Replace("__ATTR__", attrArgs));
 
-    private static string KernelOf(GeneratorDriver driver) =>
-        driver.GetRunResult().Results[0].GeneratedSources
+    private static string KernelOf(GeneratorDriver driver)
+        => driver.GetRunResult().Results[0].GeneratedSources
             .Single(s => s.HintName == "CacheDemo.Kernels.Sum_Spmd.g.cs").SourceText.ToString();
 
     [Fact]

@@ -104,8 +104,8 @@ public class StridedAccessTests
 {
     private static int N => (5 * Spmd.LaneCount) + 3;
 
-    private static Pair2[] Pairs(int n) =>
-        [.. Enumerable.Range(0, n).Select(i => new Pair2 { X = ((i * 7) % 11) - 5f, Y = (i * 0.5f) + 1f })];
+    private static Pair2[] Pairs(int n)
+        => [.. Enumerable.Range(0, n).Select(i => new Pair2 { X = ((i * 7) % 11) - 5f, Y = (i * 0.5f) + 1f })];
 
     [Fact]
     public void TwoFieldStruct_ReadAndWriteBothFields()
@@ -406,8 +406,8 @@ public class LaneOperationReferenceTests
             rnd.NextBytes(bytes);
             for (int i = 0; i < shorts.Length; i++)
                 shorts[i] = (short)rnd.Next(short.MinValue, short.MaxValue + 1);
-            Assert.Equal(bytes.Sum(v => (int)v), Reduce.Add(VByte.Load(bytes)));
-            Assert.Equal(shorts.Sum(v => (int)v), Reduce.Add(VShort.Load(shorts)));
+            Assert.Equal(bytes.Sum(v => v), Reduce.Add(VByte.Load(bytes)));
+            Assert.Equal(shorts.Sum(v => v), Reduce.Add(VShort.Load(shorts)));
         }
     }
 
@@ -505,8 +505,8 @@ public class NarrowStoreTests
 {
     private static int N => (5 * Spmd.LaneCount) + 3;
 
-    private static int[] Values(int n) =>
-        [.. Enumerable.Range(0, n).Select(i => (i % 7) switch { 0 => int.MaxValue - i, 1 => int.MinValue + i, 2 => -i * 37, _ => (i * 9973) - 500 })];
+    private static int[] Values(int n)
+        => [.. Enumerable.Range(0, n).Select(i => (i % 7) switch { 0 => int.MaxValue - i, 1 => int.MinValue + i, 2 => -i * 37, _ => (i * 9973) - 500 })];
 
     [Fact]
     public void StoresTruncateExactlyLikeTheScalarCast()

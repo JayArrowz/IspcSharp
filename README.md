@@ -30,7 +30,7 @@ The .NET JIT auto-vectorizes almost nothing beyond trivial loops. Hardware intri
 
 See the [SIMD feature benchmarks](benchmarks/FeatureResults.md) for single-core comparisons of filtering, shared lookups, branches, paired trig, compact tiles and unsigned arithmetic.
 
-The [latest CI benchmark report] compares Linux x64, Windows x64 and macOS ARM64 (Apple Silicon / NEON). Running the CI workflow manually on `main` refreshes this link after the combined report is published.
+The [latest CI benchmark report] compares Linux x64, Windows x64 and macOS ARM64 (Apple Silicon / NEON). Run CI manually on `main` or include `[benchmarks]` in the head commit pushed to `main` to refresh this link after the combined report is published.
 
 [latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/50862067177/attempts/1#summary-157016195865
 
@@ -43,7 +43,7 @@ Across the benchmark suite:
 
 Gather-heavy workloads are intentionally included to demonstrate the limits of SIMD. When every lane reads unrelated memory locations, memory latency dominates and vectorization may not outperform scalar code.
 
-Every benchmark compares the generated SIMD implementation against the original scalar implementation written by the user.
+Most benchmarks compare generated SIMD with scalar C#. Feature comparisons name their reference method, such as ordinary gathers or row traversal. The filter report compares packed stores with both scalar code and a mask walk.
 
 ## Getting started
 

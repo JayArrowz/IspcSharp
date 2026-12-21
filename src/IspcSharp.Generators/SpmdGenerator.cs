@@ -456,7 +456,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 $"return type '{returnType}' (supported: void, float, int, double, long, or a [SpmdStruct])", location);
         }
 
-        var body = fe.Statement is BlockSyntax b ? b.Statements : SyntaxFactory.List([fe.Statement]);
+        var body = fe.Statement is BlockSyntax b ? b.Statements : SyntaxFactory.SingletonList(fe.Statement);
 
         // The scaffold shape only wraps a 1-D Spmd.Range loop (2-D foreach must be top level).
         if (!simpleShape && is2D)
@@ -556,7 +556,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             {
                 if (access.Parent is AssignmentExpressionSyntax a && a.Left == access)
                     continue;
-                SyntaxNode? parent = access.Parent;
+                var parent = access.Parent;
                 while (parent is ParenthesizedExpressionSyntax)
                     parent = parent.Parent;
                 if (parent is not CastExpressionSyntax cast || cast.Type.ToString() != "float")
@@ -681,9 +681,9 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             !paramInfos.Any(p => p.IsSpan || p.Is2D) &&
             CompactRows.Match(body, loopVar, rowVar, widthExpr, paramInfos, uniformPreLocals) is { } rows)
         {
-            var horizontal = new VectorBodyEmitter(rows.Index, paramInfos, uniformPreLocals, preLocals,
-                reductions, false, false, structMap, fnMap, constants, contiguous: rows.Plan);
-            string rowBody = horizontal.EmitStatements(rows.Body, null, "            ");
+            string RowBody(bool prefix) => new VectorBodyEmitter(rows.Index, paramInfos, uniformPreLocals, preLocals,
+                reductions, false, false, structMap, fnMap, constants, contiguous: rows.Plan, fullLanePrefix: prefix)
+                .EmitStatements(rows.Body, null, "                ");
             tryRows = $"{name}__TryRows({paramPass}, __y, __width, __height)";
             _ = src.AppendLine($"    private static bool {name}__TryRows({paramDecl}, int __strip, int __width, int __height)");
             _ = src.AppendLine("    {");
@@ -695,7 +695,16 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             foreach (string setup in rows.Plan.Setup)
                 _ = src.AppendLine($"        {setup}");
             _ = src.AppendLine("        int __i = __start, __w = VInt.LaneCount;");
-            EmitVectorLoop(src, "        ", rowBody, reductions, false, false, 1, "");
+            // Choose once per strip. Short, mixed countdowns rarely have a
+            // full first iteration and pay for an unpredictable branch per gang.
+            _ = src.AppendLine($"        if (__end - __i >= __w && {rows.Counts}[__i] > 0 && Reduce.Equal(VInt.Load({rows.Counts}, __i)))");
+            _ = src.AppendLine("        {");
+            EmitVectorLoop(src, "            ", RowBody(true), reductions, false, false, 1, "");
+            _ = src.AppendLine("        }");
+            _ = src.AppendLine("        else");
+            _ = src.AppendLine("        {");
+            EmitVectorLoop(src, "            ", RowBody(false), reductions, false, false, 1, "");
+            _ = src.AppendLine("        }");
             _ = src.AppendLine("        for (; __i < __end; __i++)");
             _ = src.AppendLine("        {");
             _ = src.AppendLine($"            int {rows.Index} = __i;");
@@ -776,13 +785,16 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             {
                 EmitLoopCore(src, "        ", startExpr, endExpr, loopVar, vectorBody, scalarBody, reductions, laneCountExpr, doubleMode, longMode, unroll: unroll, hasLaneReturns: hasLaneReturns, peelBuffer: peelBuffer);
             }
-
-            foreach (var st in post)
-                _ = src.AppendLine("        " + st.NormalizeWhitespace().ToFullString().TrimEnd());
         }
 
         if (streaming)
             _ = src.AppendLine("        Memory.StoreFence();   // make the non-temporal stores globally visible");
+        if (simpleShape)
+        {
+            foreach (var st in post)
+                _ = src.AppendLine("        " + st.NormalizeWhitespace().ToFullString().TrimEnd());
+        }
+
         _ = src.AppendLine("    }");
 
         bool wantParallel = WantsParallel(method);
@@ -983,10 +995,10 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 }
             }
 
-            foreach (var st in post)
-                _ = src.AppendLine("        " + st.NormalizeWhitespace().ToFullString().TrimEnd());
             if (streaming)
                 _ = src.AppendLine("        Memory.StoreFence();   // NT stores (workers self-fence at Parallel.For join)");
+            foreach (var st in post)
+                _ = src.AppendLine("        " + st.NormalizeWhitespace().ToFullString().TrimEnd());
             _ = src.AppendLine("    }");
         }
 
@@ -1009,14 +1021,22 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                     Left: ElementAccessExpressionSyntax dest,
                     Right: ElementAccessExpressionSyntax table
                 }
-            } || table.ArgumentList.Arguments.Count != 1 ||
-            table.ArgumentList.Arguments[0].Expression is not InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } hint ||
-            hint.Expression.ToString() is not ("Spmd.CoherentIndex" or "IspcSharp.Spmd.CoherentIndex") ||
-            hint.ArgumentList.Arguments[0].Expression is not ElementAccessExpressionSyntax keys ||
-            !Direct(keys) || !Direct(dest))
+            } || table.ArgumentList.Arguments.Count != 1 || !Direct(dest))
         {
             return null;
         }
+
+        var key = table.ArgumentList.Arguments[0].Expression;
+        string method = "Gather";
+        if (key is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } hint &&
+            hint.Expression.ToString() is "Spmd.CoherentIndex" or "IspcSharp.Spmd.CoherentIndex")
+        {
+            key = hint.ArgumentList.Arguments[0].Expression;
+            method = "GatherCoherent";
+        }
+
+        if (key is not ElementAccessExpressionSyntax keys || !Direct(keys))
+            return null;
 
         bool Direct(ElementAccessExpressionSyntax e) => e.ArgumentList.Arguments.Count == 1 &&
             e.ArgumentList.Arguments[0].Expression.ToString() == index;
@@ -1031,7 +1051,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             return null;
         }
 
-        return $"Memory.GatherCoherent({src.Name}, {input.Name}, {dst.Name}, __i, __end)";
+        return $"Memory.{method}({src.Name}, {input.Name}, {dst.Name}, __i, __end)";
     }
 
     private static void EmitCompactStrip(StringBuilder src, string x, string y, LoopBody body,
@@ -1171,7 +1191,9 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         string cursor = redTargetPrefix + sparse.Cursor;
         // For short runs a bit walk is cheaper than setting up the packed
         // loop, even at moderate occupancy.
-        _ = src.AppendLine($"{ind}int __limit = __end - __i < 1024 ? 3 * __w : __w;");
+        // Four-lane targets lack AVX2 pack stores. Keep walking partial
+        // batches there until a fully occupied batch signals dense input.
+        _ = src.AppendLine($"{ind}int __limit = __w == 4 ? 4 * __w - 1 : (__end - __i < 1024 ? 3 * __w : __w);");
         _ = src.AppendLine($"{ind}for (; __i <= __end - 4 * __w; __i += 4 * __w)");
         _ = src.AppendLine($"{ind}{{");
         for (int k = 0; k < 4; k++)

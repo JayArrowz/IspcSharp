@@ -51,6 +51,13 @@ internal static partial class FeatureKernels
     }
 
     [Spmd]
+    public static void PlainLookup(int[] table, int[] keys, int[] output, int start, int end)
+    {
+        foreach (int i in Spmd.Range(start, end))
+            output[i] = table[keys[i]];
+    }
+
+    [Spmd]
     public static void DirectLookup(int[] table, int[] keys, int[] output, int start, int end)
     {
         foreach (int i in Spmd.Range(start, end))
@@ -159,7 +166,9 @@ internal static partial class FeatureKernels
         foreach (int i in Spmd.Range(n))
         {
             if (keys[i] >= 0)
+#pragma warning disable IDE0058 // Exercise an atomic update used as a statement.
                 Atomic.Add(bins, keys[i], 1);
+#pragma warning restore IDE0058
         }
     }
 

@@ -17,7 +17,7 @@ public static partial class RegressionKernels
     {
         foreach (int i in Spmd.Range(n))
         {
-            int k = 0;
+            int k;
             for (k = 0; k < 10; k++)
             {
                 if (a[i] == k)
@@ -34,7 +34,7 @@ public static partial class RegressionKernels
     {
         foreach (int i in Spmd.Range(n))
         {
-            int k = 0;
+            int k;
             int hits = 0;
             for (k = 0; k < 8; k++)
             {
@@ -257,7 +257,9 @@ public static partial class RegressionKernels
         foreach (int i in Spmd.Range(n))
         {
             int j = idx[i];
+#pragma warning disable IDE0078 // Exercise short-circuit masking in the generator.
             o[i] = j >= 0 && j < 8 ? table[j] : -5;
+#pragma warning restore IDE0078
         }
     }
 
@@ -700,8 +702,8 @@ public class RegressionTests
     [Fact]
     public void ShiftLanes_OffsetBeyondTheGang_IsAllZero()
     {
-        VByte b = VByte.ProgramIndex + (byte)1;
-        VShort s = VShort.ProgramIndex + (short)1;
+        VByte b = VByte.ProgramIndex + 1;
+        VShort s = VShort.ProgramIndex + 1;
         foreach (int offset in new[] { 250, -250, 256, -256, 65536, -65536, 65537, int.MaxValue, int.MinValue, VByte.LaneCount, -VByte.LaneCount })
         {
             Assert.Equal(VByte.Zero, Lanes.ShiftLanes(b, offset));

@@ -277,6 +277,7 @@ public static partial class GeneratedKernels
     [Spmd]
     public static void TileWork(int[] steps, int[] output, int width, int height)
     {
+#pragma warning disable ISPC101, ISPC102 // This benchmark measures indexed memory access.
         foreach (var (x, y) in Spmd.Range2DCompact(width, height))
         {
             int index = (y * width) + x;
@@ -290,6 +291,7 @@ public static partial class GeneratedKernels
 
             output[index] = state;
         }
+#pragma warning restore ISPC101, ISPC102
     }
 }
 

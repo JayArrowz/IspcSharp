@@ -6,7 +6,7 @@ Usage:  benchmark_report.py <results-root> <output.md>
 <results-root> holds one directory per runner (benchmark-results-<label>/), each containing the
 BenchmarkDotNet "*-report-github.md" files that runner produced.
 
-The report leads with *speedup over the scalar baseline measured on the same runner in the same
+The report leads with *speedup over the suite baseline measured on the same runner in the same
 job*. That ratio is the number that survives a change of runner: hosted runners differ by 2x or
 more from one run to the next, so raw times from two runs (or two platforms) are not comparable.
 Raw times are still listed, in a collapsed section at the end.
@@ -23,11 +23,31 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-BASELINE = "Scalar"
+# Match [Benchmark(Baseline = true)] in the feature benchmarks.
+BASELINES = {
+    "CoherentLookup": "Gather",
+    "CoherentBranch": "AnyGuards",
+    "PairedTrig": "Separate",
+    "SpatialWork": "Rows",
+    "BurstPackedFilter": "DenseLast",
+}
+
+
+def baseline(key) -> str:
+    return BASELINES.get(key[0], "Scalar")
+
+
 # Method name -> (section title, one-line description). Anything else lands in "Hand-written".
 GENERATED = {
     "GeneratedSimd": ("Generated SIMD, single thread", "`_Simd`: the generated kernel on one core."),
     "GeneratedParallelSimd": ("Generated SIMD, all cores", "`_ParallelSimd`: SIMD on every core. Depends heavily on the runner's core count."),
+    "Coherent": ("Coherent vs Gather", "Lookups with the shared-index hint compared with ordinary gathers."),
+    "FullBranches": ("FullBranches vs AnyGuards", "Coherent branches compared with explicit mask guards."),
+    "Compact": ("Compact vs Rows", "Adaptive compact tiles compared with row traversal."),
+    "Paired": ("Paired vs Separate", "Paired sine and cosine compared with separate calls."),
+    "DenseFirst": ("DenseFirst vs DenseLast", "The same packed filter with the dense region first or last."),
+    "Packed": ("Packed vs Scalar", "Generated packed stores compared with the scalar filter."),
+    "UnsignedSimd": ("UnsignedSimd vs Scalar", "Generated unsigned operations compared with scalar code."),
 }
 # A second pass of the same runner with AVX-512 switched off is uploaded under this suffix.
 NO_AVX512 = "-no-avx512"
@@ -50,7 +70,6 @@ UNITS_NS = {"ns": 1.0, "us": 1e3, "μs": 1e3, "µs": 1e3, "ms": 1e6, "s": 1e9}
 class Measurement:
     mean: float                 # nanoseconds
     stddev: float | None        # nanoseconds
-    rank: float = 0.0           # how thorough the job was; the most thorough one is reported
 
     @property
     def noise(self) -> float:
@@ -102,25 +121,27 @@ def parse_report(path: Path, runner: Runner) -> None:
     try:
         start = next(i for i, l in enumerate(lines) if l.lstrip().startswith("| Method"))
     except StopIteration:
-        return
+        raise ValueError(f"Missing benchmark table in {path}")
     header = split_row(lines[start])
     if "Mean" not in header:
-        return
+        raise ValueError(f"Missing Mean column in {path}")
     mean_i = header.index("Mean")
     sd_i = header.index("StdDev") if "StdDev" in header else None
     # Columns between Method and Mean are the [Params] — except the job-description ones.
     param_cols = [(i, n) for i, n in enumerate(header[1:mean_i], start=1) if n not in JOB_COLUMNS]
     iter_i = header.index("IterationCount") if "IterationCount" in header[:mean_i] else None
 
+    job_cols = [i for i, name in enumerate(header[:mean_i]) if name in JOB_COLUMNS]
+    jobs = defaultdict(lambda: defaultdict(dict))
     for line in lines[start + 2:]:
         if not line.lstrip().startswith("|"):
             break
         cells = split_row(line)
-        if len(cells) <= mean_i or not cells[0]:
+        if not cells[0]:
             continue                        # blank separator row between parameter groups
-        mean = parse_time(cells[mean_i])
-        if mean is None:
-            continue                        # 'NA': the benchmark failed on this runner
+        mean = parse_time(cells[mean_i]) if len(cells) > mean_i else None
+        if mean is None or mean <= 0:
+            raise ValueError(f"Missing time for {cells[0]} in {path}")
         sd = parse_time(cells[sd_i]) if sd_i is not None and sd_i < len(cells) else None
         params = tuple((n, cells[i]) for i, n in param_cols)
         # The same benchmark measured by two jobs: keep the one with more iterations
@@ -128,9 +149,19 @@ def parse_report(path: Path, runner: Runner) -> None:
         rank = 0.0
         if iter_i is not None:
             rank = float(cells[iter_i]) if cells[iter_i].isdigit() else float("inf")
-        row = runner.results[(bench, params)]
-        if cells[0] not in row or rank > row[cells[0]].rank:
-            row[cells[0]] = Measurement(mean, sd, rank)
+        job = (rank, tuple(cells[i] for i in job_cols))
+        jobs[(bench, params)][job][cells[0]] = Measurement(mean, sd)
+
+    # Choose a complete job per parameter set, never a mix of timings
+    # from different jobs when reading older reports with multiple jobs.
+    if not jobs:
+        raise ValueError(f"No measurements in {path}")
+    for key, runs in jobs.items():
+        methods = set().union(*runs.values())
+        complete = [job for job, row in runs.items() if row.keys() == methods]
+        if not complete:
+            raise ValueError(f"No complete benchmark job for {key} in {path}")
+        runner.results[key] = runs[max(complete)]
 
 
 def load(root: Path) -> list[Runner]:
@@ -139,8 +170,18 @@ def load(root: Path) -> list[Runner]:
         runner = Runner(d.name.replace("benchmark-results-", ""))
         for md in sorted(d.rglob("*-report-github.md")):
             parse_report(md, runner)
-        if runner.results:
-            runners.append(runner)
+        if not runner.results:
+            raise ValueError(f"No results found in {d}")
+        for key, row in runner.results.items():
+            if baseline(key) not in row or len(row) < 2:
+                raise ValueError(f"Incomplete comparison for {key} in {d}, expected {baseline(key)} and a candidate")
+        runners.append(runner)
+    # A missing report file should not silently change the comparison set.
+    expected = {(k, m) for r in runners for k, row in r.results.items() for m in row}
+    for r in runners:
+        missing = expected - {(k, m) for k, row in r.results.items() for m in row}
+        if missing:
+            raise ValueError(f"Missing benchmark results on {r.label}: {sorted(missing)}")
     return runners
 
 
@@ -237,25 +278,25 @@ def build(runners: list[Runner]) -> str:
         param_sets[bench].add(params)
     multi = {b for b, s in param_sets.items() if len(s) > 1}
 
-    def speedup(runner: Runner, key, method) -> tuple[float, bool] | None:
-        """(scalar time / method time, noisy?) on one runner, or None when either is missing."""
+    def speedup(runner: Runner, key, method, reference=None) -> tuple[float, bool] | None:
+        """(reference time / method time, noisy?) on one runner, or None when either is missing."""
         row = runner.results.get(key, {})
-        base, m = row.get(BASELINE), row.get(method)
+        base, m = row.get(reference or baseline(key)), row.get(method)
         if not base or not m or m.mean <= 0:
             return None
         return base.mean / m.mean, (base.noise > NOISY or m.noise > NOISY)
 
-    methods = sorted({m for r in runners for row in r.results.values() for m in row if m != BASELINE})
+    methods = sorted({m for r in runners for k, row in r.results.items() for m in row if m != baseline(k)})
     hand_written = [m for m in methods if m not in GENERATED]
 
     out += ["# IspcSharp benchmark report", ""]
     out += [
-        "**Speedup = scalar time ÷ SIMD time, both measured on the same runner in the same job.** "
-        "Higher is better; 1× means no gain. Compare speedups between runs, not raw times: "
-        "hosted runners differ by 2× or more from one run to the next.",
+        "**Speedup = baseline time ÷ candidate time in the same job on the same runner.** "
+        "Higher is better. 1× means no gain. Each comparison uses Scalar unless the title names another "
+        "baseline. Raw times can vary considerably across hosted runners.",
         "",
         f"≈ marks a speedup where either measurement varied by more than {NOISY:.0%} between "
-        "iterations (treat it as approximate). ⚠️ marks SIMD slower than scalar.",
+        "iterations (treat it as approximate). ⚠️ marks a candidate slower than its baseline.",
         "",
     ]
 
@@ -266,15 +307,23 @@ def build(runners: list[Runner]) -> str:
     out.append("")
 
     # --- Summary -----------------------------------------------------------------------------
+    comparisons = [(m, None) for m in GENERATED if m in methods]
+    comparisons.extend((m, None) for m in hand_written)
+    if "Packed" in methods and "MaskWalk" in methods:
+        comparisons.append(("Packed", "MaskWalk"))
     summary = {}
-    for method in [m for m in GENERATED if m in methods] + hand_written:
-        summary[method] = [geomean([s[0] for k in keys if (s := speedup(r, k, method))]) for r in runners]
+    for method, reference in comparisons:
+        values = [geomean([s[0] for k in keys if (s := speedup(r, k, method, reference))]) for r in runners]
+        if any(values):
+            summary[method, reference] = values
     smax = max((v for row in summary.values() for v in row if v), default=1.0)
-    out += ["## Summary", "", "Geometric mean speedup over scalar, across every kernel that has the method.", ""]
+    out += ["## Summary", "", "Geometric mean speedup across matching kernel configurations.", ""]
     out += ["| | " + " | ".join(labels) + " |", "|---|" + "---|" * len(labels)]
-    for method, row in summary.items():
+    for (method, reference), row in summary.items():
         name = GENERATED[method][0] if method in GENERATED else f"Hand-written `{method}`"
-        cells = [f"{bar(v, smax)} **{fmt_speedup(v)}**" if v else "–" for v in row]
+        if reference:
+            name = f"{method} vs {reference}"
+        cells = [f"{bar(v, smax)} **{fmt_speedup(v)}**" + (" ⚠️" if v < 1 else "") if v else "–" for v in row]
         out.append(f"| {name} | " + " | ".join(cells) + " |")
     out.append("")
 
@@ -289,14 +338,14 @@ def build(runners: list[Runner]) -> str:
         for k in keys:
             a, b = on.results.get(k, {}), off.results.get(k, {})
             for m in sorted(set(a) & set(b)):
-                if m == BASELINE or m == "GeneratedParallelSimd" or b[m].mean <= 0:
+                if m == baseline(k) or m == "GeneratedParallelSimd" or b[m].mean <= 0:
                     continue        # single-thread only: the all-cores numbers are too noisy to split hairs
                 rows.append((a[m].mean / b[m].mean, k, m, a[m], b[m]))
         if not rows:
             continue
         rows.sort(key=lambda t: -t[0])
-        drift = geomean([on.results[k][BASELINE].mean / off.results[k][BASELINE].mean
-                         for k in keys if BASELINE in on.results.get(k, {}) and BASELINE in off.results.get(k, {})])
+        drift = geomean([on.results[k]["Scalar"].mean / off.results[k]["Scalar"].mean
+                         for k in keys if "Scalar" in on.results.get(k, {}) and "Scalar" in off.results.get(k, {})])
         overall = geomean([t[0] for t in rows])
         out += [f"## AVX-512 on vs off ({on.label})", ""]
         out += [
@@ -307,8 +356,8 @@ def build(runners: list[Runner]) -> str:
             f"- SIMD methods, geometric mean: **{fmt_speedup(overall)}** (time with AVX-512 on ÷ time with it off).",
         ]
         if drift:
-            out.append(f"- Scalar baselines, same ratio: **{fmt_speedup(drift)}**. This is the control: scalar code "
-                       "should not care, so anything far from 1× here is the machine drifting between the two passes.")
+            out.append(f"- The scalar baseline ratio is **{fmt_speedup(drift)}**. Differences can reflect "
+                       "runner drift or changes in JIT code generation.")
         out += ["", "| Kernel | Method | AVX-512 on | AVX-512 off | on ÷ off |", "|---|---|---:|---:|---|"]
         rmax = max(max(t[0], 1 / t[0]) for t in rows)
         for ratio, k, m, x, y in rows:
@@ -323,10 +372,10 @@ def build(runners: list[Runner]) -> str:
         out.append("")
 
     # --- One table per method ----------------------------------------------------------------
-    def table(method: str, title: str, blurb: str) -> None:
+    def table(method: str, title: str, blurb: str, reference=None) -> None:
         rows = []
         for k in keys:
-            vals = [speedup(r, k, method) for r in runners]
+            vals = [speedup(r, k, method, reference) for r in runners]
             if any(vals):
                 rows.append((k, vals, geomean([v[0] for v in vals if v]) or 0.0))
         if not rows:
@@ -350,11 +399,12 @@ def build(runners: list[Runner]) -> str:
     for method, (title, blurb) in GENERATED.items():
         if method in methods:
             table(method, title, blurb)
+    table("Packed", "Packed vs MaskWalk", "Generated packed stores compared with walking active mask bits.", "MaskWalk")
     for method in hand_written:
         table(method, f"Hand-written `{method}`", f"A loop written directly against the lane type (`{method}`).")
 
     # --- Charts ------------------------------------------------------------------------------
-    chart_method = next((m for m in GENERATED if m in methods), None)
+    chart_method = "GeneratedSimd" if "GeneratedSimd" in methods else None
     if chart_method:
         out += ["## Charts", "", f"{GENERATED[chart_method][0]}: speedup over scalar for every kernel, one chart per runner.", ""]
         for r in runners:
@@ -375,14 +425,15 @@ def build(runners: list[Runner]) -> str:
         out += ["| Method | " + ("Params | " if params_present else "") + " | ".join(labels) + " |"]
         out += ["|---|" + ("---|" if params_present else "") + "---:|" * len(labels)]
         for k in bench_keys:
-            row_methods = sorted({m for r in runners for m in r.results.get(k, {})}, key=lambda m: (m != BASELINE, m))
+            row_methods = sorted({m for r in runners for m in r.results.get(k, {})}, key=lambda m: (m != baseline(k), m))
             for m in row_methods:
                 cells = []
                 for r in runners:
                     x = r.results.get(k, {}).get(m)
                     cells.append("–" if not x else fmt_time(x.mean) + (f" (±{x.noise:.0%})" if x.noise > NOISY else ""))
                 p = ", ".join(f"{n}={fmt_param_value(v)}" for n, v in k[1])
-                out.append(f"| {'**Scalar**' if m == BASELINE else m} | " + (f"{p} | " if params_present else "") + " | ".join(cells) + " |")
+                name = f"**{m}**" if m == baseline(k) else m
+                out.append(f"| {name} | " + (f"{p} | " if params_present else "") + " | ".join(cells) + " |")
         out.append("")
     out += ["</details>", ""]
     return "\n".join(out)

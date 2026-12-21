@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 #if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
 #endif
@@ -625,7 +627,40 @@ public static partial class Memory
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat Gather(ReadOnlySpan<float> source, VInt indices)
-        => Gather(source, indices, VMask.All);
+        => new(Vector.AsVectorSingle(Gather(MemoryMarshal.Cast<float, int>(source), indices).V));
+
+    // A full gang needs neither a fallback nor per-lane mask checks. Keep
+    // this overload small enough to inline for chains of dependent gathers.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe VInt Gather(ReadOnlySpan<int> source, VInt indices)
+    {
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        {
+            CheckGatherIndices(indices, VMask.All, source.Length);
+            fixed (int* ptr = source)
+                return new VInt(Avx2.GatherVector256(ptr, indices.V.AsVector256(), 4).AsVector());
+        }
+
+        if (Avx2.IsSupported && VInt.LaneCount == 16)
+        {
+            CheckGatherIndices(indices, VMask.All, source.Length);
+            var idx = indices.V.AsVector512();
+            fixed (int* ptr = source)
+            {
+                var lo = Avx2.GatherVector256(ptr, idx.GetLower(), 4);
+                var hi = Avx2.GatherVector256(ptr, idx.GetUpper(), 4);
+                return new VInt(Vector512.Create(lo, hi).AsVector());
+            }
+        }
+
+        if (VInt.LaneCount == 4)
+        {
+            return new VInt(Vector128.Create(source[indices.V[0]], source[indices.V[1]],
+                source[indices.V[2]], source[indices.V[3]]).AsVector());
+        }
+
+        return Gather(source, indices, VMask.All);
+    }
 
     /// <summary>
     /// Scatter: destination[indices[lane]] = values[lane] for active lanes.
@@ -1205,18 +1240,21 @@ public static partial class Memory
 
     /// <summary>De-interleaving load; the caller has checked that this stride has one here.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe Vector<T> LoadStridedFast<T>(ReadOnlySpan<T> source, int baseIndex, int stride, int field)
+    private static Vector<T> LoadStridedFast<T>(ReadOnlySpan<T> source, int baseIndex, int stride, int field)
         where T : unmanaged
     {
         int start = StridedStart<T>(source.Length, baseIndex, stride);
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && Vector<T>.Count * sizeof(T) == 16)
+        unsafe
         {
-            fixed (T* p = source)
+            if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && Vector<T>.Count * sizeof(T) == 16)
             {
-                return sizeof(T) == 4
-                    ? Vector128.AsVector(LoadFieldNeon((float*)(p + start), stride, field)).As<float, T>()
-                    : Vector128.AsVector(LoadFieldNeon((double*)(p + start), stride, field)).As<double, T>();
+                fixed (T* p = source)
+                {
+                    return sizeof(T) == 4
+                        ? Vector128.AsVector(LoadFieldNeon((float*)(p + start), stride, field)).As<float, T>()
+                        : Vector128.AsVector(LoadFieldNeon((double*)(p + start), stride, field)).As<double, T>();
+                }
             }
         }
 #endif
@@ -1254,22 +1292,25 @@ public static partial class Memory
 
     /// <summary>De-interleaving store; the caller has checked that this stride has one here.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void StoreStridedFast<T>(Span<T> destination, int baseIndex, int stride, int field, Vector<T> values, Vector<T> mask)
+    private static void StoreStridedFast<T>(Span<T> destination, int baseIndex, int stride, int field, Vector<T> values, Vector<T> mask)
         where T : unmanaged
     {
         int start = StridedStart<T>(destination.Length, baseIndex, stride);
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && Vector<T>.Count * sizeof(T) == 16)
+        unsafe
         {
-            fixed (T* p = destination)
+            if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && Vector<T>.Count * sizeof(T) == 16)
             {
-                if (sizeof(T) == 4)
-                    StoreFieldNeon((float*)(p + start), stride, field, Vector128.AsVector128(values).As<T, float>(), Vector128.AsVector128(mask).As<T, float>());
-                else
-                    StoreFieldNeon((double*)(p + start), stride, field, Vector128.AsVector128(values).As<T, double>(), Vector128.AsVector128(mask).As<T, double>());
-            }
+                fixed (T* p = destination)
+                {
+                    if (sizeof(T) == 4)
+                        StoreFieldNeon((float*)(p + start), stride, field, Vector128.AsVector128(values).As<T, float>(), Vector128.AsVector128(mask).As<T, float>());
+                    else
+                        StoreFieldNeon((double*)(p + start), stride, field, Vector128.AsVector128(values).As<T, double>(), Vector128.AsVector128(mask).As<T, double>());
+                }
 
-            return;
+                return;
+            }
         }
 #endif
 #if NET11_0_OR_GREATER

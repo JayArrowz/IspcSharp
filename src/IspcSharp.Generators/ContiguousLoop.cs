@@ -29,7 +29,9 @@ internal sealed class ContiguousLoop
             && !(st is IfStatementSyntax branch && VectorBodyEmitter.TryUnwrapCoherent(branch.Condition, out _) &&
                  branch.Statement is ExpressionStatementSyntax &&
                  (branch.Else == null || branch.Else.Statement is ExpressionStatementSyntax))))
+        {
             return null;
+        }
 
         return TryCreate(body.SelectMany(st => st.DescendantNodes().OfType<ElementAccessExpressionSyntax>()),
             index, parameters, uniforms);

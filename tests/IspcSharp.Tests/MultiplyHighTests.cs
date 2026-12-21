@@ -55,8 +55,10 @@ public class MultiplyHighTests
     public void Scalar_MatchesWideningReference()
     {
         foreach (int a in Edge)
+        {
             foreach (int b in Edge)
                 Assert.Equal(Reference(a, b), Spmd.MultiplyHighUnsigned(a, b));
+        }
     }
 
     [Fact]
@@ -200,7 +202,7 @@ public class MaskBitmaskTests
     {
         int w = VMask.LaneCount;
         for (uint p = 0; p < (1u << w); p++)
-            Assert.Equal((ulong)p, FromPattern(p).ToBitmask());
+            Assert.Equal(p, FromPattern(p).ToBitmask());
     }
 
     [Fact]
@@ -248,7 +250,11 @@ public class MaskBitmaskFamilyTests
     {
         ulong m = 0;
         for (int l = 0; l < lanes; l++)
-            if (active(l)) m |= 1UL << l;
+        {
+            if (active(l))
+                m |= 1UL << l;
+        }
+
         return m;
     }
 
@@ -257,7 +263,8 @@ public class MaskBitmaskFamilyTests
     {
         int w = VMaskB.LaneCount;
         byte[] v = new byte[w];
-        for (int l = 0; l < w; l++) v[l] = (byte)(l % 3 == 0 ? 200 : 1);
+        for (int l = 0; l < w; l++)
+            v[l] = (byte)(l % 3 == 0 ? 200 : 1);
         VMaskB m = VByte.Load(v) > new VByte(100);
 
         ulong bits = m.ToBitmask();
@@ -272,7 +279,8 @@ public class MaskBitmaskFamilyTests
     {
         int w = VMaskS.LaneCount;
         short[] v = new short[w];
-        for (int l = 0; l < w; l++) v[l] = (short)(l % 4 == 1 ? 900 : -5);
+        for (int l = 0; l < w; l++)
+            v[l] = (short)(l % 4 == 1 ? 900 : -5);
         VMaskS m = VShort.Load(v) > new VShort(100);
 
         ulong bits = m.ToBitmask();
@@ -287,7 +295,8 @@ public class MaskBitmaskFamilyTests
     {
         int w = VMaskD.LaneCount;
         double[] v = new double[w];
-        for (int l = 0; l < w; l++) v[l] = l % 2 == 0 ? 5.0 : -5.0;
+        for (int l = 0; l < w; l++)
+            v[l] = l % 2 == 0 ? 5.0 : -5.0;
         VMaskD m = VDouble.Load(v) > new VDouble(0.0);
 
         ulong bits = m.ToBitmask();
@@ -315,7 +324,8 @@ public class MaskBitmaskFamilyTests
     {
         int w = VMaskB.LaneCount;
         byte[] v = new byte[w];
-        for (int l = 0; l < w; l++) v[l] = (byte)(l % 5 == 2 ? 200 : 1);
+        for (int l = 0; l < w; l++)
+            v[l] = (byte)(l % 5 == 2 ? 200 : 1);
         VMaskB m = VByte.Load(v) > new VByte(100);
 
         var walked = new System.Collections.Generic.List<int>();
@@ -323,7 +333,12 @@ public class MaskBitmaskFamilyTests
             walked.Add(System.Numerics.BitOperations.TrailingZeroCount(bits));
 
         var expected = new System.Collections.Generic.List<int>();
-        for (int l = 0; l < w; l++) if (m.IsLaneActive(l)) expected.Add(l);
+        for (int l = 0; l < w; l++)
+        {
+            if (m.IsLaneActive(l))
+                expected.Add(l);
+        }
+
         Assert.Equal(expected, walked);
     }
 }

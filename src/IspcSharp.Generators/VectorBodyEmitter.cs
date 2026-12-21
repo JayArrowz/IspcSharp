@@ -64,6 +64,7 @@ internal sealed class VectorBodyEmitter
     private readonly bool _d;                       // double-lane kernel (VDouble/VMaskD gangs)
     private readonly bool _l;                       // long-lane kernel (VLong/VMaskD gangs)
     private readonly ContiguousLoop? _contiguous;
+    private readonly bool _fullLanePrefix;
     private readonly bool _streaming;               // emit non-temporal stores ([Spmd(Streaming=true)])
     private bool Wide => _d || _l;                  // 64-bit gang (double or long)
 
@@ -128,11 +129,12 @@ internal sealed class VectorBodyEmitter
         IReadOnlyDictionary<string, ConstInfo> consts,
         bool streaming = false,
         ContiguousLoop? contiguous = null,
-        string? profile = null, string? compactRow = null, string? packedCursor = null)
+        string? profile = null, string? compactRow = null, string? packedCursor = null, bool fullLanePrefix = false)
     {
         _profile = profile;
         _packedCursor = packedCursor;
         _compact = compactRow != null;
+        _fullLanePrefix = _compact || fullLanePrefix;
         if (compactRow != null)
         {
             _locals[loopVar] = Kind.I;
@@ -872,7 +874,7 @@ internal sealed class VectorBodyEmitter
             return;
         foreach (var node in scope.DescendantNodesAndSelf())
         {
-            ExpressionSyntax? target = node switch
+            var target = node switch
             {
                 AssignmentExpressionSyntax a => a.Left,
                 PostfixUnaryExpressionSyntax { OperatorToken.Text: "++" or "--" } post => post.Operand,
@@ -1145,7 +1147,7 @@ internal sealed class VectorBodyEmitter
         // Compact tiles group nearby work. While every lane is still running,
         // local updates need no blends. Stop at the first partial mask and
         // continue below with the current state, without re-running any step.
-        if (_compact && whs.Statement is BlockSyntax { Statements.Count: > 0 and <= 6 } block &&
+        if (_fullLanePrefix && whs.Statement is BlockSyntax { Statements.Count: > 0 and <= 6 } block &&
             block.Statements.All(st => st is ExpressionStatementSyntax expression &&
                 expression.Expression switch
                 {
@@ -1258,7 +1260,7 @@ internal sealed class VectorBodyEmitter
             // Push a uniform loop context (break/continue use C# keywords).
             _loopStack.Push(LoopContext.Uniform());
 
-            var body = fors.Statement is BlockSyntax b ? b.Statements : new SyntaxList<StatementSyntax>().Add(fors.Statement);
+            var body = fors.Statement is BlockSyntax b ? b.Statements : SyntaxFactory.SingletonList(fors.Statement);
             foreach (var st in body)
                 EmitStatement(st, mask, indent + "    ", sb);
 
@@ -1305,15 +1307,16 @@ internal sealed class VectorBodyEmitter
                     {
                         EmitAssignment(iasg, mask, indent, sb);
                     }
-                    else if (IsUniformExpression(init))
-                    {
-                        _ = sb.AppendLine($"{indent}{init};");
-                    }
                     else
                     {
-                        throw new UnsupportedConstructException(
-                            $"for-loop initializer '{Trunc(init)}' (use an assignment to a lane local or a uniform expression)",
-                            init.GetLocation());
+                        if (!IsUniformExpression(init))
+                        {
+                            throw new UnsupportedConstructException(
+                                $"for-loop initializer '{Trunc(init)}' (use an assignment to a lane local or a uniform expression)",
+                                init.GetLocation());
+                        }
+
+                        _ = sb.AppendLine($"{indent}{init};");
                     }
                 }
 
@@ -1322,7 +1325,7 @@ internal sealed class VectorBodyEmitter
 
             FindDeadLoopWrites(fors, fors.Statement);
             string m = $"__loop{_maskCounter++}";
-            string cond = Mask(fors.Condition!);
+            string cond = Mask(fors.Condition);
             _ = sb.AppendLine(mask == null
                 ? $"{indent}{MT} {m} = {cond};"
                 : $"{indent}{MT} {m} = ({cond}) & {mask};");
@@ -1375,7 +1378,7 @@ internal sealed class VectorBodyEmitter
             }
 
             _exprMask = $"{m} & !{breakMask}";   // broken lanes must not evaluate the condition
-            _ = sb.AppendLine($"{indent}    {m} = ({m} & ({Mask(fors.Condition!)})) & !{breakMask};");
+            _ = sb.AppendLine($"{indent}    {m} = ({m} & ({Mask(fors.Condition)})) & !{breakMask};");
             _ = sb.AppendLine($"{indent}}}");
 
             _ = _loopStack.Pop();
@@ -2851,6 +2854,9 @@ internal sealed class VectorBodyEmitter
         }
 
         string idx = Coerce(Vec(idxExpr), Kind.I, idxExpr);
+
+        if (_exprMask == null && _profile == null)
+            return ($"Memory.Gather({bufName}, {idx})", p.ElemKind);
 
         // Memory.Gather(ReadOnlySpan<float>, VInt, VMask, float) → VFloat
         // Memory.Gather(ReadOnlySpan<int>, VInt, VMask, int) → VInt

@@ -85,6 +85,7 @@ public static partial class GeneratedKernels
     public static void RmqQueryBatch(
         int[] table, int[] logTable, int[] ls, int[] rs, int[] output, int stride, int count)
     {
+#pragma warning disable ISPC101 // This benchmark measures indexed memory access.
         foreach (int q in Spmd.Range(count))
         {
             int l = ls[q];
@@ -93,6 +94,7 @@ public static partial class GeneratedKernels
             int span = 1 << k;
             output[q] = Math.Min(table[(k * stride) + l], table[(k * stride) + r - span + 1]);
         }
+#pragma warning restore ISPC101
     }
     /// <summary>
     /// Branchless saturate + scale, best case for SIMD.
@@ -305,7 +307,7 @@ public static partial class GeneratedKernels
 
     /// <summary>
     /// Non-contiguous read: out[i] = table[indices[i]], a hardware/emulated gather. Deliberately
-    /// the slow-memory case the ISPC100 analyzer warns about; benched so the cost is visible.
+    /// the slow-memory case the ISPC101 analyzer warns about; benched so the cost is visible.
     /// </summary>
     /// <param name="table"></param>
     /// <param name="indices"></param>
@@ -314,10 +316,12 @@ public static partial class GeneratedKernels
     [Spmd]
     public static void GatherRead(float[] table, int[] indices, float[] output, int count)
     {
+#pragma warning disable ISPC101 // This benchmark measures indexed memory access.
         foreach (int i in Spmd.Range(count))
         {
             output[i] = table[indices[i]];
         }
+#pragma warning restore ISPC101
     }
 
     /// <summary>
@@ -1444,7 +1448,7 @@ public class ArrayMaxBench
 
 /// <summary>
 /// Non-contiguous gather: out[i] = table[indices[i]]. AVX2 hardware gather (net8+) or an emulated
-/// per-lane path, deliberately the slow-memory case the ISPC100 analyzer flags, benched so the
+/// per-lane path, deliberately the slow-memory case the ISPC101 analyzer flags, benched so the
 /// gap versus a contiguous load is visible. Random indices defeat the cache on purpose.
 /// </summary>
 [MemoryDiagnoser]
@@ -1522,7 +1526,6 @@ public class SinCosBench
     [Benchmark]
     public void GeneratedParallelSimd() => GeneratedKernels.SinCos_ParallelSimd(_input, _output, N);
 }
-
 
 /// <summary>
 /// Classic 8-bit image op: brighten with clamp-to-255. Scalar needs a compare+branch (or
@@ -1743,14 +1746,12 @@ public class ShortSaturateMixBench
     public void GeneratedParallelSimd() => GeneratedKernels.ShortMix_ParallelSimd(_a, _b, _output, N);
 }
 
-
 /// <summary>
 /// Range minimum query, build phase. A sparse table is log2(n) levels, each level an
 /// elementwise min of the previous level against itself shifted by a uniform stride — the shape
 /// SPMD is built for.
 /// </summary>
 [MemoryDiagnoser]
-[SimpleJob]
 public class RmqBuildBench
 {
     // Swept on purpose. This kernel does one Math.Min per 8 bytes of traffic, so it is
@@ -1773,7 +1774,8 @@ public class RmqBuildBench
             _values[i] = rng.Next();
 
         _levels = 1;
-        while ((1 << _levels) <= N) _levels++;
+        while ((1 << _levels) <= N)
+            _levels++;
         _table = new int[_levels][];
         for (int k = 0; k < _levels; k++)
             _table[k] = new int[N];
@@ -1818,7 +1820,6 @@ public class RmqBuildBench
 /// show where the SPMD model stops paying, not to flatter it.
 /// </summary>
 [MemoryDiagnoser]
-[SimpleJob]
 public class RmqQueryBench
 {
     [Params(1 << 20)]
@@ -1838,7 +1839,8 @@ public class RmqQueryBench
     {
         Random rng = new Random(7);
         _levels = 1;
-        while ((1 << _levels) <= N) _levels++;
+        while ((1 << _levels) <= N)
+            _levels++;
 
         // Rows laid out flat and contiguously: row k starts at k * N.
         _flatTable = new int[_levels * N];

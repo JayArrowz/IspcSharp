@@ -167,15 +167,28 @@ public class FeatureTests
     }
 
     [Fact]
+    public void LookupLeavesOverlappingAndInvalidRangesToCheckedLoop()
+    {
+        int[] keys = new int[1024], table = new int[1024];
+        Assert.Equal(3, Memory.Gather(table, keys, keys, 3, 1000));
+        Assert.Equal(3, Memory.GatherCoherent(table, keys, table.AsSpan(1), 3, 1000));
+        Assert.Equal(3, Memory.Gather(table, keys, new int[999], 3, 1000));
+        Assert.Equal(-1, Memory.Gather(table, keys, new int[1024], -1, 1000));
+    }
+
+    [Fact]
     public void LookupBlocksVerifyAllLanesAndRespectOffsets()
     {
-        const int Start = 3, End = Start + 8192 + 19;
+        const int Start = 3, End = Start + 65536 + 19;
         var table = Enumerable.Range(0, 127).Select(i => i * 91).ToArray();
         var keys = Enumerable.Range(0, End).Select(i => i < Start ? -1 :
-            (i - Start < 4096 ? (i - Start) / 8 : i) % table.Length).ToArray();
+            (i - Start < 32768 ? (i - Start) / VInt.LaneCount : i) % table.Length).ToArray();
         keys[Start + 2] = 91; // Equal endpoints alone do not imply a shared index.
         int[] expected = new int[End + 1], actual = new int[End + 1];
         FeatureKernels.DirectLookup(table, keys, expected, Start, End);
+        FeatureKernels.PlainLookup_Simd(table, keys, actual, Start, End);
+        Assert.Equal(expected, actual);
+        Array.Clear(actual);
         FeatureKernels.DirectLookup_Simd(table, keys, actual, Start, End);
         Assert.Equal(expected, actual);
         Array.Clear(actual);
@@ -186,12 +199,14 @@ public class FeatureTests
         var output = new float[End - Start];
         FeatureKernels.LookupSpan_Simd(floats, keys.AsSpan(Start), output, output.Length);
         Assert.Equal(expected.Skip(Start).Take(output.Length).Select(i => (float)i), output);
-        foreach (int position in new[] { Start + 2, Start + 4096 + 2, End - 1 })
+        foreach (int position in new[] { Start + 2, Start + 32768 + 2, End - 1 })
         {
             int saved = keys[position];
             foreach (int bad in new[] { -1, table.Length })
             {
                 keys[position] = bad;
+                _ = Assert.Throws<IndexOutOfRangeException>(() =>
+                    FeatureKernels.PlainLookup_Simd(table, keys, actual, Start, End));
                 _ = Assert.Throws<IndexOutOfRangeException>(() =>
                     FeatureKernels.DirectLookup_Simd(table, keys, actual, Start, End));
             }

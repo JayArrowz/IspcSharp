@@ -37,10 +37,9 @@ public sealed class SpmdProfile
     {
         if (active == 0)
             return;
-        if (taken == 0 || taken == active)
-            _ = Interlocked.Increment(ref _uniform);
-        else
-            _ = Interlocked.Increment(ref _mixed);
+        _ = taken == 0 || taken == active
+            ? Interlocked.Increment(ref _uniform)
+            : Interlocked.Increment(ref _mixed);
 
         // A predicated arm consumes a gang even when all lanes are off.
         // Coherent control flow skips empty arms entirely.

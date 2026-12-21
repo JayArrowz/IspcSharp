@@ -1,5 +1,36 @@
 # SIMD feature benchmarks
 
+## Regression checks against `ab8ce9e`
+
+We ran all 141 BenchmarkDotNet cases on a Ryzen 9 5900X running Linux x64 with .NET 10.0.10 and AVX2. The table shows elapsed time for the affected methods. Each build used the same 51 configurations and a single job per configuration, including RMQ. We removed the redundant RMQ job attributes from the baseline for this comparison.
+
+| Workload | Before (µs) | Updated (µs) | Time change | Paired time change |
+|---|---:|---:|---:|---:|
+| GatherRead SIMD | 1,622.6 | 748.8 | −53.9% | −47.2% |
+| DoubleTonemap SIMD | 2,252.1 | 1,443.2 | −35.9% | −39.1% |
+| RmqQuery SIMD | 4,721.0 | 3,859.0 | −18.3% | −17.3% |
+| Coherent lookup, 0% shared | 621.0 | 424.5 | −31.6% | −25.2% |
+| Coherent lookup, 50% shared | 608.3 | 405.4 | −33.4% | −24.3% |
+| Coherent lookup, 100% shared | 244.7 | 200.2 | −18.2% | −6.0% |
+| Compact tiles, 96 uniform steps | 3,642.9 | 2,071.3 | −43.1% | −28.8% |
+| Compact tiles, stripes | 2,220.4 | 2,089.1 | −5.9% | +1.0% |
+| Compact tiles, 0–2 steps | 84.4 | 83.2 | −1.3% | +2.0% |
+| Packed filter, 1% selected | 147.7 | 144.0 | −2.5% | −1.4% |
+| Packed filter, 50% selected | 902.3 | 868.4 | −3.8% | −0.1% |
+| Packed filter, 99% selected | 468.8 | 455.5 | −2.8% | −0.8% |
+
+The paired column compares medians from 15 alternating samples using the same arrays in one process, pinned to one CPU for serial kernels and four CPUs for parallel kernels. Cross-launch timings moved even for unchanged methods. Parallel Newton square root, Mandelbrot, byte saturating add and short saturating mix took 8–22% longer in separate launches. All four were within 1.2% in the paired check. The unchanged 1% mask walk still measured 4.6% slower. Treat small differences as inconclusive.
+
+On the updated build, compact stripes and uniform tiles both ran about 2.1× faster than row traversal. Compact traversal took 4% longer than rows on mixed 0–96 steps and 8% longer with one long lane. The coherent hint cost up to 7% over ordinary gathers on mixed inputs. Both lookup paths improved against their previous implementations. These local results do not establish performance on Intel or Apple Silicon.
+
+Run the full suite from a Release build with BenchmarkDotNet 0.15.8 using the same CPU affinity for both revisions.
+
+```sh
+DOTNET_TieredCompilation=0 taskset -c 2-5 dotnet benchmarks/IspcSharp.Benchmarks/bin/Release/net10.0/IspcSharp.Benchmarks.dll --filter '*' --inProcess --warmupCount 2 --iterationCount 6 --iterationTime 90 --launchCount 1
+```
+
+## Earlier comparison against `049edfe`
+
 In a paired comparison with `049edfe`, 50% shared lookups ran 2.57× faster and 75% shared lookups ran 1.17× faster. The 0–2 step spatial workload improved 7.72×. Moving 32 matches to the front of a sparse filter no longer cost 2.7×. Grouped branches improved 1.31×. A separate check against `ee5266d` with seed 42 put 75% shared lookups at 546 µs versus 713 µs on that earlier revision.
 
 **How to read the two runs.** Use the [paired measurements](#paired-cross-check) for changes between revisions and the BenchmarkDotNet results below for comparisons with other methods in the same launch. Absolute times varied substantially between launches. For example, the unchanged grouped branch reference took 292 µs in the original 25-case baseline, 551 µs in the expanded baseline and 311 µs in the updated run. The expanded runs alone suggest slower random and fully shared lookups and slower branches. Those slowdowns did not repeat when alternating revisions in one process.

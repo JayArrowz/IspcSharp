@@ -121,39 +121,46 @@ public static partial class Reduce
 public static partial class Memory
 {
     /// <summary>Process full gangs of a direct lookup and return the first unprocessed index.</summary>
-    public static int GatherCoherent(ReadOnlySpan<float> source, ReadOnlySpan<int> keys, Span<float> output,
-        int start, int end) => GatherCoherent(MemoryMarshal.Cast<float, int>(source), keys,
-            MemoryMarshal.Cast<float, int>(output), start, end);
+    public static int Gather(ReadOnlySpan<float> source, ReadOnlySpan<int> keys, Span<float> output,
+        int start, int end) => Lookup(MemoryMarshal.Cast<float, int>(source), keys,
+            MemoryMarshal.Cast<float, int>(output), start, end, coherent: false);
 
-    /// <summary>Process full gangs of a direct lookup and return the first unprocessed index.</summary>
-    public static unsafe int GatherCoherent(ReadOnlySpan<int> source, ReadOnlySpan<int> keys, Span<int> output,
-        int start, int end)
+    /// <inheritdoc cref="Gather(ReadOnlySpan{float}, ReadOnlySpan{int}, Span{float}, int, int)"/>
+    public static int Gather(ReadOnlySpan<int> source, ReadOnlySpan<int> keys, Span<int> output,
+        int start, int end) => Lookup(source, keys, output, start, end, coherent: false);
+
+    /// <inheritdoc cref="Gather(ReadOnlySpan{float}, ReadOnlySpan{int}, Span{float}, int, int)"/>
+    public static int GatherCoherent(ReadOnlySpan<float> source, ReadOnlySpan<int> keys, Span<float> output,
+        int start, int end) => Lookup(MemoryMarshal.Cast<float, int>(source), keys,
+            MemoryMarshal.Cast<float, int>(output), start, end, coherent: true);
+
+    /// <inheritdoc cref="Gather(ReadOnlySpan{float}, ReadOnlySpan{int}, Span{float}, int, int)"/>
+    public static int GatherCoherent(ReadOnlySpan<int> source, ReadOnlySpan<int> keys, Span<int> output,
+        int start, int end) => Lookup(source, keys, output, start, end, coherent: true);
+
+    private static unsafe int Lookup(ReadOnlySpan<int> source, ReadOnlySpan<int> keys, Span<int> output,
+        int start, int end, bool coherent)
     {
-        // Leave short ranges, unsupported targets and invalid ranges to the checked caller.
-        if (!Avx2.IsSupported || VInt.LaneCount != 8 || start < 0 || end <= start ||
-            end > keys.Length || end > output.Length || end - start < 256)
+        // The generated checked loop handles short, invalid and overlapping ranges.
+        if (start < 0 || end <= start || end > keys.Length || end > output.Length ||
+            end - start < 256 || keys.Overlaps(output) || source.Overlaps(output))
         {
             return start;
         }
 
+        int width = VInt.LaneCount;
+        end -= (end - start) % width;
         ref int input = ref MemoryMarshal.GetReference(keys);
         ref int dest = ref MemoryMarshal.GetReference(output);
         int i = start;
-        fixed (int* ptr = source)
+        while (i < end)
         {
-            while (i <= end - 8)
+            int stop = i + Math.Min(32768, end - i);
+            if (coherent && MostlyShared(keys, i, stop))
             {
-                int stop = i + Math.Min(4096, end - i);
-                // Estimate coherence from the endpoints of 32 gangs. This only
-                // selects a loop. Every broadcast still verifies all eight keys.
-                int changes = 0;
-                for (int j = i; j <= stop - 8 && j - i < 256; j += 8)
-                    changes += keys[j] != keys[j + 7] ? 1 : 0;
-
-                // Broadcast checks pay off above roughly 85% shared groups.
-                if (changes <= 5)
+                fixed (int* ptr = source)
                 {
-                    for (; i <= stop - 8; i += 8)
+                    for (; i < stop; i += width)
                     {
                         var k = new VInt(Vector.LoadUnsafe(ref input, (uint)i));
                         Vector<int> values;
@@ -161,25 +168,32 @@ public static partial class Memory
                         {
                             values = new Vector<int>(source[key]);
                         }
-                        else
+                        else if (Avx2.IsSupported && width == 8)
                         {
                             CheckGatherIndices(k, VMask.All, source.Length);
                             values = Avx2.GatherVector256(ptr, k.V.AsVector256(), 4).AsVector();
+                        }
+                        else
+                        {
+                            values = Gather(source, k).V;
                         }
 
                         Vector.StoreUnsafe(values, ref dest, (uint)i);
                     }
                 }
-                else
+            }
+            else
+            {
+                // Independent reads expose memory parallelism on large tables.
+                // Only sequential accesses have been validated above. Every
+                // indirect access still uses the span's own bounds check.
+                for (; i < stop; i += 4)
                 {
-                    // Mixed groups make a per-gang coherence branch unpredictable.
-                    for (; i <= stop - 8; i += 8)
-                    {
-                        var k = new VInt(Vector.LoadUnsafe(ref input, (uint)i));
-                        CheckGatherIndices(k, VMask.All, source.Length);
-                        var values = Avx2.GatherVector256(ptr, k.V.AsVector256(), 4);
-                        Vector.StoreUnsafe(values.AsVector(), ref dest, (uint)i);
-                    }
+                    int a = source[Unsafe.Add(ref input, i)];
+                    int b = source[Unsafe.Add(ref input, i + 1)];
+                    int c = source[Unsafe.Add(ref input, i + 2)];
+                    int d = source[Unsafe.Add(ref input, i + 3)];
+                    Vector128.Create(a, b, c, d).StoreUnsafe(ref dest, (uint)i);
                 }
             }
         }
@@ -187,47 +201,36 @@ public static partial class Memory
         return i;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static unsafe VInt GatherCoherent(System.ReadOnlySpan<int> source, VInt indices)
+    private static bool MostlyShared(ReadOnlySpan<int> keys, int start, int stop)
     {
-        if (Reduce.Equal(indices, out int index))
-            return new VInt(source[index]);
-
-        // This overload has no inactive lanes. Keep the checked full-width
-        // gather inline so a failed coherence test doesn't spill the gang.
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        // Sampling only selects a loop. Every broadcast verifies every key.
+        int width = VInt.LaneCount;
+        int groups = Math.Min(128, (stop - start) / width);
+        int changes = 0;
+        for (int j = 0; j < groups; j++)
         {
-            CheckGatherIndices(indices, VMask.All, source.Length);
-            fixed (int* ptr = source)
-                return new VInt(Avx2.GatherVector256(ptr, indices.V.AsVector256(), 4).AsVector());
+            int i = start + (j * width);
+            changes += keys[i] != keys[i + width - 1] ? 1 : 0;
         }
 
-        return Gather(source, indices, VMask.All);
+        // Four lanes save fewer loads per broadcast. Favor independent
+        // reads unless virtually every group shares a key.
+        return changes <= (width == 4 ? groups / 32 : groups / 6);
     }
 
-    public static VInt GatherCoherent(System.ReadOnlySpan<int> source, VInt indices, VMask mask, int fallback = 0)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VInt GatherCoherent(ReadOnlySpan<int> source, VInt indices)
+        => Reduce.Equal(indices, out int index) ? new VInt(source[index]) : Gather(source, indices);
+
+    public static VInt GatherCoherent(ReadOnlySpan<int> source, VInt indices, VMask mask, int fallback = 0)
         => Reduce.Equal(indices, mask, out int index)
             ? VInt.Select(mask, source[index], fallback) : Gather(source, indices, mask, fallback);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static unsafe VFloat GatherCoherent(System.ReadOnlySpan<float> source, VInt indices)
-    {
-        if (Reduce.Equal(indices, out int index))
-            return new VFloat(source[index]);
+    public static VFloat GatherCoherent(ReadOnlySpan<float> source, VInt indices)
+        => Reduce.Equal(indices, out int index) ? new VFloat(source[index]) : Gather(source, indices);
 
-        // This overload has no inactive lanes. Keep the checked full-width
-        // gather inline so a failed coherence test doesn't spill the gang.
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
-        {
-            CheckGatherIndices(indices, VMask.All, source.Length);
-            fixed (float* ptr = source)
-                return new VFloat(Avx2.GatherVector256(ptr, indices.V.AsVector256(), 4).AsVector());
-        }
-
-        return Gather(source, indices, VMask.All);
-    }
-
-    public static VFloat GatherCoherent(System.ReadOnlySpan<float> source, VInt indices, VMask mask, float fallback = 0)
+    public static VFloat GatherCoherent(ReadOnlySpan<float> source, VInt indices, VMask mask, float fallback = 0)
         => Reduce.Equal(indices, mask, out int index)
             ? VFloat.Select(mask, source[index], fallback) : Gather(source, indices, mask, fallback);
 }

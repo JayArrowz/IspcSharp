@@ -303,3 +303,12 @@ dotnet_diagnostic.CA1822.severity = none                # CA1822: Mark members a
 dotnet_diagnostic.CS1591.severity = none                # CS1591: Missing XML comment for publicly visible type or member
 dotnet_diagnostic.IDE1006.severity = none               # IDE1006: Naming rule violation
 dotnet_diagnostic.IDE0008.severity = none               # IDE0008: Allow var usage for Spmd.Range2D
+
+# These fixtures intentionally exercise the generator's perf diagnostics.
+# Keep the hints visible in the editor without warning on every test build.
+[tests/IspcSharp.Tests/*.cs]
+dotnet_diagnostic.ISPC100.severity = suggestion
+dotnet_diagnostic.ISPC101.severity = suggestion
+dotnet_diagnostic.ISPC102.severity = suggestion
+dotnet_diagnostic.ISPC103.severity = suggestion
+dotnet_diagnostic.ISPC104.severity = suggestion

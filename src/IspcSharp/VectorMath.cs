@@ -550,7 +550,9 @@ public static class VectorMath
         // Beyond these the result is already +Inf / 0; clamping keeps k inside the range the
         // two-step scaling below can represent, and turns ±Inf into ordinary lanes.
         var x0 = x;
-        x = Clamp(x, new VDouble(-746.0), new VDouble(710.0));
+        bool normal = Vector.LessThanOrEqualAll(Vector.Abs(x.V), new Vector<double>(700.0));
+        if (!normal)
+            x = Clamp(x, new VDouble(-746.0), new VDouble(710.0));
 
         // k = round(x·log2e), as BOTH a double (for the reduced argument r) and an int64 (for
         // 2^k), via the magic constant, no double↔int64 conversion. Round-to-nearest-even here
@@ -558,8 +560,6 @@ public static class VectorMath
         // gives the identical result, and r stays inside [-ln2/2, ln2/2].
         var t = (x * new VDouble(Log2ED)) + new VDouble(RoundMagicD);
         var k = t - new VDouble(RoundMagicD);
-        // kb = k + 2*1023: positive, so its two halves are valid biased exponents as they stand.
-        var kb = Vector.AsVectorInt64(t.V) - RoundMagicBits + new Vector<long>(2046L);
         var r = x - (k * new VDouble(LnTwoHiD)) - (k * new VDouble(LnTwoLoD)); // r in [-ln2/2, ln2/2]
 
         // exp(r) = Σ r^n/n! to degree 11 (truncation ~6e-15 over |r| <= ln2/2, well under the
@@ -579,6 +579,16 @@ public static class VectorMath
         pe = VDouble.MulAdd(pe, r2, VDouble.One);                     // 1/0!
         var expR = VDouble.MulAdd(r, po, pe);                         // even(r²) + r·odd(r²)
 
+        if (normal)
+        {
+            // The magic constant has zero low 11 bits. Shifting discards it
+            // and leaves k + 1023 in the exponent field for normal inputs.
+            var biased = Vector.AsVectorInt64(t.V) + new Vector<long>(1023L);
+            return expR * new VDouble(Vector.AsVectorDouble(Vector.ShiftLeft(biased, 52)));
+        }
+
+        // kb = k + 2*1023: positive, so its two halves are valid biased exponents as they stand.
+        var kb = Vector.AsVectorInt64(t.V) - RoundMagicBits + new Vector<long>(2046L);
         // 2^k as 2^k1 * 2^k2 (k1 + k2 = k): one factor cannot hold 2^1024 (the exponent field
         // would read as Inf even where the result is still finite) or anything below 2^-1022.
         // Logical shifts only (vpsrlq/vpsllq) — AVX2 has no 64-bit arithmetic shift.

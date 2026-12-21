@@ -168,7 +168,9 @@ public static partial class LongKernels
     {
         foreach (int i in Spmd.Range(count))
         {
+#pragma warning disable IDE0004 // Exercise explicit widening before the bit mask.
             long p = ((long)input[i] & 0xFFFFFFFFL) * 0xD2511F53L;
+#pragma warning restore IDE0004
             output[i] = (int)(p >>> 32);
         }
     }

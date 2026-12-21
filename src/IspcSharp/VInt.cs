@@ -305,16 +305,15 @@ public readonly struct VInt : IEquatable<VInt>
     public static VInt MultiplyHighUnsigned(VInt a, VInt b)
     {
 #if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported && LaneCount == 4)
+        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && BitConverter.IsLittleEndian && LaneCount == 4)
         {
-            // NEON: umull / umull2 give all four 64-bit products directly, and shift-and-narrow
-            // by 32 (shrn / shrn2) keeps each one's high word.
+            // UMULL / UMULL2 produce four 64-bit products. UZP2 selects the high words.
             var x = Vector128.AsVector128(a.V).AsUInt32();
             var y = Vector128.AsVector128(b.V).AsUInt32();
             var lo = System.Runtime.Intrinsics.Arm.AdvSimd.MultiplyWideningLower(x.GetLower(), y.GetLower());
             var hi32 = System.Runtime.Intrinsics.Arm.AdvSimd.MultiplyWideningUpper(x, y);
-            return new VInt(Vector128.AsVector(System.Runtime.Intrinsics.Arm.AdvSimd.ShiftRightLogicalNarrowingUpper(
-                System.Runtime.Intrinsics.Arm.AdvSimd.ShiftRightLogicalNarrowingLower(lo, 32), hi32, 32).AsInt32()));
+            return new VInt(Vector128.AsVector(System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.UnzipOdd(
+                lo.AsUInt32(), hi32.AsUInt32()).AsInt32()));
         }
 #endif
         var au = Vector.AsVectorUInt64(a.V);
@@ -691,7 +690,7 @@ public readonly struct VInt : IEquatable<VInt>
             // no saturating packs. The control vector is written here, not shared through a static:
             // the JIT folds a Create call into a constant but calls a property getter every gang.
             var picked = System.Runtime.Intrinsics.X86.Avx2.Shuffle(Vector256.AsVector256(V).AsByte(), Vector256.Create(
-                (byte)0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
                 0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
             var packed = System.Runtime.Intrinsics.X86.Avx2.PermuteVar8x32(picked.AsInt32(), Vector256.Create(0, 4, 0, 0, 0, 0, 0, 0));
             Unsafe.WriteUnaligned(ref p, packed.AsUInt64().ToScalar());
@@ -701,7 +700,7 @@ public readonly struct VInt : IEquatable<VInt>
         if (System.Runtime.Intrinsics.X86.Ssse3.IsSupported && LaneCount == 4)
         {
             var picked = System.Runtime.Intrinsics.X86.Ssse3.Shuffle(Vector128.AsVector128(V).AsByte(), Vector128.Create(
-                (byte)0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
+                0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
             Unsafe.WriteUnaligned(ref p, picked.AsUInt32().ToScalar());
             return;
         }
@@ -755,7 +754,7 @@ public readonly struct VInt : IEquatable<VInt>
             // Low word of each int to the bottom of its 128-bit half (vpshufb), then the two
             // halves' low qwords side by side (vpermq): plain truncation, no sign-fit shifts.
             var picked = System.Runtime.Intrinsics.X86.Avx2.Shuffle(Vector256.AsVector256(V).AsByte(), Vector256.Create(
-                (byte)0, 1, 4, 5, 8, 9, 12, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                0, 1, 4, 5, 8, 9, 12, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
                 0, 1, 4, 5, 8, 9, 12, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
             System.Runtime.Intrinsics.X86.Avx2.Permute4x64(picked.AsInt64(), 0b_10_00).GetLower().AsInt16().StoreUnsafe(ref p);
             return;
@@ -764,7 +763,7 @@ public readonly struct VInt : IEquatable<VInt>
         if (System.Runtime.Intrinsics.X86.Ssse3.IsSupported && LaneCount == 4)
         {
             var picked = System.Runtime.Intrinsics.X86.Ssse3.Shuffle(Vector128.AsVector128(V).AsByte(), Vector128.Create(
-                (byte)0, 1, 4, 5, 8, 9, 12, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
+                0, 1, 4, 5, 8, 9, 12, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
             Unsafe.WriteUnaligned(ref Unsafe.As<short, byte>(ref p), picked.AsUInt64().ToScalar());
             return;
         }

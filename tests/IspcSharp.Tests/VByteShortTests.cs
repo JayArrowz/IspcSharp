@@ -455,7 +455,7 @@ public class VByteShortTests
             Assert.Equal((short)(a[i] % 9), r[i]);
         }
     }
-        
+
     [Fact]
     public void VMaskB_BasicOperations()
     {
