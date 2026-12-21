@@ -32,7 +32,7 @@ See the [SIMD feature benchmarks](benchmarks/FeatureResults.md) for single-core 
 
 The [latest CI benchmark report] compares Linux x64, Windows x64 and macOS ARM64 (Apple Silicon / NEON). Run CI manually on `main` or include `[benchmarks]` in the head commit pushed to `main` to refresh this link after the combined report is published.
 
-[latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/50862067177/attempts/1#summary-157016195865
+[latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/50874789010/attempts/1#summary-157052593441
 
 Across the benchmark suite:
 
