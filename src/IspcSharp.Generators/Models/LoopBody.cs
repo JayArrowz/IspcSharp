@@ -2,4 +2,4 @@ namespace IspcSharp.Generators.Models;
 
 /// <summary>The checked gang body and any specialization available for this loop.</summary>
 internal sealed record LoopBody(string Checked, ContiguousLoop? Contiguous = null,
-    string? Fast = null, string? ByteSum = null);
+    string? Fast = null, string? ByteSum = null, string? Profile = null);

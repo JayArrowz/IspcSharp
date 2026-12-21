@@ -40,7 +40,12 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         var structs = context.SyntaxProvider.ForAttributeWithMetadataName(
             StructAttributeFullName,
             predicate: static (node, _) => node is StructDeclarationSyntax,
-            transform: static (ctx, _) => StructInfo.From((StructDeclarationSyntax)ctx.TargetNode))
+            transform: static (ctx, _) =>
+            {
+                var info = StructInfo.From((StructDeclarationSyntax)ctx.TargetNode);
+                var size = ctx.Attributes[0].NamedArguments.FirstOrDefault(a => a.Key == "SoaBlockSize").Value;
+                return info != null && size.Value is int n && n > 0 ? info with { SoaBlockSize = n } : info;
+            })
             .Where(static s => s is not null)
             .Select(static (s, _) => s!)
             .WithTrackingName("SpmdStructs");
@@ -264,6 +269,13 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 "long[]" => ParamKind.LongArray,
                 "Span<long>" or "System.Span<long>" => ParamKind.LongSpan,
                 "ReadOnlySpan<long>" or "System.ReadOnlySpan<long>" => ParamKind.LongReadOnlySpan,
+                "Half[]" or "System.Half[]" => ParamKind.HalfArray,
+                "Span<Half>" or "System.Span<Half>" or "Span<System.Half>" or "System.Span<System.Half>" => ParamKind.HalfSpan,
+                "ReadOnlySpan<Half>" or "System.ReadOnlySpan<Half>" or "ReadOnlySpan<System.Half>" or "System.ReadOnlySpan<System.Half>" => ParamKind.HalfReadOnlySpan,
+                "uint[]" or "ulong[]" or "ushort[]" => ParamKind.UnsignedArray,
+                "Span<uint>" or "System.Span<uint>" or "Span<ulong>" or "System.Span<ulong>" or "Span<ushort>" or "System.Span<ushort>" => ParamKind.UnsignedSpan,
+                "ReadOnlySpan<uint>" or "System.ReadOnlySpan<uint>" or "ReadOnlySpan<ulong>" or "System.ReadOnlySpan<ulong>" or "ReadOnlySpan<ushort>" or "System.ReadOnlySpan<ushort>" => ParamKind.UnsignedReadOnlySpan,
+                "uint" or "ushort" or "ulong" => ParamKind.UniformUnsigned,
                 "byte[]" => ParamKind.ByteArray,
                 "Span<byte>" or "System.Span<byte>" => ParamKind.ByteSpan,
                 "ReadOnlySpan<byte>" or "System.ReadOnlySpan<byte>" => ParamKind.ByteReadOnlySpan,
@@ -386,6 +398,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         string loopVar, rowVar = "", startExpr = "0", endExpr = "", widthExpr = "", heightExpr = "";
         string tileWExpr = "64", tileHExpr = "64";
         bool is2D, isTiled = false;
+        bool compact = rangeCallee is "Spmd.Range2DCompact" or "IspcSharp.Spmd.Range2DCompact";
 
         if (fe is ForEachStatementSyntax fe1 &&
             rangeCallee is "Spmd.Range" or "IspcSharp.Spmd.Range" &&
@@ -400,7 +413,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 : rangeCall.ArgumentList.Arguments[0].ToString();
         }
         else if (fe is ForEachVariableStatementSyntax fe2 &&
-                 ((rangeCallee is "Spmd.Range2D" or "IspcSharp.Spmd.Range2D" &&
+                 (((compact || rangeCallee is "Spmd.Range2D" or "IspcSharp.Spmd.Range2D") &&
                   rangeCall.ArgumentList.Arguments.Count == 2)
                   ||
                   (rangeCallee is "Spmd.Range2DTiled" or "IspcSharp.Spmd.Range2DTiled" &&
@@ -530,15 +543,53 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         int unroll = UnrollFactor(body, reductions, fnMap, explicitUnroll);
         bool streaming = GetSpmdBoolArg(method, "Streaming");
 
+        string? profile = GetSpmdBoolArg(method, "Instrument") ? name + "_Profile" : null;
+        if (compact && (doubleMode || longMode || paramInfos.Any(p => p.IsStructBuffer)))
+            throw new UnsupportedConstructException("compact tiles require 32-bit lanes and primitive buffers", location);
+
+        // Loads widen Half storage to float. Reject implicit Half arithmetic,
+        // which would round after every operator in the scalar reference.
+        foreach (var half in paramInfos.Where(p => p.IsHalf))
+        {
+            foreach (var access in body.SelectMany(st => st.DescendantNodes().OfType<ElementAccessExpressionSyntax>())
+                .Where(e => e.Expression.ToString() == half.Name))
+            {
+                if (access.Parent is AssignmentExpressionSyntax a && a.Left == access)
+                    continue;
+                SyntaxNode? parent = access.Parent;
+                while (parent is ParenthesizedExpressionSyntax)
+                    parent = parent.Parent;
+                if (parent is not CastExpressionSyntax cast || cast.Type.ToString() != "float")
+                    throw new UnsupportedConstructException("Half reads require an explicit (float) cast", access.GetLocation());
+            }
+        }
+
+        var filter = simpleShape && !is2D ? PackedFilter.Match(body, paramInfos, pre) : null;
         var constants = NameQualifyRewriter.BuildMap(kernel.Consts);
-        VectorBodyEmitter MakeEmitter(ContiguousLoop? plan = null)
+        VectorBodyEmitter MakeEmitter(ContiguousLoop? plan = null, string? cursor = null)
             => new(loopVar, paramInfos, uniformPreLocals, preLocals, reductions, doubleMode, longMode,
-                structMap, fnMap, constants, streaming, plan);
+                structMap, fnMap, constants, streaming, plan, profile, compact ? rowVar : null, cursor ?? filter?.Cursor);
 
         var emitter = MakeEmitter();
-        string checkedBody = emitter.EmitStatements(body, maskExpr: null, indent: "            ");
-        var vectorBody = new LoopBody(checkedBody);
-        if (body.Count == 1 && body[0] is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax assignment } &&
+        LoopBody vectorBody;
+        if (paramInfos.Any(p => p.IsUnsigned))
+        {
+            var unsigned = paramInfos.FirstOrDefault(p => p.IsUnsigned && p.IsBuffer);
+            if (!unsigned.IsUnsigned || body.Count != 1 || compact ||
+                paramInfos.Any(p => p.IsBuffer && (!p.IsUnsigned || p.UnsignedType != unsigned.UnsignedType)))
+            {
+                throw new UnsupportedConstructException("unsigned kernels require a single same-width pointwise store", location);
+            }
+
+            vectorBody = new UnsignedKernel(loopVar, paramInfos, unsigned.UnsignedType).Emit(body[0], out laneCountExpr);
+        }
+        else
+        {
+            vectorBody = new LoopBody(emitter.EmitStatements(body, compact ? "__tileMask" : null, "            "));
+        }
+
+        string checkedBody = vectorBody.Checked;
+        if (!compact && body.Count == 1 && body[0] is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax assignment } &&
             paramInfos.Any(p => p.IsBuffer && p.ElemKind is Kind.B or Kind.S))
         {
             var narrow = new NarrowKernel(loopVar, paramInfos);
@@ -552,13 +603,14 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 vectorBody = new LoopBody(checkedBody, ByteSum: bytes);
             }
         }
-        else if (!streaming && ContiguousLoop.TryCreate(body, loopVar, paramInfos, uniformPreLocals) is { } plan &&
+        else if (!compact && !streaming && !paramInfos.Any(p => p.IsUnsigned || p.IsHalf) && ContiguousLoop.TryCreate(body, loopVar, paramInfos, uniformPreLocals) is { } plan &&
                  SmallEnoughToDuplicate(body, fnMap))
         {
             string fast = MakeEmitter(plan).EmitStatements(body, maskExpr: null, indent: "            ");
             vectorBody = new LoopBody(checkedBody, plan, fast);
         }
 
+        vectorBody = vectorBody with { Profile = profile };
         foreach (var diag in emitter.Diagnostics)
             report(diag);
         string? peelBuffer = emitter.StreamingTarget;
@@ -597,6 +649,15 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         _ = src.AppendLine(typeHeader);
         _ = src.AppendLine("{");
 
+        if (profile != null)
+            _ = src.AppendLine($"    public static SpmdProfile {profile} {{ get; }} = new SpmdProfile();");
+
+        void EmitTimer()
+        {
+            if (profile != null)
+                _ = src.AppendLine($"        using var __timer = {profile}.Measure();");
+        }
+
         _ = src.AppendLine($"    /// <summary>Vectorized version of <see cref=\"{name}\"/> (generated).</summary>");
         // The kernel stays its own JIT root. Inlined into a caller it shares that caller's
         // inlining budget, and once the budget runs out the lane operators inside the hot loop
@@ -608,6 +669,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         _ = src.AppendLine($"    [{Impl}({Options}.NoInlining{jit})]");
         _ = src.AppendLine($"    public static {returnType} {name}_Simd({paramDecl})");
         _ = src.AppendLine("    {");
+        EmitTimer();
         EmitFlatSpanSetup(src, "        ", paramInfos, structMap);
         if (!simpleShape)
         {
@@ -621,7 +683,17 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         {
             foreach (var d in pre)
                 _ = src.AppendLine("        " + d.NormalizeWhitespace().ToFullString().TrimEnd());
-            if (is2D && isTiled)
+            if (compact)
+            {
+                _ = src.AppendLine($"        int __width = {widthExpr};");
+                _ = src.AppendLine($"        int __height = {heightExpr};");
+                _ = src.AppendLine("        int __strips = __height <= 0 ? 0 : 1 + (__height - 1) / Spmd.CompactHeight;");
+                _ = src.AppendLine("        for (int __y = 0; __y < __strips; __y++)");
+                _ = src.AppendLine("        {");
+                EmitCompactStrip(src, loopVar, rowVar, vectorBody, reductions, "");
+                _ = src.AppendLine("        }");
+            }
+            else if (is2D && isTiled)
             {
                 // Cache-blocked traversal (ISPC's foreach_tiled): walk tile by tile so the
                 // working set of row-crossing kernels stays in cache.
@@ -707,7 +779,30 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             _ = src.AppendLine("    {");
             foreach (var d in pre)
                 _ = src.AppendLine("        " + d.NormalizeWhitespace().ToFullString().TrimEnd());
-            if (is2D && isTiled)
+            if (compact)
+            {
+                _ = src.AppendLine($"        int __width = {widthExpr};");
+                _ = src.AppendLine($"        int __height = {heightExpr};");
+                _ = src.AppendLine("        if ((long)__width * __height <= minChunkSize) " + fallback);
+                EmitTimer();
+                _ = src.AppendLine("        int __strips = __height <= 0 ? 0 : 1 + (__height - 1) / Spmd.CompactHeight;");
+                foreach (var r in reductions)
+                    _ = src.AppendLine($"        {ScalarType(r)}[] __part_{r.Name} = new {ScalarType(r)}[__strips];");
+                _ = src.AppendLine($"        System.Threading.Tasks.Parallel.For(0, __strips, {worker}(__y) =>");
+                _ = src.AppendLine("        {");
+                foreach (var r in reductions)
+                    _ = src.AppendLine($"            {ScalarType(r)} __loc_{r.Name} = {ScalarIdentity(r)};");
+                EmitCompactStrip(src, loopVar, rowVar, vectorBody, reductions, "__loc_");
+                foreach (var r in reductions)
+                    _ = src.AppendLine($"            __part_{r.Name}[__y] = __loc_{r.Name};");
+                _ = src.AppendLine("        });");
+                foreach (var r in reductions)
+                {
+                    _ = src.AppendLine("        for (int __c = 0; __c < __strips; __c++)");
+                    _ = src.AppendLine(CombinePartial(r));
+                }
+            }
+            else if (is2D && isTiled)
             {
                 // Tiled 2D: parallelize over whole tiles (cache-blocked per core).
                 // Reductions get one partial slot per tile.
@@ -716,6 +811,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine($"        int __tw0 = {tileWExpr};");
                 _ = src.AppendLine($"        int __th0 = {tileHExpr};");
                 _ = src.AppendLine("        if ((long)__width0 * __height0 <= minChunkSize) " + fallback);
+                EmitTimer();
                 _ = src.AppendLine("        int __tilesX = (__width0 + __tw0 - 1) / __tw0;");
                 _ = src.AppendLine("        int __tilesY = (__height0 + __th0 - 1) / __th0;");
                 _ = src.AppendLine("        int __numTiles = __tilesX * __tilesY;");
@@ -751,6 +847,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine($"        int __width0 = {widthExpr};");
                 _ = src.AppendLine($"        int __height0 = {heightExpr};");
                 _ = src.AppendLine("        if ((long)__width0 * __height0 <= minChunkSize) " + fallback);
+                EmitTimer();
                 foreach (var r in reductions)
                     _ = src.AppendLine($"        {ScalarType(r)}[] __part_{r.Name} = new {ScalarType(r)}[__height0];");
                 _ = src.AppendLine($"        System.Threading.Tasks.Parallel.For(0, __height0, {worker}(__y) =>");
@@ -775,15 +872,54 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine($"        int __end0 = {endExpr};");
                 _ = src.AppendLine("        int __total = __end0 - __start0;");
                 _ = src.AppendLine("        if (__total <= minChunkSize) " + fallback);
+                if (filter != null)
+                {
+                    foreach (var input in paramInfos.Where(p => p.IsBuffer && p.Name != filter.Output))
+                        _ = src.AppendLine($"        if (object.ReferenceEquals({input.Name}, {filter.Output})) " + fallback);
+                }
+
+                EmitTimer();
                 _ = src.AppendLine($"        int __w0 = {laneCountExpr};");
                 _ = src.AppendLine("        int __chunk = System.Math.Max(__w0, (minChunkSize / __w0) * __w0);");
-                _ = src.AppendLine("        int __numChunks = (__total + __chunk - 1) / __chunk;");
+                _ = src.AppendLine("        int __numChunks = 1 + (__total - 1) / __chunk;");
+                if (filter != null)
+                {
+                    // Each worker writes a disjoint interval in source order. Count only
+                    // the predicate on pass one, without evaluating the filtered value.
+                    _ = VectorBodyEmitter.TryUnwrapCoherent(filter.Condition, out var predicate);
+                    string test = MakeEmitter().Mask(predicate);
+                    _ = src.AppendLine("        int[] __offsets = new int[__numChunks];");
+                    _ = src.AppendLine($"        System.Threading.Tasks.Parallel.For(0, __numChunks, {worker}(__c) =>");
+                    _ = src.AppendLine("        {");
+                    _ = src.AppendLine("            int __cs = __start0 + __c * __chunk;");
+                    _ = src.AppendLine("            int __ce = __c == __numChunks - 1 ? __end0 : __cs + __chunk;");
+                    _ = src.AppendLine("            int __count = 0;");
+                    EmitLoopCore(src, "            ", "__cs", "__ce", loopVar,
+                        new LoopBody($"            __count += ({test}).CountActive();\n"),
+                        $"            if ({predicate}) __count++;\n", reductions, laneCountExpr, false, false, unroll: 1);
+                    _ = src.AppendLine("            __offsets[__c] = __count;");
+                    _ = src.AppendLine("        });");
+                    _ = src.AppendLine("        for (int __c = 0; __c < __numChunks; __c++)");
+                    _ = src.AppendLine("        {");
+                    _ = src.AppendLine($"            int __base = {filter.Cursor};");
+                    _ = src.AppendLine($"            {filter.Cursor} += __offsets[__c];");
+                    _ = src.AppendLine("            __offsets[__c] = __base;");
+                    _ = src.AppendLine("        }");
+                    vectorBody = vectorBody with
+                    {
+                        Checked = MakeEmitter(cursor: "__loc_" + filter.Cursor).EmitStatements(body, null, "            ")
+                    };
+                    scalarBodyParallel = Reindent(RenameIdentifiers(tailBody, [filter.Cursor], "__loc_"), "            ");
+                }
+
                 foreach (var r in reductions)
                     _ = src.AppendLine($"        {ScalarType(r)}[] __part_{r.Name} = new {ScalarType(r)}[__numChunks];");
                 _ = src.AppendLine($"        System.Threading.Tasks.Parallel.For(0, __numChunks, {worker}(__c) =>");
                 _ = src.AppendLine("        {");
                 _ = src.AppendLine("            int __cs = __start0 + __c * __chunk;");
-                _ = src.AppendLine("            int __ce = System.Math.Min(__cs + __chunk, __end0);");
+                _ = src.AppendLine("            int __ce = __c == __numChunks - 1 ? __end0 : __cs + __chunk;");
+                if (filter != null)
+                    _ = src.AppendLine($"            int __loc_{filter.Cursor} = __offsets[__c];");
                 foreach (var r in reductions)
                     _ = src.AppendLine($"            {ScalarType(r)} __loc_{r.Name} = {ScalarIdentity(r)};");
                 EmitLoopCore(src, "            ", "__cs", "__ce", loopVar, vectorBody, scalarBodyParallel,
@@ -810,6 +946,25 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             _ = src.AppendLine("}");
 
         return src.ToString();
+    }
+
+    private static void EmitCompactStrip(StringBuilder src, string x, string y, LoopBody body,
+        List<ReductionInfo> reductions, string prefix)
+    {
+        foreach (var r in reductions)
+            _ = src.AppendLine($"            {VType(r.LaneKind, false, false)} __red_{r.Name} = {VectorIdentity(r, false, false)};");
+        _ = src.AppendLine($"            VInt {y} = Spmd.CompactY + (__y * Spmd.CompactHeight);");
+        _ = src.AppendLine("            int __tiles = __width <= 0 ? 0 : 1 + (__width - 1) / Spmd.CompactWidth;");
+        _ = src.AppendLine("            for (int __tile = 0; __tile < __tiles; __tile++)");
+        _ = src.AppendLine("            {");
+        _ = src.AppendLine($"                VInt {x} = Spmd.CompactX + (__tile * Spmd.CompactWidth);");
+        _ = src.AppendLine($"                VMask __tileMask = ({x} < __width) & ({y} < __height);");
+        if (body.Profile != null)
+            _ = src.AppendLine($"                {body.Profile}.Range(__tileMask.CountActive(), 0, VInt.LaneCount);");
+        _ = src.Append(Reindent(body.Checked, 16));
+        _ = src.AppendLine("            }");
+        foreach (var r in reductions)
+            EmitFinalReduce(src, "            ", r, $"__red_{r.Name}", prefix);
     }
 
     private static void EmitLoopCore(StringBuilder src, string ind, string startExpr, string endExpr,
@@ -841,12 +996,21 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             _ = src.AppendLine($"{ind}}}");
         }
 
+        if (vectorBody.Profile != null)
+        {
+            _ = src.AppendLine($"{ind}int __vectorStart = __i;");
+            if (vectorBody.ByteSum != null)
+                _ = src.AppendLine($"{ind}int __byteTail = 0;");
+        }
+
         if (vectorBody.ByteSum is { } bytes)
         {
             var r = reductions[0];
             _ = src.AppendLine($"{ind}if (__start >= 0 && __end > __start && __end <= {bytes}.Length)");
             _ = src.AppendLine($"{ind}{{");
             _ = src.AppendLine($"{ind}    {redTargetPrefix}{r.Name} += unchecked(({ScalarType(r)})Reduce.SumBytes(((ReadOnlySpan<byte>){bytes}).Slice(__start, __end - __start)));");
+            if (vectorBody.Profile != null)
+                _ = src.AppendLine($"{ind}    __byteTail = (__end - __start) % VByte.LaneCount;");
             _ = src.AppendLine($"{ind}    __i = __end;");
             _ = src.AppendLine($"{ind}}}");
         }
@@ -870,6 +1034,12 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         else
         {
             EmitVectorLoop(src, ind, vectorBody.Checked, reductions, doubleMode, longMode, unroll, redTargetPrefix);
+        }
+
+        if (vectorBody.Profile != null)
+        {
+            string extra = vectorBody.ByteSum != null ? "__byteTail" : "0";
+            _ = src.AppendLine($"{ind}{vectorBody.Profile}.Range((long)__end - __start, __end - __i + (__vectorStart - __start) + {extra}, __i - __vectorStart - {extra});");
         }
 
         _ = src.AppendLine($"{ind}// Scalar tail (original body; per-lane returns advance to the next element).");
@@ -979,7 +1149,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
     private static bool SmallEnoughToDuplicate(SyntaxList<StatementSyntax> body, Dictionary<string, FunctionInfo> fnMap)
     {
         var memo = new Dictionary<string, int>(StringComparer.Ordinal);
-        return body.Sum(st => BodyCost(st, fnMap, memo, depth: 0)) <= UnrollCostLimit / 3;
+        int limit = body.Any(st => st is IfStatementSyntax) ? UnrollCostLimit / 2 : UnrollCostLimit / 3;
+        return body.Sum(st => BodyCost(st, fnMap, memo, depth: 0)) <= limit;
     }
 
     /// <summary>
@@ -1143,6 +1314,31 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         }
     }
 
+    private static void EmitBlockedLayout(StringBuilder src, StructInfo info)
+    {
+        string storage = ElemTypeName(info.FieldKind);
+        string type = info.Name + "__Soa";
+        _ = src.AppendLine($"    public sealed class {type}");
+        _ = src.AppendLine("    {");
+        _ = src.AppendLine($"        public const int BlockSize = {info.SoaBlockSize};");
+        _ = src.AppendLine($"        private readonly BlockedSoa<{storage}> __data;");
+        _ = src.AppendLine("        public int Length => __data.Length;");
+        _ = src.AppendLine("        public int Blocks => __data.Blocks;");
+        _ = src.AppendLine($"        public {type}(int length) => __data = new BlockedSoa<{storage}>(length, {info.Fields.Count}, BlockSize);");
+        for (int i = 0; i < info.Fields.Count; i++)
+        {
+            var f = info.Fields[i];
+            string field = ElemTypeName(f.Kind);
+            string values = $"__data.Field(block, {i})";
+            if (field != storage)
+                values = $"global::System.Runtime.InteropServices.MemoryMarshal.Cast<{storage}, {field}>({values})";
+            _ = src.AppendLine($"        public Span<{field}> Get_{f.Name.TrimStart('@')}(int block) => {values};");
+        }
+
+        _ = src.AppendLine("    }");
+        _ = src.AppendLine();
+    }
+
     /// <summary>
     /// Emit the varying companion struct (<c>Name__V</c>) for every blittable struct.
     /// </summary>
@@ -1170,6 +1366,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
 
             foreach (var s in nsGroup)
             {
+                if (s.SoaBlockSize > 0 && !s.HasArrayField && (s.AllSameKind || s.AllFields32Bit))
+                    EmitBlockedLayout(src, s);
                 string vt = s.VName;
                 // Array members are flattened to one gang per element (f_0, f_1, …), held SoA in registers.
                 var gangs = s.GangFields().ToList();
@@ -1650,6 +1848,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         string c = inv.Expression.ToString().Replace(" ", "");
         return c is "Spmd.Range" or "IspcSharp.Spmd.Range"
             or "Spmd.Range2D" or "IspcSharp.Spmd.Range2D"
+            or "Spmd.Range2DCompact" or "IspcSharp.Spmd.Range2DCompact"
             or "Spmd.Range2DTiled" or "IspcSharp.Spmd.Range2DTiled";
     }
 

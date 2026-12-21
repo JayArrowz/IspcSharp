@@ -27,6 +27,9 @@ The .NET JIT auto-vectorizes almost nothing beyond trivial loops. Hardware intri
 
 
 ## Performance
+
+See the [SIMD feature benchmarks](benchmarks/FeatureResults.md) for single-core comparisons of filtering, shared lookups, branches, paired trig, compact tiles and unsigned arithmetic.
+
 Benchmarks are run automatically on Linux x64 (AVX2), Windows x64 (AVX2), and macOS ARM64 (Apple Silicon / NEON) using GitHub Actions [here](https://github.com/JayArrowz/IspcSharp/actions/runs/43291600736/attempts/1#summary-131454057581).
 
 Across the benchmark suite:
@@ -361,6 +364,47 @@ var back = VByte.Narrow(lo, hi);           // truncating narrow
 
 `VByte`/`VShort` arithmetic wraps exactly like scalar C# casts (`(byte)(200 + 100) == 44`); reach for `AddSaturate`/`SubtractSaturate` when you want pixel/DSP clamping. `VByte` comparisons are unsigned (`200 > 100` is true). Masks are `VMaskB`/`VMaskS`, with `Widen`/`Narrow` to move between mask widths.
 
+### Filtering, shared lookups and lane operations
+
+Use a single conditional append to filter a range in input order. The SIMD store writes exactly the matching values, including when the destination has just enough room.
+
+```csharp
+[Spmd]
+public static int Filter(float[] input, float[] output, float threshold, int n)
+{
+    int written = 0;
+    foreach (int i in Spmd.Range(n))
+    {
+        if (input[i] > threshold)
+            output[written++] = input[i];
+    }
+
+    return written;
+}
+```
+
+Use a top-level 1-D range, an explicit `int` cursor and a single `if` with no `else`. The loop can only use the cursor and output in the append. Destinations can hold floats or ints. The parallel version counts matches per chunk, computes offsets in order and writes disjoint slices. Aliased input and output arrays use the serial SIMD path. For in-place filtering, keep the cursor at or behind the current source position.
+
+- `Memory.PackedStoreActive(output, offset, values, mask)` returns the count written. `Memory.PackedLoadActive(input, offset, mask)` expands that many consecutive elements into the selected lanes of a `VFloat` or `VInt`. Inactive lanes are zero. Advance the read offset by `mask.CountActive()`.
+- `Lanes.ExclusiveScanAdd(values, mask)` gives each float or int lane the sum of earlier active values. `ExclusiveScanOr` and `ExclusiveScanAnd` work on integers with identities 0 and -1. Carry the gang total separately for a scan across gangs.
+- `Reduce.Equal(values, mask, out var shared)` tests active lanes across the six primitive vector types. An empty mask returns false. Only use the output on success.
+- Use `output[i] = table[Spmd.CoherentIndex(indices[i])];` for float or int lookups when keys often repeat across a whole gang. The generator broadcasts a single read when all active indices match. Otherwise it gathers. Random keys pay for the extra test.
+- `foreach (int lane in Spmd.ForeachActive(mask))` visits active lanes in order. `foreach (var (key, group) in Spmd.ForeachUnique(keys, mask))` visits each active integer key once in first-occurrence order. Both are allocation-free runtime enumerators.
+- `Lanes.Shuffle(a, b, indices)` indexes the concatenation of two float, int, byte or short vectors. Out-of-range lanes become zero.
+- `VectorMath.SinCos(x)` returns a sine/cosine pair with one range reduction for `VFloat` or `VDouble`. The generator recognizes adjacent local declarations calling sine and cosine on identical expressions, in either order, and their direct product.
+- For contended updates use `Atomic.Add(bins, keys[i], 1);` as a statement in a 32-bit kernel. `Atomic.Min`, `Max` and `CompareExchange` also accept `int[]` targets. Vector overloads take the mask last and apply updates in lane order. For a histogram with many duplicate keys, a runtime loop over `ForeachUnique` can add `group.CountActive()` once per key.
+
+### Storage and spatial grouping
+
+- Use `Half[]`, `Span<Half>` or `ReadOnlySpan<Half>` for half-precision storage. Read with `float x = (float)input[i];` and write with `output[i] = (Half)(x * scale);`. `HalfIO` converts individual lanes, and computation uses float SIMD. This saves storage but conversion costs can dominate simple operations.
+- Native `ushort`, `uint` and `ulong` array and span kernels support one same-width pointwise assignment using arithmetic (`+`, `-`, `*`), bitwise operators and comparisons in ternaries. Use a final cast for ushort arithmetic. Ushort comparisons require direct buffer operands. Uint and ulong support uniform shifts. Byte kernels retain their existing native path.
+- `BlockedSoa<float>.FromInterleaved(xyz, 3, 32)` groups records in blocks of 32, storing each field contiguously within a block. `Field(block, field)` returns a span without final padding. `ToInterleaved` reverses the conversion. For a struct named `Point`, `[SpmdStruct(SoaBlockSize = 32)]` also generates `new Point__Soa(length)` with typed spans such as `Get_X(block)` for field `X`. Use homogeneous primitive fields or a mix of float and int fields, without array members.
+- `Spmd.Range2DCompact(width, height)` groups neighboring pixels across rows in a single gang for 32-bit kernels. Four, eight and sixteen lanes form 2×2, 4×2 and 4×4 tiles. Edge masks protect partial tiles. The parallel version divides work by row strips. The runtime equivalent is `Spmd.Foreach2DCompact(width, height, (x, y, mask) => …)`. Both coordinates vary. Use this when improved spatial coherence pays for indexed memory access. Row-wise `Range2D` and cache-blocked `Range2DTiled` retain contiguous access along X.
+
+### Opt-in kernel profiling
+
+`[Spmd(Instrument = true)]` generates a shared `Name_Profile` for the SIMD and parallel companions. Call `Reset()` between runs and `Snapshot()` after workers finish. The snapshot reports calls, elapsed time, coherent and divergent varying branches, vector gather/scatter sites executed, scalar tail percentage (including alignment peel), active lane percentage and wasted lane iterations. Lane utilization counts vector iterations, varying loop steps and branch arms. It is independent of instruction cost. A shared-index lookup counts as one lookup even when it broadcasts. Counters are thread-safe and add measurement overhead. Leave instrumentation off for timing benchmarks.
+
 ### Verify before you trust
 
 SIMD/masking bugs are **silent**, wrong numbers, not exceptions. Always check kernels against a scalar reference, with a count that exercises the tail:
@@ -398,7 +442,11 @@ KernelVerifier.AssertMatches(
 | uniform scaffolding (FFT, matmul) | `Spmd.Range` loop nested in uniform `for`/`while`/`if`, scaffolding runs as scalar C# |
 | stdlib (`sin`, `exp`, `rsqrt`, ...) | `VectorMath`, branch-free approximations, float + double |
 | `shuffle` / `rotate` / `broadcast` / `shift` | `Lanes.Shuffle` / `Rotate` / `Broadcast` / `ShiftLanes` |
-| SoA layout idioms | `SoaFloat2` / `SoaFloat3` |
+| `soa<N>` | `BlockedSoa<T>`, `[SpmdStruct(SoaBlockSize = N)]`, `SoaFloat2` / `SoaFloat3` |
+| `foreach_active` / `foreach_unique` | `Spmd.ForeachActive` / `Spmd.ForeachUnique` |
+| `packed_load_active` / `packed_store_active` | `Memory.PackedLoadActive` / `Memory.PackedStoreActive` |
+| `reduce_equal` / `exclusive_scan_*` | `Reduce.Equal` / `Lanes.ExclusiveScanAdd`, `And`, `Or` |
+| `--instrument` | `[Spmd(Instrument = true)]` |
 
 ## What the `[Spmd]` generator supports
 
@@ -409,7 +457,7 @@ The generator handles a deliberately constrained, verifiable subset. Kernel shap
     - `Math.Min/Max/Abs/Clamp` over int lanes stay integer (`pminsd`/`pmaxsd`/`pabsd`) — the byte-clamp pattern `(byte)Math.Min(x + amount, 255)` is fully vectorized.
   - **Wide (64-bit) kernels:** a kernel with `double` **buffers** becomes a `VDouble`/`VMaskD` gang; a kernel with `long` **buffers** becomes a `VLong`/`VMaskD` gang (64-bit integers: arithmetic, bitwise `& | ^ ~`, shifts, `/` `%`, `Math.Min/Max/Abs`, gather/scatter, reductions). Both are half the lane count of float/int, and a wide kernel can't mix in 32-bit buffers.
     - In float/int kernels, `double` locals/uniforms/`d`-literals/`(double)` casts give **double-precision intermediates at full gang width** (`VDouble2` pairs), e.g. a `double` accumulator over float data; likewise `long` locals/`L`-literals/`(long)` casts give **64-bit integer intermediates at full gang width** (`VLong2` pairs), e.g. an exact `long` sum over `int` data, or an overflow-free `(long)a[i] * b[i]` widening multiply.
-    - Hex and binary literals honour the `L` suffix too, so a mask like `0xFFFFFFFFL` widens rather than truncating to an int lane, which matters because there is no unsigned lane type.
+    - Hex and binary literals honour the `L` suffix too, so a mask like `0xFFFFFFFFL` widens rather than truncating to an int lane in a signed kernel.
     - For the counter-based-RNG idiom specifically (mask to 32 unsigned bits, widening-multiply, take the high word) prefer `Spmd.MultiplyHighUnsigned` below: going through `long` to recover unsigned semantics costs an emulated 64-bit multiply on anything below AVX-512DQ plus a widen/narrow round trip, where `vpmuludq` *is* that operation and does it in one instruction.
 - **Return values:** kernels may return `float`/`int`/`double`/`long`, reduce into a pre-loop local and `return` it after the loop; both `_Simd` and `_ParallelSimd` return it directly.
   - A `long` return from a 32-bit kernel is the natural home for a `VLong2` accumulator, an exact 64-bit sum over `int` data.
@@ -434,7 +482,7 @@ The generator handles a deliberately constrained, verifiable subset. Kernel shap
 - **Assignments:** `=`, `+=`, `-=`, `*=`, `/=`, compound bitwise `&=` `|=` `^=` (int lanes), and `++`/`--` statements on lane locals.
 - **Control flow:**
   - `if`/`else if`/`else`, arbitrarily nested, with `< > <= >= == != && || !` conditions, lowered to masked selects. A condition with no lane variables stays a plain C# `if`, so only the branch taken runs.
-  - Wrap a condition in `Spmd.Coherent(...)` to add an `Any()` guard so whole gangs skip branches no lane takes (ISPC's `cif`; identity function at runtime).
+  - Wrap a condition in `Spmd.Coherent(...)` to run an unmasked arm when the entire gang agrees. Mixed gangs use masks. Partial gangs and branches with early exits retain mask guards.
   - Varying `while`/`for` loops lower to execution-mask iteration; uniform `for` loops emit as plain C#.
   - `break`/`continue` work in both (per-lane masks in varying loops), including `continue` at the `foreach` top level.
   - A bare `return;` **retires the lane** (ISPC semantics): the element exits every varying loop and skips the rest of its body, while other elements keep processing, see limitations for how this differs from scalar C#.
@@ -458,7 +506,7 @@ The generator handles a deliberately constrained, verifiable subset. Kernel shap
   - `[SpmdStruct]` types crossing a class boundary is fine; crossing a *namespace* boundary is not — the struct's companion is emitted into the struct's own namespace, so name it from the same namespace or an enclosing one.
   - The body uses the same subset as a kernel but takes scalar values instead of buffers and has no `Spmd.Range` loop; it operates on the gang it is handed.
   - No recursion or buffer parameters.
-- **Domains:** `Spmd.Range(n)`, `Spmd.Range(start, end)`, `Spmd.Range2D(w, h)` (rows of x-gangs, parallel over rows), `Spmd.Range2DTiled(w, h[, tileW, tileH])` (cache-blocked 64×64 tiles by default, parallel over tiles).
+- **Domains:** `Spmd.Range(n)`, `Spmd.Range(start, end)`, `Spmd.Range2D(w, h)` (rows of x-gangs, parallel over rows), `Spmd.Range2DTiled(w, h[, tileW, tileH])` (cache-blocked 64×64 tiles by default, parallel over tiles), and `Spmd.Range2DCompact(w, h)` (multi-row gangs).
 
 Notes:
 - The containing type must be `partial`.

@@ -1,0 +1,261 @@
+using System;
+using System.Linq;
+using System.Numerics;
+using System.Threading.Tasks;
+using Xunit;
+
+namespace IspcSharp.Tests;
+
+public class FeatureTests
+{
+    [Fact]
+    public void PackedIoAndScansMatchEveryMask()
+    {
+        int w = VInt.LaneCount;
+        var indices = Enumerable.Range(0, w).ToArray();
+        var values = VInt.ProgramIndex + 1;
+        for (int bits = 0; bits < (1 << w); bits++)
+        {
+            var active = indices.Where(i => (bits & (1 << i)) != 0).ToArray();
+            var mask = new VMask(new Vector<int>(indices.Select(i => (bits & (1 << i)) != 0 ? -1 : 0).ToArray()));
+            int[] packed = Enumerable.Repeat(-1, active.Length + 2).ToArray();
+            Assert.Equal(active.Length, Memory.PackedStoreActive(packed, 1, values, mask));
+            Assert.Equal(-1, packed[0]);
+            Assert.Equal(-1, packed[^1]);
+            for (int j = 0; j < active.Length; j++)
+                Assert.Equal(active[j] + 1, packed[j + 1]);
+            var expanded = Memory.PackedLoadActive(packed.AsSpan(1, active.Length), 0, mask);
+            var sum = Lanes.ExclusiveScanAdd(values, mask);
+            var and = Lanes.ExclusiveScanAnd(values, mask);
+            var or = Lanes.ExclusiveScanOr(values, mask);
+            int a = 0, b = -1, c = 0;
+            for (int i = 0; i < w; i++)
+            {
+                Assert.Equal(a, sum.V[i]);
+                Assert.Equal(b, and.V[i]);
+                Assert.Equal(c, or.V[i]);
+                bool selected = (bits & (1 << i)) != 0;
+                Assert.Equal(selected ? i + 1 : 0, expanded.V[i]);
+                if (selected)
+                {
+                    a += i + 1;
+                    b &= i + 1;
+                    c |= i + 1;
+                }
+            }
+        }
+
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => Memory.PackedStoreActive(new int[w - 1], 0, values, VMask.All));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => Memory.PackedLoadActive(new float[w - 1], 0, VMask.All));
+        var exact = new float[w - 1];
+        _ = Memory.PackedStoreActive(exact, 0, new VFloat(-0f), !VMask.FirstN(1));
+        Assert.All(exact, v => Assert.True(float.IsNegative(v)));
+        Assert.True(float.IsNegative(Memory.PackedLoadActive(exact, 0, !VMask.FirstN(1)).V[1]));
+    }
+
+    [Fact]
+    public void GroupsEqualityAndTwoInputShuffle()
+    {
+        var keys = VInt.ProgramIndex & 1;
+        var active = !VMask.FirstN(1);
+        int groups = 0;
+        foreach (var (key, mask) in Spmd.ForeachUnique(keys, active))
+        {
+            Assert.Equal(1 - groups++, key);
+            Assert.True(Reduce.Equal(keys, mask, out int shared));
+            Assert.Equal(key, shared);
+            foreach (int lane in Spmd.ForeachActive(mask))
+            {
+                Assert.NotEqual(0, lane);
+                Assert.Equal(key, lane & 1);
+            }
+        }
+
+        Assert.Equal(2, groups);
+        Assert.False(Reduce.Equal(keys));
+        Assert.False(Reduce.Equal(keys, VMask.None));
+        Assert.True(Reduce.Equal(new VFloat(1f)));
+        Assert.False(Reduce.Equal(new VFloat(float.NaN)));
+        var indices = VInt.ProgramIndex + (VInt.LaneCount - 1);
+        var result = Lanes.Shuffle(new VFloat(2f), new VFloat(3f), indices);
+        Assert.Equal(2f, result.V[0]);
+        Assert.Equal(3f, result.V[1]);
+        Assert.Equal(VInt.Zero, Lanes.Shuffle(keys, keys, new VInt(-1)));
+        Assert.Equal(VInt.Zero, Lanes.Shuffle(keys, keys, new VInt(VInt.LaneCount * 2)));
+        var invalid = new VInt(-1);
+        Assert.Equal(new VFloat(9f), Memory.GatherCoherent(Array.Empty<float>(), invalid, VMask.None, 9f));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(16387)]
+    public void FilteringPreservesOrderAndOffsets(int n)
+    {
+        float[] inputs = Enumerable.Range(0, n).Select(i => (float)((i * 31) % 17)).ToArray();
+        foreach (float t in new[] { -1f, 8f, 16f })
+        {
+            var expected = inputs.Where(x => x > t).Select(x => x * 2).ToArray();
+            var result = new float[expected.Length];
+            Assert.Equal(expected.Length, FeatureKernels.Filter_Simd(inputs, result, t, n));
+            Assert.Equal(expected, result);
+            Array.Clear(result);
+            Assert.Equal(expected.Length, FeatureKernels.Filter_ParallelSimd(inputs, result, t, n, 91));
+            Assert.Equal(expected, result);
+            var alias = inputs.ToArray();
+            Assert.Equal(expected.Length, FeatureKernels.Filter_ParallelSimd(alias, alias, t, n, 91));
+            Assert.Equal(expected, alias.Take(expected.Length));
+        }
+
+        int[] values = inputs.Select(x => (int)x).ToArray();
+        int[] expectedInt = new int[n + 1], actual = new int[n + 1];
+        Assert.Equal(FeatureKernels.FilterInt(values, expectedInt, n), FeatureKernels.FilterInt_ParallelSimd(values, actual, n, 63));
+        Assert.Equal(expectedInt, actual);
+    }
+
+    [Fact]
+    public void CoherentMixedAndEmptyGangsAreSafeAndProfiled()
+    {
+        int w = VInt.LaneCount;
+        int[] keys = Enumerable.Range(0, (4 * w) + 1)
+            .Select(i => i < w ? 0 : i < 2 * w ? -1 : i < 3 * w ? (i % 2) - 1 : i % 3).ToArray();
+        int[] table = [10, 11, 12];
+        int[] result = new int[keys.Length];
+        var profile = FeatureKernels.Lookup_Profile;
+        profile.Reset();
+        FeatureKernels.Lookup_Simd(keys, table, result, keys.Length);
+        Assert.Equal(keys.Select(k => k < 0 ? 100 / k : table[k]), result);
+        var metrics = profile.Snapshot();
+        Assert.Equal(1, metrics.Calls);
+        Assert.Equal(3, metrics.CoherentBranches);
+        Assert.Equal(1, metrics.DivergentBranches);
+        Assert.Equal(3, metrics.Gathers);
+        Assert.Equal(w, metrics.WastedLaneIterations);
+        Assert.Equal(1, metrics.ScalarTail);
+        Assert.Equal(100.0 / keys.Length, metrics.ScalarTailPercent);
+        FeatureKernels.Lookup_ParallelSimd(keys, table, result, keys.Length, 500);
+        Assert.Equal(2, profile.Snapshot().Calls);
+        profile.Reset();
+        Assert.Equal(default, profile.Snapshot());
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(0, 3)]
+    [InlineData(13, 7)]
+    [InlineData(80, 12)]
+    public void CompactTilesHandleEdgesAndReductions(int width, int height)
+    {
+        int[] visits = new int[width * height];
+        Spmd.Foreach2DCompact(width, height, (x, y, mask) =>
+        {
+            foreach (int lane in Spmd.ForeachActive(mask))
+                visits[(y.V[lane] * width) + x.V[lane]]++;
+        });
+        Assert.All(visits, n => Assert.Equal(1, n));
+        int[] src = Enumerable.Range(0, width * height).ToArray();
+        int[] expected = new int[src.Length], result = new int[src.Length];
+        int total = FeatureKernels.Spatial(src, expected, width, height);
+        Assert.Equal(total, FeatureKernels.Spatial_Simd(src, result, width, height));
+        Assert.Equal(expected, result);
+        Array.Clear(result);
+        FeatureKernels.Spatial_Profile.Reset();
+        Assert.Equal(total, FeatureKernels.Spatial_ParallelSimd(src, result, width, height, 1));
+        Assert.Equal(expected, result);
+        var metrics = FeatureKernels.Spatial_Profile.Snapshot();
+        Assert.Equal(1, metrics.Calls);
+        Assert.Equal(src.Length, metrics.Elements);
+        Assert.Equal(src.Length, metrics.ActiveLanes);
+        Assert.Equal(metrics.Gathers, metrics.Scatters);
+        Assert.Equal(metrics.LaneCapacity, metrics.Gathers * VInt.LaneCount);
+    }
+
+    [Fact]
+    public void ProfileCountsInactiveLoopLanes()
+    {
+        int w = VInt.LaneCount;
+        int[] input = new int[w];
+        input[0] = 3;
+        FeatureKernels.CountDown_Profile.Reset();
+        FeatureKernels.CountDown_Simd(input, new int[w], w);
+        var metrics = FeatureKernels.CountDown_Profile.Snapshot();
+        Assert.Equal((w - 1) * 3, metrics.WastedLaneIterations);
+        Assert.Equal(100.0 * (w + 3) / (w * 4), metrics.ActiveLanePercent);
+    }
+
+    [Fact]
+    public void AtomicsHandleRepeatedIndicesAndContention()
+    {
+        int[] bins = new int[5];
+        int[] input = Enumerable.Range(0, 100003).Select(i => (i % 6) - 1).ToArray();
+        FeatureKernels.Histogram_ParallelSimd(input, bins, input.Length, 513);
+        for (int i = 0; i < bins.Length; i++)
+            Assert.Equal(input.Count(k => k == i), bins[i]);
+        _ = Parallel.For(0, 1000, i =>
+        {
+            _ = Atomic.Min(bins, 0, i);
+            _ = Atomic.Max(bins, 1, 20000 + i);
+        });
+        Assert.Equal(0, bins[0]);
+        Assert.Equal(20999, Atomic.CompareExchange(bins, 1, 42, 20999));
+        Assert.Equal(42, bins[1]);
+    }
+
+    [Fact]
+    public void BlockedFieldsRoundTripWithPartialBlock()
+    {
+        var points = new SamplePoint__Soa(11);
+        Assert.Equal(2, points.Blocks);
+        points.Get_Id(1)[2] = -1;
+        points.Get_Position(1)[2] = 3.5f;
+        Assert.Equal(3, points.Get_Id(1).Length);
+        Assert.Equal(-1, points.Get_Id(1)[2]);
+        Assert.Equal(3.5f, points.Get_Position(1)[2]);
+
+        int[] values = Enumerable.Range(0, 33).ToArray();
+        var soa = BlockedSoa<int>.FromInterleaved(values, 3, 4);
+        Assert.Equal(3, soa.Blocks);
+        Assert.Equal(new[] { 26, 29, 32 }, soa.Field(2, 2).ToArray());
+        soa.Field(1, 2)[0] = 99;
+        int[] result = new int[33];
+        soa.ToInterleaved(result);
+        values[14] = 99;
+        Assert.Equal(values, result);
+        _ = Assert.Throws<ArgumentException>(() => BlockedSoa<int>.FromInterleaved(values, 2, 4));
+    }
+
+    [Fact]
+    public void TrigHalfAndUnsignedMatchScalar()
+    {
+        const int n = 259;
+        float[] input = Enumerable.Range(-129, n).Select(i => i * 0.23f).ToArray();
+        float[] output = new float[n], expected = new float[n];
+        FeatureKernels.Trig(input, expected, n);
+        FeatureKernels.Trig_Simd(input, output, n);
+        for (int i = 0; i < n; i++)
+            Assert.InRange(Math.Abs(output[i] - expected[i]), 0, 0.00002f);
+        var (sin, cos) = VectorMath.SinCos(new VDouble(10.0));
+        Assert.Equal(Math.Sin(10), sin.V[0], 12);
+        Assert.Equal(Math.Cos(10), cos.V[0], 12);
+        Half[] half = input.Select(x => (Half)x).ToArray();
+        Half[] e = new Half[n], r = new Half[n];
+        FeatureKernels.HalfScale(half, e, n);
+        FeatureKernels.HalfScale_Simd(half, r, n);
+        Assert.Equal(e, r);
+        uint[] u = Enumerable.Range(0, n).Select(i => (uint)i * 2131513347u).ToArray();
+        uint[] eu = new uint[n], ru = new uint[n];
+        FeatureKernels.Unsigned(u, eu, int.MaxValue, n);
+        FeatureKernels.Unsigned_ParallelSimd(u, ru, int.MaxValue, n, 32);
+        Assert.Equal(eu, ru);
+        ulong[] l = u.Select(x => (ulong)x << 32).ToArray();
+        ulong[] el = new ulong[n], rl = new ulong[n];
+        FeatureKernels.UnsignedLong(l, el, n);
+        FeatureKernels.UnsignedLong_Simd(l, rl, n);
+        Assert.Equal(el, rl);
+        ushort[] s = u.Select(x => (ushort)x).ToArray();
+        ushort[] es = new ushort[n], rs = new ushort[n];
+        FeatureKernels.UnsignedShort(s, es, n);
+        FeatureKernels.UnsignedShort_Simd(s, rs, n);
+        Assert.Equal(es, rs);
+    }
+}

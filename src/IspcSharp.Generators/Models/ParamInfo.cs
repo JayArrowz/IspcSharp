@@ -15,7 +15,11 @@ internal readonly struct ParamInfo(string name, ParamKind kind, string typeText,
 
     public bool Is2D => PKind is ParamKind.FloatArray2D or ParamKind.IntArray2D or ParamKind.DoubleArray2D or ParamKind.LongArray2D;
 
-    public bool IsBuffer => PKind is ParamKind.FloatArray or ParamKind.FloatSpan or ParamKind.FloatReadOnlySpan
+    public bool IsHalf => PKind is ParamKind.HalfArray or ParamKind.HalfSpan or ParamKind.HalfReadOnlySpan;
+    public bool IsUnsigned => PKind is ParamKind.UnsignedArray or ParamKind.UnsignedSpan or ParamKind.UnsignedReadOnlySpan or ParamKind.UniformUnsigned;
+    public string UnsignedType => TypeText.Contains("ushort") ? "ushort" : TypeText.Contains("ulong") ? "ulong" : "uint";
+
+    public bool IsBuffer => IsHalf || (IsUnsigned && PKind != ParamKind.UniformUnsigned) || PKind is ParamKind.FloatArray or ParamKind.FloatSpan or ParamKind.FloatReadOnlySpan
                                   or ParamKind.IntArray or ParamKind.IntSpan or ParamKind.IntReadOnlySpan
                                   or ParamKind.DoubleArray or ParamKind.DoubleSpan or ParamKind.DoubleReadOnlySpan
                                   or ParamKind.LongArray or ParamKind.LongSpan or ParamKind.LongReadOnlySpan
@@ -23,10 +27,11 @@ internal readonly struct ParamInfo(string name, ParamKind kind, string typeText,
                                   or ParamKind.ShortArray or ParamKind.ShortSpan or ParamKind.ShortReadOnlySpan
                                   or ParamKind.FloatArray2D or ParamKind.IntArray2D or ParamKind.DoubleArray2D or ParamKind.LongArray2D;
 
-    public bool IsReadOnly => PKind is ParamKind.FloatReadOnlySpan or ParamKind.IntReadOnlySpan or ParamKind.DoubleReadOnlySpan
+    public bool IsReadOnly => PKind is ParamKind.HalfReadOnlySpan or ParamKind.UnsignedReadOnlySpan or ParamKind.FloatReadOnlySpan or ParamKind.IntReadOnlySpan or ParamKind.DoubleReadOnlySpan
                                     or ParamKind.LongReadOnlySpan or ParamKind.ByteReadOnlySpan or ParamKind.ShortReadOnlySpan;
 
-    public bool IsSpan => PKind is ParamKind.FloatSpan or ParamKind.FloatReadOnlySpan
+    public bool IsSpan => PKind is ParamKind.HalfSpan or ParamKind.HalfReadOnlySpan
+                                or ParamKind.UnsignedSpan or ParamKind.UnsignedReadOnlySpan or ParamKind.FloatSpan or ParamKind.FloatReadOnlySpan
                                 or ParamKind.IntSpan or ParamKind.IntReadOnlySpan
                                 or ParamKind.DoubleSpan or ParamKind.DoubleReadOnlySpan
                                 or ParamKind.LongSpan or ParamKind.LongReadOnlySpan

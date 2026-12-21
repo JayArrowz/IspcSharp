@@ -23,9 +23,12 @@ internal sealed class ContiguousLoop
     public static ContiguousLoop? TryCreate(SyntaxList<StatementSyntax> body, string index,
         List<ParamInfo> parameters, HashSet<string> uniforms)
     {
-        // Limit code growth. Leave control flow, gathers and non-trivial offsets to
-        // the checked emitter. No loop-local expression may participate in a guard.
-        if (body.Count > 4 || body.Any(st => st is not (ExpressionStatementSyntax or LocalDeclarationStatementSyntax)))
+        // A coherent branch can still share a single range check. Its mixed
+        // path blends with the old destination just like the checked emitter.
+        if (body.Count > 4 || body.Any(st => st is not (ExpressionStatementSyntax or LocalDeclarationStatementSyntax)
+            && !(st is IfStatementSyntax branch && VectorBodyEmitter.TryUnwrapCoherent(branch.Condition, out _) &&
+                 branch.Statement is ExpressionStatementSyntax &&
+                 (branch.Else == null || branch.Else.Statement is ExpressionStatementSyntax))))
             return null;
 
         var plan = new ContiguousLoop();

@@ -113,7 +113,7 @@ public struct LoopState
 /// The SPMD execution engine, ISPC's <c>foreach</c>, <c>foreach_tiled</c>, tasking,
 /// and divergent-loop machinery.
 /// </summary>
-public static class Spmd
+public static partial class Spmd
 {
     /// <summary>
     /// SIMD lane count on this machine (floats per instruction).
@@ -365,9 +365,8 @@ public static class Spmd
     /// <summary>
     /// Coherent-if marker for the [Spmd] source generator, ISPC's <c>cif</c>.
     /// Wrap an <c>if</c> condition in this (<c>if (Spmd.Coherent(x &lt; 0f)) ...</c>) to tell
-    /// the generator the branch is usually taken by all lanes or none: it then emits an
-    /// <c>Any()</c> guard so whole gangs skip a branch no lane takes. At runtime (in the
-    /// scalar reference) this is an identity function, behavior is unchanged.
+    /// the generator that lanes usually agree. Full gangs can run a single unmasked arm.
+    /// The scalar reference uses the original condition.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool Coherent(bool condition) => condition;

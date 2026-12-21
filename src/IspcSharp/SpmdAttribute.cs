@@ -16,6 +16,9 @@ public sealed class SpmdAttribute : Attribute
     /// </summary>
     public bool GenerateParallel { get; set; } = true;
 
+    /// <summary>Emit thread-safe performance counters for this kernel.</summary>
+    public bool Instrument { get; set; }
+
     /// <summary>
     /// Request optimized JIT code on the first call to the SIMD kernel and parallel workers.
     /// This trades extra initial compilation time and tiered PGO for faster warmup.

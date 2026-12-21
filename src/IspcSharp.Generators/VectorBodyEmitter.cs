@@ -27,6 +27,12 @@ namespace IspcSharp.Generators;
 internal sealed class VectorBodyEmitter
 {
     private readonly string _loopVar;
+    private readonly string? _profile;
+    private readonly bool _compact;
+    private readonly string? _packedCursor;
+
+    private string GatherMask => _profile == null ? _exprMask ?? MTAll : $"{_profile}.Gather({_exprMask ?? MTAll})";
+    private string ScatterMask(string? mask) => _profile == null ? mask ?? MTAll : $"{_profile}.Scatter({mask ?? MTAll})";
     private readonly Dictionary<string, ParamInfo> _params;
     private readonly HashSet<string> _uniformPreLocals;
     private readonly Dictionary<string, Kind> _preLocalKinds;
@@ -121,8 +127,18 @@ internal sealed class VectorBodyEmitter
         IReadOnlyDictionary<string, FunctionInfo> functions,
         IReadOnlyDictionary<string, ConstInfo> consts,
         bool streaming = false,
-        ContiguousLoop? contiguous = null)
+        ContiguousLoop? contiguous = null,
+        string? profile = null, string? compactRow = null, string? packedCursor = null)
     {
+        _profile = profile;
+        _packedCursor = packedCursor;
+        _compact = compactRow != null;
+        if (compactRow != null)
+        {
+            _locals[loopVar] = Kind.I;
+            _locals[compactRow] = Kind.I;
+        }
+
         _contiguous = contiguous;
         _loopVar = loopVar;
         _consts = consts;
@@ -228,8 +244,15 @@ internal sealed class VectorBodyEmitter
         // redundant Select-with-reload entirely.
         if (!BodyTargetsForeachExit(statements))
         {
-            foreach (var st in statements)
-                EmitStatement(st, maskExpr, indent, sb);
+            for (int i = 0; i < statements.Count; i++)
+            {
+                _exprMask = maskExpr;
+                if (i + 1 < statements.Count && TrySinCosLocals(statements[i], statements[i + 1], indent, sb))
+                    i++;
+                else
+                    EmitStatement(statements[i], maskExpr, indent, sb);
+            }
+
             return sb.ToString();
         }
 
@@ -288,6 +311,21 @@ internal sealed class VectorBodyEmitter
         {
             case LocalDeclarationStatementSyntax decl:
                 EmitLocalDecl(decl, mask, indent, sb);
+                break;
+
+            case ExpressionStatementSyntax { Expression: InvocationExpressionSyntax call }
+                when !Wide && call.Expression is MemberAccessExpressionSyntax member &&
+                     member.Expression.ToString() is "Atomic" or "IspcSharp.Atomic" &&
+                     member.Name.Identifier.Text is "Add" or "Min" or "Max" or "CompareExchange":
+                var args = call.ArgumentList.Arguments;
+                if (args.Count != (member.Name.Identifier.Text == "CompareExchange" ? 4 : 3) ||
+                    !_params.TryGetValue(args[0].Expression.ToString(), out var target) || target.PKind != ParamKind.IntArray)
+                {
+                    throw new UnsupportedConstructException("atomic update requires an int[] target", call.GetLocation());
+                }
+
+                string values = string.Join(", ", args.Skip(1).Select(a => Coerce(Vec(a.Expression), Kind.I, a.Expression)));
+                _ = sb.AppendLine($"{indent}Atomic.{member.Name}({target.Name}, {values}, {mask ?? MTAll});");
                 break;
 
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }:
@@ -642,6 +680,13 @@ internal sealed class VectorBodyEmitter
                 throw new UnsupportedConstructException($"store to ReadOnlySpan '{bufName}'", asg.GetLocation());
 
             var ek = p.ElemKind;
+            if (p.IsHalf)
+            {
+                string suffix = mask == null ? "" : ", " + mask;
+                _ = sb.AppendLine($"{indent}HalfIO.Store({bufName}, {storeIdx}, {HalfValue(asg)}{suffix});");
+                return;
+            }
+
             bool narrowStore = ek is Kind.B or Kind.S;
             var laneKind = narrowStore ? Kind.I : ek;
             string vtype = VType(laneKind);
@@ -656,7 +701,8 @@ internal sealed class VectorBodyEmitter
             _redundantNarrowCast = null;
             if (_contiguous != null)
             {
-                _ = sb.AppendLine(indent + _contiguous.Store(p, rhs));
+                string value = mask == null ? rhs : $"{vtype}.Select({mask}, {rhs}, {load})";
+                _ = sb.AppendLine(indent + _contiguous.Store(p, value));
                 return;
             }
 
@@ -694,6 +740,16 @@ internal sealed class VectorBodyEmitter
                     $"compound scatter '{op}' on '{scatterId.Identifier.Text}' (only '=' supported for indexed stores)", asg.GetLocation());
             }
 
+            if (_packedCursor != null && eaScatter.ArgumentList.Arguments[0].Expression is PostfixUnaryExpressionSyntax)
+            {
+                string packed = Coerce(Vec(asg.Right), scatterParam.ElemKind, asg.Right);
+                // Skip both the value expression and the store for empty gangs.
+                if (mask != null)
+                    _ = sb.AppendLine($"{indent}if (({mask}).Any())");
+                _ = sb.AppendLine($"{indent}    {_packedCursor} += Memory.PackedStoreActive({scatterParam.Name}, {_packedCursor}, {packed}, {mask ?? MTAll});");
+                return;
+            }
+
             Warn(Descriptors.ScatterPerf, eaScatter, eaScatter.ToString());
 
             // Byte/short buffers: a truncating scatter — values are int lanes and each
@@ -703,7 +759,7 @@ internal sealed class VectorBodyEmitter
                 var nIdxExpr = eaScatter.ArgumentList.Arguments[0].Expression;
                 string nVal = Coerce(Vec(asg.Right), Kind.I, asg.Right);
                 string nIdx = Coerce(Vec(nIdxExpr), Kind.I, nIdxExpr);
-                _ = sb.AppendLine($"{indent}Memory.Scatter({scatterId.Identifier.Text}, {nIdx}, {nVal}, {mask ?? MTAll});");
+                _ = sb.AppendLine($"{indent}Memory.Scatter({scatterId.Identifier.Text}, {nIdx}, {nVal}, {ScatterMask(mask)});");
                 return;
             }
 
@@ -711,14 +767,15 @@ internal sealed class VectorBodyEmitter
             // Long kernels index with VLong directly; double kernels truncate to VLong.
             var ek = scatterParam.ElemKind;
             var idxExpr = eaScatter.ArgumentList.Arguments[0].Expression;
-            string val = Coerce(Vec(asg.Right), ek, asg.Right);
+            string val = scatterParam.IsHalf ? HalfValue(asg) : Coerce(Vec(asg.Right), ek, asg.Right);
             string idx = _l
                 ? Coerce(Vec(idxExpr), Kind.L, idxExpr)
                 : _d
                 ? $"VLong.FromDoubleTruncate({Coerce(Vec(idxExpr), Kind.D, idxExpr)})"
                 : Coerce(Vec(idxExpr), Kind.I, idxExpr);
-            string maskArg = mask ?? MTAll;
-            _ = sb.AppendLine($"{indent}Memory.Scatter({scatterId.Identifier.Text}, {idx}, {val}, {maskArg});");
+            string maskArg = ScatterMask(mask);
+            string io = scatterParam.IsHalf ? "HalfIO" : "Memory";
+            _ = sb.AppendLine($"{indent}{io}.Scatter({scatterId.Identifier.Text}, {idx}, {val}, {maskArg});");
             return;
         }
 
@@ -847,8 +904,7 @@ internal sealed class VectorBodyEmitter
 
     private void EmitIf(IfStatementSyntax ifs, string? mask, string indent, StringBuilder sb)
     {
-        // Coherent if, ISPC's 'cif'. 'if (Spmd.Coherent(cond))' asks for an Any() guard
-        // around each branch so whole gangs skip a branch no lane takes.
+        // Coherent if, ISPC's 'cif'. Full gangs can take an unmasked arm.
         bool coherent = TryUnwrapCoherent(ifs.Condition, out var condition);
 
         // A uniform condition (no lane variables) is the same for every lane, so it is a plain
@@ -884,6 +940,48 @@ internal sealed class VectorBodyEmitter
             ? $"{indent}{MT} {m} = {cond};"
             : $"{indent}{MT} {m} = ({cond}) & {mask};");
 
+        if (_profile != null)
+        {
+            string hasElse = ifs.Else == null ? "false" : "true";
+            string skipEmpty = coherent || _packedCursor != null ? "true" : "false";
+            _ = sb.AppendLine($"{indent}{_profile}.Branch({m}.ToBitmask(), ({mask ?? MTAll}).ToBitmask(), {MT}.LaneCount, {hasElse}, {skipEmpty});");
+        }
+
+        // Only a full incoming gang may discard its mask. Keep the mixed path
+        // predicated, including the masks for integer division and indirect loads.
+        if (coherent && mask == null && !ifs.DescendantNodes().Any(n =>
+            n is BreakStatementSyntax or ContinueStatementSyntax or ReturnStatementSyntax))
+        {
+            InvalidateAffineAssignedIn(ifs);
+            string bits = $"__bits{_maskCounter++}";
+            _ = sb.AppendLine($"{indent}ulong {bits} = {m}.ToBitmask();");
+            if (TryCoherentStore(ifs, m, bits, indent, sb))
+                return;
+
+            _ = sb.AppendLine($"{indent}if ({bits} == (1UL << {MT}.LaneCount) - 1)");
+            _ = sb.AppendLine($"{indent}{{");
+            EmitStatement(ifs.Statement, null, indent + "    ", sb);
+            _ = sb.AppendLine($"{indent}}}");
+            InvalidateAffineAssignedIn(ifs);
+            if (ifs.Else != null)
+            {
+                _ = sb.AppendLine($"{indent}else if ({bits} == 0)");
+                _ = sb.AppendLine($"{indent}{{");
+                EmitStatement(ifs.Else.Statement, null, indent + "    ", sb);
+                _ = sb.AppendLine($"{indent}}}");
+                InvalidateAffineAssignedIn(ifs);
+            }
+
+            _ = sb.AppendLine(ifs.Else == null ? $"{indent}else if ({bits} != 0)" : $"{indent}else");
+            _ = sb.AppendLine($"{indent}{{");
+            EmitStatement(ifs.Statement, m, indent + "    ", sb);
+            if (ifs.Else != null)
+                EmitStatement(ifs.Else.Statement, "!" + m, indent + "    ", sb);
+            _ = sb.AppendLine($"{indent}}}");
+            InvalidateAffineAssignedIn(ifs);
+            return;
+        }
+
         // Every statement in the branch is blended by the branch mask, so skipping the
         // whole branch when no lane is active is a pure optimization, never a semantic change.
         if (coherent)
@@ -918,10 +1016,47 @@ internal sealed class VectorBodyEmitter
         }
     }
 
+    // If both arms assign the same contiguous output, every lane gets a new
+    // value. Even mixed gangs need just one store and no destination reload.
+    private bool TryCoherentStore(IfStatementSyntax branch, string mask, string bits, string indent, StringBuilder sb)
+    {
+        if (_streaming ||
+            branch.Statement is not ExpressionStatementSyntax
+            {
+                Expression: AssignmentExpressionSyntax
+                { OperatorToken.Text: "=", Left: ElementAccessExpressionSyntax access } a
+            } ||
+            branch.Else?.Statement is not ExpressionStatementSyntax
+            {
+                Expression: AssignmentExpressionSyntax
+                { OperatorToken.Text: "=" } b
+            } ||
+            !SyntaxFactory.AreEquivalent(access, b.Left) ||
+            !TryGetContiguousIndex(access, out string? buffer, out string? index) ||
+            !_params.TryGetValue(buffer, out var p) || !p.IsBuffer || p.IsHalf || p.IsReadOnly ||
+            p.ElemKind is Kind.B or Kind.S)
+        {
+            return false;
+        }
+
+        var kind = p.ElemKind;
+        string yes = Coerce(Vec(a.Right), kind, a.Right);
+        string no = Coerce(Vec(b.Right), kind, b.Right);
+        _exprMask = mask;
+        string mixedYes = Coerce(Vec(a.Right), kind, a.Right);
+        _exprMask = "!" + mask;
+        string mixedNo = Coerce(Vec(b.Right), kind, b.Right);
+        _exprMask = null;
+        string value = $"({bits} == (1UL << {MT}.LaneCount) - 1 ? {yes} : {bits} == 0 ? {no} : " +
+            $"{SelectOf(kind)}({mask}, {mixedYes}, {mixedNo}))";
+        _ = sb.AppendLine(indent + (_contiguous?.Store(p, value) ?? $"{value}.Store({buffer}, {index});"));
+        return true;
+    }
+
     /// <summary>
     /// Recognize 'Spmd.Coherent(cond)' and unwrap to the inner condition.
     /// </summary>
-    private static bool TryUnwrapCoherent(ExpressionSyntax e, out ExpressionSyntax condition)
+    internal static bool TryUnwrapCoherent(ExpressionSyntax e, out ExpressionSyntax condition)
     {
         if (e is InvocationExpressionSyntax inv &&
             inv.ArgumentList.Arguments.Count == 1 &&
@@ -987,6 +1122,8 @@ internal sealed class VectorBodyEmitter
 
         _ = sb.AppendLine($"{indent}while ({m}.Any())");
         _ = sb.AppendLine($"{indent}{{");
+        if (_profile != null)
+            _ = sb.AppendLine($"{indent}    {_profile}.Loop({m}.ToBitmask(), {MT}.LaneCount);");
         _ = sb.AppendLine($"{indent}    {contMask} = {MTNone};");
         // Emit the body through EmitBlock so break/continue masks are threaded.
         if (whs.Statement is BlockSyntax whileBlock)
@@ -1146,6 +1283,8 @@ internal sealed class VectorBodyEmitter
 
             _ = sb.AppendLine($"{indent}while ({m}.Any())");
             _ = sb.AppendLine($"{indent}{{");
+            if (_profile != null)
+                _ = sb.AppendLine($"{indent}    {_profile}.Loop({m}.ToBitmask(), {MT}.LaneCount);");
             _ = sb.AppendLine($"{indent}    {contMask} = {MTNone};");
 
             // Emit the body through EmitBlock so break/continue masks are threaded.
@@ -1400,10 +1539,27 @@ internal sealed class VectorBodyEmitter
 
     private (string, Kind) LoadBuffer(ParamInfo p, string buf, string idx) => p.ElemKind switch
     {
+        _ when p.IsHalf => ($"HalfIO.Load({buf}, {idx})", Kind.F),
         Kind.B => ($"VInt.LoadZeroExtend({buf}, {idx})", Kind.I),
         Kind.S => ($"VInt.LoadSignExtend({buf}, {idx})", Kind.I),
         _ => (_contiguous?.Load(p, VType(p.ElemKind)) ?? $"{VType(p.ElemKind)}.Load({buf}, {idx})", p.ElemKind),
     };
+
+    private string HalfValue(AssignmentExpressionSyntax assignment)
+    {
+        // Only elide the *final* conversion. The store itself rounds to Half.
+        if (assignment.OperatorToken.Text != "=" ||
+            Unparen(assignment.Right) is not CastExpressionSyntax cast ||
+            cast.Type.ToString() is not ("Half" or "System.Half"))
+        {
+            throw new UnsupportedConstructException("Half stores require a final (Half) cast from float", assignment.GetLocation());
+        }
+
+        var value = Vec(cast.Expression);
+        if (value.Kind != Kind.F)
+            throw new UnsupportedConstructException("Half stores require float arithmetic", assignment.GetLocation());
+        return value.Code;
+    }
 
     private static (string, Kind) WrapParen((string Code, Kind Kind) inner)
         => ($"({inner.Code})", inner.Kind);
@@ -1559,8 +1715,55 @@ internal sealed class VectorBodyEmitter
         };
     }
 
+    private bool TrySinCosLocals(StatementSyntax first, StatementSyntax second, string indent, StringBuilder sb)
+    {
+        if (first is not LocalDeclarationStatementSyntax { Declaration: { Variables.Count: 1 } a } ||
+            second is not LocalDeclarationStatementSyntax { Declaration: { Variables.Count: 1 } b } ||
+            a.Type.ToString() != (_d ? "double" : "float") || b.Type.ToString() != a.Type.ToString() ||
+            a.Variables[0].Initializer?.Value is not { } left || b.Variables[0].Initializer?.Value is not { } right ||
+            !TrySinCos(left, right, out string? argument, out bool sinFirst))
+        {
+            return false;
+        }
+
+        string x = a.Variables[0].Identifier.Text;
+        string y = b.Variables[0].Identifier.Text;
+        _locals[x] = _locals[y] = LaneFloatKind;
+        string names = sinFirst ? $"{x}, {y}" : $"{y}, {x}";
+        _ = sb.AppendLine($"{indent}var ({names}) = VectorMath.SinCos({argument});");
+        return true;
+    }
+
+    private bool TrySinCos(ExpressionSyntax left, ExpressionSyntax right, out string argument, out bool sinFirst)
+    {
+        argument = "";
+        sinFirst = false;
+        if (_l || Unparen(left) is not InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } a ||
+            Unparen(right) is not InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } b)
+        {
+            return false;
+        }
+
+        string math = _d ? "Math." : "MathF.";
+        sinFirst = a.Expression.ToString() == math + "Sin";
+        if ((!sinFirst && a.Expression.ToString() != math + "Cos") ||
+            b.Expression.ToString() != math + (sinFirst ? "Cos" : "Sin"))
+        {
+            return false;
+        }
+
+        var input = a.ArgumentList.Arguments[0].Expression;
+        if (!SyntaxFactory.AreEquivalent(input, b.ArgumentList.Arguments[0].Expression))
+            return false;
+        argument = Coerce(Vec(input), LaneFloatKind, input);
+        return true;
+    }
+
     private (string, Kind) BinExpr(BinaryExpressionSyntax bin)
     {
+        if (bin.OperatorToken.Text == "*" && TrySinCos(bin.Left, bin.Right, out string? input, out _))
+            return ($"VectorMath.SinCosProduct({input})", LaneFloatKind);
+
         string op = bin.OperatorToken.Text;
 
         // Shifts on int lanes. Uniform counts use Vector<T> whole-gang shifts; varying
@@ -1658,6 +1861,8 @@ internal sealed class VectorBodyEmitter
             return WrapParen(VecKeepingFactors(p.Expression, out factors));
         if (e is not BinaryExpressionSyntax { OperatorToken.Text: "*" } mul)
             return Vec(e);
+        if (TrySinCos(mul.Left, mul.Right, out string argument, out _))
+            return ($"VectorMath.SinCosProduct({argument})", LaneFloatKind);
 
         var a = Vec(mul.Left);
         var b = Vec(mul.Right);
@@ -1677,6 +1882,8 @@ internal sealed class VectorBodyEmitter
         if (target is not (Kind.F or Kind.D))
             return false;
         if (Unparen(e) is not BinaryExpressionSyntax { OperatorToken.Text: "*" } mul)
+            return false;
+        if (TrySinCos(mul.Left, mul.Right, out _, out _))
             return false;
         var (leftCode, leftKind) = Vec(mul.Left);
         var (rightCode, rightKind) = Vec(mul.Right);
@@ -1875,7 +2082,7 @@ internal sealed class VectorBodyEmitter
         // which downstream blends discard, so out-of-loop lanes never read the array.
         Warn(Descriptors.GatherPerf, ea, ea.ToString());
         string src = $"{id.Identifier.Text}.{f.Name}";
-        string gmask = _exprMask ?? MTAll;
+        string gmask = GatherMask;
 
         if (_d)
         {
@@ -2177,7 +2384,7 @@ internal sealed class VectorBodyEmitter
         if (!Wide && k is Kind.F or Kind.I)
             return $"Memory.LoadStrided({flat}, {baseIdx}, {n}, {fi})";
         string idxVec = $"(({IntT}.ProgramIndex + ({baseIdx})) * {n} + {fi})";
-        return $"Memory.Gather({flat}, {idxVec}, VMask.All, 0)";
+        return $"Memory.Gather({flat}, {idxVec}, {GatherMask}, 0)";
     }
 
     /// <summary>
@@ -2222,12 +2429,12 @@ internal sealed class VectorBodyEmitter
 
         if (!Wide && k is Kind.F or Kind.I)
         {
-            _ = sb.AppendLine($"{indent}Memory.StoreStrided({flat}, {baseIdx}, {n}, {fi}, {valueCode}, {mask ?? MTAll});");
+            _ = sb.AppendLine($"{indent}Memory.StoreStrided({flat}, {baseIdx}, {n}, {fi}, {valueCode}, {ScatterMask(mask)});");
             return;
         }
 
         string idxVec = $"(({IntT}.ProgramIndex + ({baseIdx})) * {n} + {fi})";
-        _ = sb.AppendLine($"{indent}Memory.Scatter({flat}, {idxVec}, {valueCode}, {mask ?? MTAll});");
+        _ = sb.AppendLine($"{indent}Memory.Scatter({flat}, {idxVec}, {valueCode}, {ScatterMask(mask)});");
     }
 
     /// <summary>
@@ -2359,7 +2566,7 @@ internal sealed class VectorBodyEmitter
         return (code, target);
     }
 
-    private string Mask(ExpressionSyntax e) => e switch
+    internal string Mask(ExpressionSyntax e) => e switch
     {
         ParenthesizedExpressionSyntax p => $"({Mask(p.Expression)})",
         PrefixUnaryExpressionSyntax { OperatorToken.Text: "!" } not => $"(!{Mask(not.Operand)})",
@@ -2458,6 +2665,8 @@ internal sealed class VectorBodyEmitter
     private bool TryClassifyAffine(ExpressionSyntax e, out string offset)
     {
         offset = "0";
+        if (_compact)
+            return false;
         var terms = new List<(ExpressionSyntax Expr, bool Negative)>();
         FlattenAdditive(e, terms, negative: false);
 
@@ -2546,8 +2755,20 @@ internal sealed class VectorBodyEmitter
                 $"multi-dimensional gather from '{bufName}' (only single-index a[expr] supported)", ea.GetLocation());
         }
 
-        Warn(Descriptors.GatherPerf, ea, ea.ToString());
         var idxExpr = ea.ArgumentList.Arguments[0].Expression;
+        if (!Wide && !p.IsHalf && p.ElemKind is Kind.I or Kind.F &&
+            idxExpr is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } hint &&
+            hint.Expression.ToString() is "Spmd.CoherentIndex" or "IspcSharp.Spmd.CoherentIndex")
+        {
+            var arg = hint.ArgumentList.Arguments[0].Expression;
+            string indices = Coerce(Vec(arg), Kind.I, arg);
+            string suffix = _exprMask == null && _profile == null ? "" : ", " + GatherMask;
+            return ($"Memory.GatherCoherent({bufName}, {indices}{suffix})", p.ElemKind);
+        }
+
+        Warn(Descriptors.GatherPerf, ea, ea.ToString());
+        if (p.IsHalf)
+            return ($"HalfIO.Gather({bufName}, {Coerce(Vec(idxExpr), Kind.I, idxExpr)}, {GatherMask})", Kind.F);
 
         // Byte/short buffers (32-bit kernels only; wide kernels reject narrow buffers at
         // the mode check): a widening gather into int lanes — a per-lane loop, since no
@@ -2555,14 +2776,14 @@ internal sealed class VectorBodyEmitter
         if (p.ElemKind is Kind.B or Kind.S)
         {
             string nIdx = Coerce(Vec(idxExpr), Kind.I, idxExpr);
-            return ($"Memory.Gather({bufName}, {nIdx}, {_exprMask ?? "VMask.All"}, 0)", Kind.I);
+            return ($"Memory.Gather({bufName}, {nIdx}, {GatherMask}, 0)", Kind.I);
         }
 
         // Long kernels index with VLong directly (the lane expression is already 64-bit).
         // Inside divergent flow the gather takes the execution mask: inactive lanes carry
         // whatever index they had (often the very value the branch tests for, as in
         // 'if (j >= 0) x = table[j]'), so they must not be read.
-        string gmask = _exprMask ?? MTAll;
+        string gmask = GatherMask;
         if (_l)
         {
             string idxL = Coerce(Vec(idxExpr), Kind.L, idxExpr);
@@ -2627,7 +2848,7 @@ internal sealed class VectorBodyEmitter
 
         Warn(Descriptors.GatherPerf, ea, ea.ToString());
         string flatIdx = Build2DFlatIndex(idx0, idx1, p.ColsName);
-        string gmask = _exprMask ?? MTAll;
+        string gmask = GatherMask;
         if (_l)
             return ($"Memory.Gather({p.FlatName}, {flatIdx}, {gmask}, 0L)", Kind.L);
         if (_d)
@@ -2654,7 +2875,8 @@ internal sealed class VectorBodyEmitter
             string rhs = CombineCompoundOnExpr(op, load, asg, ek);
             if (_contiguous != null)
             {
-                _ = sb.AppendLine(indent + _contiguous.Store(p, rhs));
+                string value = mask == null ? rhs : $"{vtype}.Select({mask}, {rhs}, {load})";
+                _ = sb.AppendLine(indent + _contiguous.Store(p, value));
                 return;
             }
 
@@ -2673,7 +2895,7 @@ internal sealed class VectorBodyEmitter
         Warn(Descriptors.ScatterPerf, ea, ea.ToString());
         string flatIdx = Build2DFlatIndex(idx0, idx1, p.ColsName);
         string val = Coerce(Vec(asg.Right), ek, asg.Right);
-        string maskArg = mask ?? MTAll;
+        string maskArg = ScatterMask(mask);
         _ = sb.AppendLine($"{indent}Memory.Scatter({p.FlatName}, {flatIdx}, {val}, {maskArg});");
     }
 

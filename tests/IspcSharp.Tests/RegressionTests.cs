@@ -1216,6 +1216,22 @@ public class LoweringShapeTests
     }
 
     [Fact]
+    public void CoherenceAndProfilingAreOptIn()
+    {
+        const string simple = "if (Spmd.Coherent(a[i] > 0f)) o[i] = a[i]; else o[i] = -a[i];";
+        string code = Generate(simple);
+        Assert.Contains("ToBitmask()", code);
+        Assert.Contains("VFloat.Select(", code);
+        Assert.DoesNotContain("_Profile", code);
+        Assert.Contains("Run_Profile.Branch(", Generate(simple, attr: "Instrument = true"));
+        Assert.Contains("Memory.GatherCoherent(", Generate("o[i] = a[Spmd.CoherentIndex(k[i])];",
+            "float[] a, int[] k, float[] o, int n"));
+        Assert.Contains("VectorMath.SinCosProduct(", Generate("o[i] = MathF.Sin(a[i]) * MathF.Cos(a[i]);"));
+        Assert.Contains("VectorMath.SinCos(", Generate("float c = MathF.Cos(a[i]); float s = MathF.Sin(a[i]); o[i] = c - s;"));
+        Assert.DoesNotContain("VectorMath.SinCos(", Generate("float c = MathF.Cos(a[i]); float s = MathF.Sin(c); o[i] = c - s;"));
+    }
+
+    [Fact]
     public void FullRangeGuards_ProtectOnlyDirectAccesses()
     {
         string src = Generate("o[i] = a[i] * 2f;");

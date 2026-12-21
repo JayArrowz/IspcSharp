@@ -9,7 +9,7 @@ namespace IspcSharp.Generators.Models;
 /// A <c>[SpmdStruct]</c> struct: name, namespace, and its primitive fields. Drives generation of
 /// the varying companion (<c>Name__V</c>, one gang-typed field each) and buffer gather/scatter.
 /// </summary>
-internal sealed record StructInfo(string Name, string Namespace, EquatableReadOnlyList<StructField> Fields)
+internal sealed record StructInfo(string Name, string Namespace, EquatableReadOnlyList<StructField> Fields, int SoaBlockSize = 0)
 {
     public string VName => Name + "__V";
 

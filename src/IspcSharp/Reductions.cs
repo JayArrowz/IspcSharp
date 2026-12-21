@@ -11,7 +11,7 @@ namespace IspcSharp;
 /// Horizontal reductions across lanes, ISPC's reduce_add / reduce_min / reduce_max family —
 /// plus gather/scatter for indexed (non-contiguous) memory access.
 /// </summary>
-public static class Reduce
+public static partial class Reduce
 {
     /// <summary>
     /// Sum of all lanes, ISPC's reduce_add.
@@ -465,7 +465,7 @@ public static class Reduce
 /// contiguous Load/Store even with hardware support, restructure to Structure-of-Arrays
 /// layout where possible instead of reaching for these.
 /// </summary>
-public static class Memory
+public static partial class Memory
 {
     /// <summary>
     /// Ordering fence after non-temporal (streaming) stores, so their writes are globally

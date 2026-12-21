@@ -9,7 +9,7 @@ namespace IspcSharp;
 /// <c>Vector128/256/512.Shuffle</c>; elsewhere a portable per-lane loop.
 /// Out-of-range lane indices produce 0 (matching <c>VectorXXX.Shuffle</c> semantics).
 /// </summary>
-public static class Lanes
+public static partial class Lanes
 {
     /// <summary>
     /// result[l] = v[indices[l]], arbitrary lane permutation (ISPC's shuffle).

@@ -1,0 +1,133 @@
+using System;
+
+namespace IspcSharp.Tests;
+
+[SpmdStruct(SoaBlockSize = 8)]
+public struct SamplePoint
+{
+    public float Position;
+    public int Id;
+}
+
+internal static partial class FeatureKernels
+{
+    [Spmd]
+    public static int Filter(float[] input, float[] output, float threshold, int n)
+    {
+        int written = 0;
+        foreach (int i in Spmd.Range(n))
+        {
+            if (input[i] > threshold)
+                output[written++] = input[i] * 2f;
+        }
+
+        return written;
+    }
+
+    [Spmd]
+    public static int FilterInt(int[] input, int[] output, int n)
+    {
+        int written = 1;
+        foreach (int i in Spmd.Range(1, n))
+        {
+            if (input[i] != 0)
+                output[written++] = 100 / input[i];
+        }
+
+        return written;
+    }
+
+    [Spmd(Instrument = true)]
+    public static void Lookup(int[] indices, int[] table, int[] output, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+        {
+            int key = indices[i];
+            if (Spmd.Coherent(key >= 0))
+                output[i] = table[Spmd.CoherentIndex(key)];
+            else
+                output[i] = 100 / key;
+        }
+    }
+
+    [Spmd(Instrument = true)]
+    public static int Spatial(int[] src, int[] dst, int width, int height)
+    {
+        int total = 0;
+        foreach (var (x, y) in Spmd.Range2DCompact(width, height))
+        {
+            int i = (y * width) + x;
+            int v = src[i] + (y * 7) - x;
+            dst[i] = v;
+            total += v;
+        }
+
+        return total;
+    }
+
+    [Spmd(Instrument = true)]
+    public static void CountDown(int[] input, int[] output, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+        {
+            int v = input[i];
+            while (v > 0)
+                v--;
+            output[i] = v;
+        }
+    }
+
+    [Spmd]
+    public static void Histogram(int[] keys, int[] bins, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+        {
+            if (keys[i] >= 0)
+                Atomic.Add(bins, keys[i], 1);
+        }
+    }
+
+    [Spmd]
+    public static void Trig(float[] input, float[] output, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+        {
+            float angle = input[i];
+            float c = MathF.Cos(angle);
+            float s = MathF.Sin(angle);
+            output[i] = c - s + (MathF.Sin(angle) * MathF.Cos(angle));
+        }
+    }
+
+    [Spmd]
+    public static void HalfScale(ReadOnlySpan<Half> input, Span<Half> output, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+        {
+            float x = (float)input[i];
+            if (x >= 0f)
+                output[i] = (Half)(x * 1.25f);
+        }
+    }
+
+    [Spmd]
+    public static void Unsigned(uint[] input, uint[] output, uint limit, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+            output[i] = input[i] > limit ? input[i] >> 1 : input[i] * 3u;
+    }
+
+    [Spmd]
+    public static void UnsignedLong(ulong[] input, ulong[] output, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+            output[i] = (input[i] >> 32) ^ input[i];
+    }
+
+    [Spmd]
+    public static void UnsignedShort(ReadOnlySpan<ushort> a, Span<ushort> b, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+            b[i] = (ushort)((a[i] * 3) + 5);
+    }
+}

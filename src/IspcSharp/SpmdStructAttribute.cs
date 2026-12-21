@@ -13,4 +13,6 @@ namespace IspcSharp;
 [AttributeUsage(AttributeTargets.Struct, AllowMultiple = false, Inherited = false)]
 public sealed class SpmdStructAttribute : Attribute
 {
+    /// <summary>Generate a blocked SoA companion for equal-width primitive fields. Zero disables it.</summary>
+    public int SoaBlockSize { get; set; }
 }

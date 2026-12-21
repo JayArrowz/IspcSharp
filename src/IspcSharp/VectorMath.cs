@@ -259,9 +259,12 @@ public static class VectorMath
     /// so large arguments keep their precision.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static VFloat Cos(VFloat x)
+    public static VFloat Cos(VFloat x) => CosReduced(ReduceTwoPi(x));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static VFloat CosReduced(VFloat reduced)
     {
-        var r = ReduceTwoPi(x) + new VFloat(Pi * 0.5f);             // [-π/2, 3π/2]
+        var r = reduced + new VFloat(Pi * 0.5f);             // [-π/2, 3π/2]
         var wrapped = r - new VFloat(TwoPi);
         return SinReduced(VFloat.Select(r > new VFloat(Pi), wrapped, r));
     }
@@ -308,7 +311,26 @@ public static class VectorMath
     /// Per-lane tangent (sin/cos, loses accuracy near odd multiples of π/2).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static VFloat Tan(VFloat x) => Sin(x) / Cos(x);
+    public static VFloat Tan(VFloat x)
+    {
+        var (sin, cos) = SinCos(x);
+        return sin / cos;
+    }
+
+    /// <summary>Compute both functions with one range reduction.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static (VFloat Sin, VFloat Cos) SinCos(VFloat x)
+    {
+        var r = ReduceTwoPi(x);
+        return (SinReduced(r), CosReduced(r));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VFloat SinCosProduct(VFloat x)
+    {
+        var (sin, cos) = SinCos(x);
+        return sin * cos;
+    }
 
     /// <summary>
     /// Per-lane hyperbolic tangent via exp; clamps input to keep exp in range.
@@ -674,15 +696,22 @@ public static class VectorMath
     /// for |x| &lt; ~6e6) then degree-19 polynomial; ~1e-15 abs error over that range.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static VDouble Sin(VDouble x)
+    public static VDouble Sin(VDouble x) => SinReduced(ReduceTwoPi(x));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static VDouble ReduceTwoPi(VDouble x)
     {
         // Reduce to [-π, π]: x -= 2π * round(x / 2π), with 2π split so k*hi stays exact.
         // round(x/2π) via the magic constant (no ConvertToInt64/Double round-trip); k differing
         // by 1 at an exact half is harmless, it shifts r by a full 2π period.
         var kt = (x * new VDouble(InvTwoPiD)) + new VDouble(RoundMagicD);
         var k = kt - new VDouble(RoundMagicD);
-        var r = x - (k * new VDouble(TwoPiHiD)) - (k * new VDouble(TwoPiLoD));
+        return x - (k * new VDouble(TwoPiHiD)) - (k * new VDouble(TwoPiLoD));
+    }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static VDouble SinReduced(VDouble r)
+    {
         // Further reduce to [-π/2, π/2] for polynomial accuracy.
         //   sin(r) = sin(π - r)   for r in [π/2, π]
         //   sin(r) = sin(-π - r)  for r in [-π, -π/2]
@@ -709,16 +738,42 @@ public static class VectorMath
     }
 
     /// <summary>
-    /// Per-lane cosine (sin(x + π/2)).
+    /// Per-lane cosine with the quarter turn applied after range reduction.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static VDouble Cos(VDouble x) => Sin(x + new VDouble(PiD * 0.5));
+    public static VDouble Cos(VDouble x) => CosReduced(ReduceTwoPi(x));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static VDouble CosReduced(VDouble reduced)
+    {
+        var r = reduced + new VDouble(PiD * 0.5);
+        return SinReduced(VDouble.Select(r > new VDouble(PiD), r - new VDouble(2 * PiD), r));
+    }
 
     /// <summary>
     /// Per-lane tangent (sin/cos, loses accuracy near odd multiples of π/2).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static VDouble Tan(VDouble x) => Sin(x) / Cos(x);
+    public static VDouble Tan(VDouble x)
+    {
+        var (sin, cos) = SinCos(x);
+        return sin / cos;
+    }
+
+    /// <summary>Compute both functions with one range reduction.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static (VDouble Sin, VDouble Cos) SinCos(VDouble x)
+    {
+        var r = ReduceTwoPi(x);
+        return (SinReduced(r), CosReduced(r));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VDouble SinCosProduct(VDouble x)
+    {
+        var (sin, cos) = SinCos(x);
+        return sin * cos;
+    }
 
     /// <summary>
     /// Per-lane hyperbolic tangent via exp; clamps input to keep exp in range.

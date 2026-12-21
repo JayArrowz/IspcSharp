@@ -139,3 +139,69 @@ public sealed class SoaFloat3(int length)
         }
     }
 }
+
+/// <summary>Blocked SoA storage. Each block contains one contiguous run per field, including final padding.</summary>
+public sealed class BlockedSoa<T> where T : unmanaged
+{
+    private readonly T[] _storage;
+    public int Length { get; }
+    public int Fields { get; }
+    public int BlockSize { get; }
+    public int Blocks { get; }
+
+    public BlockedSoa(int length, int fields, int blockSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(fields);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(blockSize);
+        Length = length;
+        Fields = fields;
+        BlockSize = blockSize;
+        Blocks = length == 0 ? 0 : 1 + ((length - 1) / blockSize);
+        _storage = new T[checked(Blocks * fields * blockSize)];
+    }
+
+    /// <summary>The valid elements for one field of a block. Padding is excluded.</summary>
+    public Span<T> Field(int block, int field)
+    {
+        if ((uint)block >= (uint)Blocks)
+            throw new ArgumentOutOfRangeException(nameof(block));
+        if ((uint)field >= (uint)Fields)
+            throw new ArgumentOutOfRangeException(nameof(field));
+        return _storage.AsSpan(((block * Fields) + field) * BlockSize, Math.Min(BlockSize, Length - (block * BlockSize)));
+    }
+
+    public static BlockedSoa<T> FromInterleaved(ReadOnlySpan<T> source, int fields, int blockSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(fields);
+        if (source.Length % fields != 0)
+            throw new ArgumentException("Incomplete record.", nameof(source));
+        var result = new BlockedSoa<T>(source.Length / fields, fields, blockSize);
+        for (int b = 0; b < result.Blocks; b++)
+        {
+            for (int f = 0; f < fields; f++)
+            {
+                var values = result.Field(b, f);
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = source[(((b * blockSize) + i) * fields) + f];
+            }
+        }
+
+        return result;
+    }
+
+    public void ToInterleaved(Span<T> destination)
+    {
+        if (destination.Length < Length * Fields)
+            throw new ArgumentException("Destination too small.", nameof(destination));
+        for (int b = 0; b < Blocks; b++)
+        {
+            for (int f = 0; f < Fields; f++)
+            {
+                var values = Field(b, f);
+                for (int i = 0; i < values.Length; i++)
+                    destination[(((b * BlockSize) + i) * Fields) + f] = values[i];
+            }
+        }
+    }
+}
