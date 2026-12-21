@@ -610,6 +610,19 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             vectorBody = new LoopBody(checkedBody, plan, fast);
         }
 
+        if (profile == null && filter != null && filter.CanWalkSparse(loopVar))
+        {
+            var reads = filter.Condition.DescendantNodesAndSelf().Concat(filter.Value.DescendantNodesAndSelf())
+                .OfType<ElementAccessExpressionSyntax>();
+            var inputs = ContiguousLoop.TryCreate(reads, loopVar, paramInfos, uniformPreLocals);
+            if (inputs != null)
+            {
+                string fast = MakeEmitter(inputs).EmitStatements(body, null, "            ");
+                string predicate = MakeEmitter(inputs).Mask(filter.Condition);
+                vectorBody = new LoopBody(checkedBody, inputs, fast, Sparse: filter, Predicate: predicate);
+            }
+        }
+
         vectorBody = vectorBody with { Profile = profile };
         foreach (var diag in emitter.Diagnostics)
             report(diag);
@@ -907,7 +920,9 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                     _ = src.AppendLine("        }");
                     vectorBody = vectorBody with
                     {
-                        Checked = MakeEmitter(cursor: "__loc_" + filter.Cursor).EmitStatements(body, null, "            ")
+                        Checked = MakeEmitter(cursor: "__loc_" + filter.Cursor).EmitStatements(body, null, "            "),
+                        Fast = vectorBody.Contiguous == null ? null :
+                            MakeEmitter(vectorBody.Contiguous, "__loc_" + filter.Cursor).EmitStatements(body, null, "            ")
                     };
                     scalarBodyParallel = Reindent(RenameIdentifiers(tailBody, [filter.Cursor], "__loc_"), "            ");
                 }
@@ -1020,6 +1035,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             _ = src.AppendLine($"{ind}{{");
             foreach (string setup in plan.Setup)
                 _ = src.AppendLine($"{ind}    {setup}");
+            if (vectorBody.Sparse is { } sparse)
+                EmitSparsePrefix(src, ind + "    ", loopVar, sparse, vectorBody.Predicate!, redTargetPrefix);
             EmitVectorLoop(src, ind + "    ", vectorBody.Fast!, reductions, doubleMode, longMode, unroll, redTargetPrefix);
             _ = src.AppendLine($"{ind}}}");
         }
@@ -1049,6 +1066,32 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         _ = src.Append(Reindent(scalarBody, bodyIndent));
         if (hasLaneReturns)
             _ = src.AppendLine($"{ind}    __tail_next: ;");
+        _ = src.AppendLine($"{ind}}}");
+    }
+
+    private static void EmitSparsePrefix(StringBuilder src, string ind, string loopVar,
+        PackedFilter sparse, string predicate, string redTargetPrefix)
+    {
+        // Four gangs fit in one 64-bit mask at all supported widths. Walk
+        // only the set bits in lane order. A dense group transfers control
+        // to the packed loop at the same index, before committing stores.
+        string cursor = redTargetPrefix + sparse.Cursor;
+        _ = src.AppendLine($"{ind}for (; __i <= __end - 4 * __w; __i += 4 * __w)");
+        _ = src.AppendLine($"{ind}{{");
+        for (int k = 0; k < 4; k++)
+        {
+            string test = SubstituteUnroll(predicate, k, []);
+            string lhs = k == 0 ? "ulong __hits =" : "__hits |=";
+            _ = src.AppendLine($"{ind}    {lhs} ({test}).ToBitmask() << ({k} * __w);");
+        }
+
+        _ = src.AppendLine($"{ind}    if (global::System.Numerics.BitOperations.PopCount(__hits) > __w) break;");
+        _ = src.AppendLine($"{ind}    while (__hits != 0)");
+        _ = src.AppendLine($"{ind}    {{");
+        _ = src.AppendLine($"{ind}        int {loopVar} = __i + global::System.Numerics.BitOperations.TrailingZeroCount(__hits);");
+        _ = src.AppendLine($"{ind}        {sparse.Output}[{cursor}++] = {sparse.Value};");
+        _ = src.AppendLine($"{ind}        __hits &= __hits - 1;");
+        _ = src.AppendLine($"{ind}    }}");
         _ = src.AppendLine($"{ind}}}");
     }
 

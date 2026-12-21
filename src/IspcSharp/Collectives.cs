@@ -1,5 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
 
@@ -117,16 +119,44 @@ public static partial class Reduce
 public static partial class Memory
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static VInt GatherCoherent(System.ReadOnlySpan<int> source, VInt indices)
-        => Reduce.Equal(indices, out int index) ? new VInt(source[index]) : Gather(source, indices, VMask.All);
+    public static unsafe VInt GatherCoherent(System.ReadOnlySpan<int> source, VInt indices)
+    {
+        if (Reduce.Equal(indices, out int index))
+            return new VInt(source[index]);
+
+        // This overload has no inactive lanes. Keep the checked full-width
+        // gather inline so a failed coherence test doesn't spill the gang.
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        {
+            CheckGatherIndices(indices, VMask.All, source.Length);
+            fixed (int* ptr = source)
+                return new VInt(Avx2.GatherVector256(ptr, indices.V.AsVector256(), 4).AsVector());
+        }
+
+        return Gather(source, indices, VMask.All);
+    }
 
     public static VInt GatherCoherent(System.ReadOnlySpan<int> source, VInt indices, VMask mask, int fallback = 0)
         => Reduce.Equal(indices, mask, out int index)
             ? VInt.Select(mask, source[index], fallback) : Gather(source, indices, mask, fallback);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static VFloat GatherCoherent(System.ReadOnlySpan<float> source, VInt indices)
-        => Reduce.Equal(indices, out int index) ? new VFloat(source[index]) : Gather(source, indices, VMask.All);
+    public static unsafe VFloat GatherCoherent(System.ReadOnlySpan<float> source, VInt indices)
+    {
+        if (Reduce.Equal(indices, out int index))
+            return new VFloat(source[index]);
+
+        // This overload has no inactive lanes. Keep the checked full-width
+        // gather inline so a failed coherence test doesn't spill the gang.
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        {
+            CheckGatherIndices(indices, VMask.All, source.Length);
+            fixed (float* ptr = source)
+                return new VFloat(Avx2.GatherVector256(ptr, indices.V.AsVector256(), 4).AsVector());
+        }
+
+        return Gather(source, indices, VMask.All);
+    }
 
     public static VFloat GatherCoherent(System.ReadOnlySpan<float> source, VInt indices, VMask mask, float fallback = 0)
         => Reduce.Equal(indices, mask, out int index)

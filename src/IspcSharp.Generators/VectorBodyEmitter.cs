@@ -1112,6 +1112,29 @@ internal sealed class VectorBodyEmitter
             ? $"{indent}{MT} {m} = {cond};"
             : $"{indent}{MT} {m} = ({cond}) & {mask};");
 
+        // Compact tiles group nearby work. While every lane is still running,
+        // local updates need no blends. Stop at the first partial mask and
+        // continue below with the current state, without re-running any step.
+        if (_compact && whs.Statement is BlockSyntax { Statements.Count: > 0 and <= 6 } block &&
+            block.Statements.All(st => st is ExpressionStatementSyntax expression &&
+                expression.Expression switch
+                {
+                    AssignmentExpressionSyntax { Left: IdentifierNameSyntax id } => _locals.ContainsKey(id.Identifier.Text),
+                    PostfixUnaryExpressionSyntax { Operand: IdentifierNameSyntax id } => _locals.ContainsKey(id.Identifier.Text),
+                    PrefixUnaryExpressionSyntax { Operand: IdentifierNameSyntax id } => _locals.ContainsKey(id.Identifier.Text),
+                    _ => false
+                }))
+        {
+            _ = sb.AppendLine($"{indent}while ({m}.ToBitmask() == (1UL << {MT}.LaneCount) - 1)");
+            _ = sb.AppendLine($"{indent}{{");
+            if (_profile != null)
+                _ = sb.AppendLine($"{indent}    {_profile}.Loop({m}.ToBitmask(), {MT}.LaneCount);");
+            EmitBlock(block, null, indent + "    ", sb);
+            _exprMask = null;
+            _ = sb.AppendLine($"{indent}    {m} = {Mask(whs.Condition)};");
+            _ = sb.AppendLine($"{indent}}}");
+        }
+
         // Set up break/continue context for this loop.
         string breakMask = $"__brk{_maskCounter}";
         string contMask = $"__cnt{_maskCounter}";

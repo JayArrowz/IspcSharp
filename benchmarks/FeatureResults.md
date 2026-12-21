@@ -2,32 +2,32 @@
 
 These are BenchmarkDotNet 0.15.8 means from one Linux x64 machine running .NET 10.0.10 on a Ryzen 9 5900X. The process used one pinned CPU, AVX2 with eight float lanes, FMA, and disabled tiered compilation. The run used one in-process launch, three warmups and nine measurement iterations targeting 120 ms each. Each input contains 1,048,576 elements except for the 512×512 spatial workloads.
 
-Speedup is the baseline mean divided by the feature mean. Each row compares two implementations of the same workload in [FeatureBenchmarks.cs](IspcSharp.Benchmarks/FeatureBenchmarks.cs). The branch baseline implements the previous pair of masked `Any()` guards. The trig baseline calls the individual SIMD functions. Filtering and unsigned kernels use scalar baselines because the generator previously lacked those operations.
+Both runs used the same 25 [benchmark cases](IspcSharp.Benchmarks/FeatureBenchmarks.cs). The **before** columns are a fresh run of `ee5266d`. The **after** columns use the optimized code on the same machine. All times are means in microseconds, so lower is better. The last column divides the reference time by the feature time in the after run. A ratio above 1 means the feature won.
 
-| Workload | Baseline | Feature | Baseline µs | Feature µs | Speedup |
-|---|---|---|---:|---:|---:|
-| Filter, 1% pass | Scalar | Packed | 805.1 | 393.0 | 2.05× |
-| Filter, 50% pass | Scalar | Packed | 4066.6 | 836.8 | 4.86× |
-| Filter, 99% pass | Scalar | Packed | 805.7 | 437.0 | 1.84× |
-| Filter, 1% pass | Mask walk | Packed | 184.7 | 393.0 | 0.47× |
-| Filter, 50% pass | Mask walk | Packed | 1369.3 | 836.8 | 1.64× |
-| Filter, 99% pass | Mask walk | Packed | 947.4 | 437.0 | 2.17× |
-| Lookup, one key per gang | Gather | Coherent index | 1054.6 | 463.5 | 2.28× |
-| Lookup, random keys | Gather | Coherent index | 1072.3 | 1168.0 | 0.92× |
-| Branch, random signs | Any guards | Full branches | 775.9 | 393.7 | 1.97× |
-| Branch, groups of 256 | Any guards | Full branches | 328.3 | 341.1 | 0.96× |
-| Sine × cosine | Separate SIMD | Paired SIMD | 1198 | 1034 | 1.16× |
-| Spatial, vertical stripes | Horizontal | Compact | 4565 | 2961 | 1.54× |
-| Spatial, uniform work | Horizontal | Compact | 4559 | 5654 | 0.81× |
-| Unsigned compare, shift and multiply | Scalar | SIMD | 3704.6 | 313.8 | 11.81× |
+| Workload | Reference | Feature | Reference before | Feature before | Reference after | Feature after | Speedup vs reference |
+|---|---|---|---:|---:|---:|---:|---:|
+| Filter, 1% pass | Scalar | Packed | 899.6 | 399.6 | 770.2 | 134.0 | 5.75× |
+| Filter, 50% pass | Scalar | Packed | 4053.1 | 855.5 | 4021.9 | 803.9 | 5.00× |
+| Filter, 99% pass | Scalar | Packed | 817.2 | 435.2 | 803.2 | 436.9 | 1.84× |
+| Filter, 1% pass | MaskWalk | Packed | 178.0 | 399.6 | 168.5 | 134.0 | 1.26× |
+| Filter, 50% pass | MaskWalk | Packed | 1357.8 | 855.5 | 1328.7 | 803.9 | 1.65× |
+| Filter, 99% pass | MaskWalk | Packed | 929.1 | 435.2 | 915.4 | 436.9 | 2.10× |
+| Lookup, one key per gang | Gather | Coherent | 976.2 | 456.3 | 982.8 | 445.7 | 2.21× |
+| Lookup, random keys | Gather | Coherent | 1057.5 | 1165.3 | 1064.2 | 894.3 | 1.19× |
+| Spatial, vertical stripes | Rows | Compact | 4625.0 | 3231.0 | 4486.0 | 1986.0 | 2.26× |
+| Spatial, uniform work | Rows | Compact | 4549.0 | 5626.0 | 4488.0 | 3301.0 | 1.36× |
+| Branch, random signs | AnyGuards | FullBranches | 800.0 | 362.9 | 800.7 | 363.6 | 2.20× |
+| Branch, groups of 256 | AnyGuards | FullBranches | 297.5 | 338.7 | 294.3 | 327.8 | 0.90× |
+| Sine × cosine | Separate | Paired | 1195.0 | 1035.0 | 1186.0 | 1022.0 | 1.16× |
+| Unsigned compare, shift and multiply | Scalar | UnsignedSimd | 3628.1 | 302.8 | 3600.8 | 304.8 | 11.81× |
 
-## Choosing a path
+## Reading the results
 
-- A mask walk won for very sparse filters. The packed store benefited most at moderate and high occupancy.
-- Use `CoherentIndex` for repeated indices. Testing unrelated keys costs extra work. The lookup table here had 16,384 floats.
-- The grouped branch comparison was noisy (baseline standard deviation 48.3 µs). There was no clear speedup for that case.
-- Compact gangs avoid idle lanes when expensive and cheap pixels occupy adjacent vertical stripes. This synthetic workload alternates 2 and 96 steps in stripes as wide as a compact gang. The uniform case always runs 96 steps. Horizontal gangs retain a memory-access advantage when the work is uniform.
-- The unsigned benchmark uses random data near a 50% branch probability. This speedup depends on the scalar branch cost.
+- The generated filter packs selected values in order. For simple comparisons it first walks the hits from four gangs together. The first batch over 25% occupancy switches the remainder of that chunk to vector stores. The mask-walk reference walks each gang separately.
+- The lookup table contains 16,384 floats. On eight-lane AVX2, a failed shared-index check now falls through to an inline, bounds-checked hardware gather. Grouped indices still use a broadcast.
+- The spatial loop alternates 2 and 96 steps in vertical stripes as wide as a compact gang. The uniform case always runs 96 steps. Compact gangs skip masked updates while all lanes remain active. Short, memory-bound kernels can still favor row traversal.
+- The branch reference uses a pair of masked `Any()` guards. The full-branch version won with random signs but was slower with groups of 256 in both runs. This benchmark is separate from the shared-index optimization.
+- The trig reference calls separate SIMD functions. The unsigned scalar comparison uses random input and roughly 50% branch probability. Small differences between runs can reflect CPU and measurement variation.
 
 ## Reproduce
 

@@ -31,9 +31,16 @@ internal sealed class ContiguousLoop
                  (branch.Else == null || branch.Else.Statement is ExpressionStatementSyntax))))
             return null;
 
+        return TryCreate(body.SelectMany(st => st.DescendantNodes().OfType<ElementAccessExpressionSyntax>()),
+            index, parameters, uniforms);
+    }
+
+    public static ContiguousLoop? TryCreate(IEnumerable<ElementAccessExpressionSyntax> accesses, string index,
+        List<ParamInfo> parameters, HashSet<string> uniforms)
+    {
         var plan = new ContiguousLoop();
         var rows = new Dictionary<string, string>();
-        foreach (var access in body.SelectMany(st => st.DescendantNodes().OfType<ElementAccessExpressionSyntax>()))
+        foreach (var access in accesses)
         {
             var args = access.ArgumentList.Arguments;
             if (access.Expression is not IdentifierNameSyntax id || args.Count == 0 ||
@@ -43,7 +50,7 @@ internal sealed class ContiguousLoop
             }
 
             var p = parameters.FirstOrDefault(a => a.Name == id.Identifier.Text);
-            if (p.Name == null || !p.IsBuffer || p.ElemKind is Kind.B or Kind.S || args.Count != (p.Is2D ? 2 : 1))
+            if (p.Name == null || !p.IsBuffer || p.IsHalf || p.IsUnsigned || p.ElemKind is Kind.B or Kind.S || args.Count != (p.Is2D ? 2 : 1))
                 return null;
 
             string row = "";

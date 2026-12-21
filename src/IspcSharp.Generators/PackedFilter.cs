@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace IspcSharp.Generators;
 
 /// <summary>One stable append per selected iteration. The cursor must have no other uses in the loop.</summary>
-internal sealed record PackedFilter(string Cursor, string Output, ExpressionSyntax Condition)
+internal sealed record PackedFilter(string Cursor, string Output, ExpressionSyntax Condition, ExpressionSyntax Value)
 {
     public static PackedFilter? Match(SyntaxList<StatementSyntax> body, List<ParamInfo> parameters,
         IEnumerable<LocalDeclarationStatementSyntax> pre)
@@ -20,6 +20,7 @@ internal sealed record PackedFilter(string Cursor, string Output, ExpressionSynt
                 Expression: AssignmentExpressionSyntax
                 {
                     OperatorToken.Text: "=",
+                    Right: var value,
                     Left: ElementAccessExpressionSyntax { Expression: IdentifierNameSyntax output, ArgumentList.Arguments.Count: 1 } access
                 }
             } ||
@@ -40,6 +41,20 @@ internal sealed record PackedFilter(string Cursor, string Output, ExpressionSynt
             return null;
         }
 
-        return new PackedFilter(name, destination, branch.Condition);
+        return new PackedFilter(name, destination, branch.Condition, value);
+    }
+
+    // Only batch cheap, side-effect-free comparisons of contiguous inputs.
+    // More general filters keep the existing masked vector evaluation.
+    public bool CanWalkSparse(string index)
+    {
+        bool Direct(ExpressionSyntax e) => e is ElementAccessExpressionSyntax
+        { Expression: IdentifierNameSyntax, ArgumentList.Arguments.Count: 1 } a &&
+            a.ArgumentList.Arguments[0].Expression.ToString() == index;
+
+        bool Operand(ExpressionSyntax e) => e is IdentifierNameSyntax or LiteralExpressionSyntax || Direct(e);
+        return Condition is BinaryExpressionSyntax test && Operand(test.Left) && Operand(test.Right) &&
+            (Direct(test.Left) || Direct(test.Right)) &&
+            (Operand(Value) || (Value is BinaryExpressionSyntax binary && Operand(binary.Left) && Operand(binary.Right)));
     }
 }

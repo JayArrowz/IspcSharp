@@ -114,6 +114,91 @@ public class FeatureTests
     }
 
     [Fact]
+    public void SparseBatchesTransferToDenseGangsAndTailInOrder()
+    {
+        int w = VFloat.LaneCount;
+        int batch = 4 * w;
+        for (int n = batch - 1; n <= (5 * batch) + 1; n++)
+        {
+            // Empty, sparse, exactly 25%, just over 25%, then full.
+            var input = Enumerable.Range(0, n).Select(i => (i / batch) switch
+            {
+                0 => -1f,
+                1 => i % batch == batch - 1 ? i : -1f,
+                2 => i % 4 == 0 ? i : -1f,
+                3 => i % batch <= w ? i : -1f,
+                _ => i
+            }).ToArray();
+            var selected = input.Where(x => x > 0f).ToArray();
+            float[] result = new float[selected.Length];
+            Assert.Equal(result.Length, FeatureKernels.FilterSpan_Simd(input, result, 0f, n));
+            Assert.Equal(selected, result);
+            Assert.Equal(result.Length, FeatureKernels.Filter_ParallelSimd(input, result, 0f, n, 2 * batch));
+            Assert.Equal(selected.Select(x => x * 2f), result);
+            Assert.Equal(result.Length, FeatureKernels.Filter_Simd(input, input, 0f, n));
+            Assert.Equal(result, input.Take(result.Length));
+        }
+    }
+
+    [Fact]
+    public void SparseIntegerBatchesRespectStartOffsetAndMaskedDivision()
+    {
+        int batch = VInt.LaneCount * 4;
+        var input = new int[(batch * 17) + 3];
+        for (int i = batch; i < input.Length; i += batch)
+            input[i] = i / batch;
+        int[] actual = new int[18];
+        Assert.Equal(actual.Length, FeatureKernels.FilterInt_ParallelSimd(input, actual, input.Length, 2 * batch));
+        Assert.Equal(Enumerable.Range(1, 17).Select(i => 100 / i), actual.Skip(1));
+        Assert.Equal(0, actual[0]);
+    }
+
+    [Fact]
+    public void UnmaskedCoherentLookupChecksEveryIndexBeforeGather()
+    {
+        int[] integers = [7, -8, 9];
+        float[] floats = [1.25f, -2f, 3.5f];
+        foreach (int[] indices in new[]
+        {
+            Enumerable.Repeat(1, VInt.LaneCount).ToArray(),
+            Enumerable.Range(0, VInt.LaneCount).Select(i => (i * 2) % 3).ToArray()
+        })
+        {
+            var keys = VInt.Load(indices, 0);
+            Assert.Equal(Memory.Gather(integers, keys, VMask.All), Memory.GatherCoherent(integers, keys));
+            Assert.Equal(Memory.Gather(floats, keys), Memory.GatherCoherent(floats, keys));
+            foreach (int bad in new[] { -1, 3, int.MaxValue })
+            {
+                indices[^1] = bad;
+                var invalid = VInt.Load(indices, 0);
+                _ = Assert.Throws<IndexOutOfRangeException>(() => Memory.GatherCoherent(integers, invalid));
+                _ = Assert.Throws<IndexOutOfRangeException>(() => Memory.GatherCoherent(floats, invalid));
+            }
+        }
+    }
+
+    [Fact]
+    public void CompactLoopsTransitionFromFullToPartialWithoutRepeatingWork()
+    {
+        int width = (Spmd.CompactWidth * 3) + 1;
+        int height = Spmd.CompactHeight + 1;
+        int[] counts = Enumerable.Range(0, width * height)
+            .Select(i => ((i % width) / Spmd.CompactWidth) switch
+            {
+                0 => 6,
+                1 => 1 + (i % 3),
+                _ => i % 4
+            }).ToArray();
+        int[] expected = new int[counts.Length], actual = new int[counts.Length];
+        FeatureKernels.TileSteps(counts, expected, width, height);
+        var profile = FeatureKernels.TileSteps_Profile;
+        profile.Reset();
+        FeatureKernels.TileSteps_ParallelSimd(counts, actual, width, height, 1);
+        Assert.Equal(expected, actual);
+        Assert.Equal(counts.Length + counts.Sum(), profile.Snapshot().ActiveLanes);
+    }
+
+    [Fact]
     public void CoherentMixedAndEmptyGangsAreSafeAndProfiled()
     {
         int w = VInt.LaneCount;

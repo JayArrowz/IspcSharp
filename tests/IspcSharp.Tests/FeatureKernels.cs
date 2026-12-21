@@ -37,6 +37,37 @@ internal static partial class FeatureKernels
         return written;
     }
 
+    [Spmd]
+    public static int FilterSpan(ReadOnlySpan<float> values, Span<float> output, float cutoff, int count)
+    {
+        int written = 0;
+        foreach (int i in Spmd.Range(count))
+        {
+            if (values[i] > cutoff)
+                output[written++] = values[i];
+        }
+
+        return written;
+    }
+
+    [Spmd(Instrument = true)]
+    public static void TileSteps(int[] counts, int[] output, int width, int height)
+    {
+        foreach (var (x, y) in Spmd.Range2DCompact(width, height))
+        {
+            int index = (y * width) + x;
+            int remaining = counts[index];
+            int sum = 0;
+            while (remaining > 0)
+            {
+                sum += 120 / remaining;
+                remaining--;
+            }
+
+            output[index] = sum;
+        }
+    }
+
     [Spmd(Instrument = true)]
     public static void Lookup(int[] indices, int[] table, int[] output, int n)
     {
