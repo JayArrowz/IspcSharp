@@ -9,6 +9,72 @@ namespace IspcSharp.Tests;
 public class FeatureTests
 {
     [Fact]
+    public void AddStreamsHandlesUnalignedStartsTailsAndAliasing()
+    {
+        const int N = (1 << 21) + 43;
+        float[] a = new float[N], b = new float[N], c = new float[N];
+        for (int i = 0; i < N; i++)
+        {
+            a[i] = i;
+            b[i] = 7;
+        }
+
+        Assert.Equal(3, Memory.AddStreaming(a, b, a, 3, N));
+        Assert.Equal(3, Memory.AddStreaming(a, b, c, 3, N + 1));
+        int stop = Memory.AddStreaming(a, b, c, 3, N - 1);
+        Assert.InRange(stop, 3, N - 1);
+        Assert.Equal(0f, c[2]);
+        Assert.Equal(0f, c[stop]);
+        for (int i = 3; i < stop; i++)
+            Assert.Equal(i + 7f, c[i]);
+        FeatureKernels.AddStreams_Simd(a, b, c, N);
+        FeatureKernels.AddStreams_Simd(a, b, a, N);
+        Assert.Equal(a, c);
+        Assert.Equal(N + 6f, c[N - 1]);
+    }
+
+    [Fact]
+    public void HighProductKeepsSignedValuesAndHandlesTails()
+    {
+        const int N = 8203;
+        var random = new Random(77);
+        short[] a = new short[N], b = new short[N], c = new short[N];
+        for (int i = 0; i < N; i++)
+        {
+            a[i] = (short)random.Next(65536);
+            b[i] = (short)random.Next(65536);
+        }
+
+        Assert.Equal(1, Memory.MultiplyHigh(a, b, a.AsSpan(1), 1, N - 1));
+        Assert.Equal(1, Memory.MultiplyHigh(a, b, c, 1, N + 1));
+        FeatureKernels.MultiplyStreams_Simd(a, b, c, N);
+        for (int i = 0; i < N; i++)
+            Assert.Equal((short)((a[i] * b[i]) >> 16), c[i]);
+    }
+
+    [Fact]
+    public void LongShiftsMatchMaskedScalarCounts()
+    {
+        foreach (long x in new[] { long.MinValue, -97243135327L, -1L, 0L, 1L, long.MaxValue })
+        {
+            for (int shift = -65; shift <= 128; shift++)
+                Assert.Equal(x >> shift, (new VLong(x) >> shift).GetLane(0));
+        }
+    }
+
+    [Fact]
+    public void ReducedTrigProductMatchesScalar()
+    {
+        foreach (float x in new[] { -100000f, -MathF.PI, -0.5f, 0f, 1f, MathF.PI / 2, 2 * MathF.PI, 12345f })
+        {
+            float product = VectorMath.SinCosProduct(new VFloat(x)).GetLane(0);
+            Assert.InRange(MathF.Abs(product - (MathF.Sin(x) * MathF.Cos(x))), 0f, 0.000004f);
+        }
+
+        Assert.True(float.IsNaN(VectorMath.SinCosProduct(new VFloat(float.PositiveInfinity)).GetLane(0)));
+    }
+
+    [Fact]
     public void PackedIoAndScansMatchEveryMask()
     {
         int w = VInt.LaneCount;

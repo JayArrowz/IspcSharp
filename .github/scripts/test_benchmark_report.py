@@ -34,7 +34,8 @@ class BenchmarkReportTests(unittest.TestCase):
                               f"| {candidate} | Short | 3 | 12 | 2,000 ns | 300 ns |\n")
             text = report.build(report.load(self.root))
             self.assertIn(f"## {candidate} vs {base}", text)
-            self.assertIn("≈0.50× ⚠️", text)
+            self.assertIn("≈0.50×", text)
+            self.assertNotIn("0.50× ⚠️", text)
             self.assertIn(f"| **{base}** | N=12", text)
             self.assertNotIn("Hand-written", text)
             self.assertNotIn("| – |", text)
@@ -49,7 +50,7 @@ class BenchmarkReportTests(unittest.TestCase):
                    "| Packed | Default | Default | 2 | 2 ms | 0 ns |\n")
         text = report.build(report.load(self.root))
         self.assertRegex(text, r"Packed vs Scalar .*\*\*2.00×\*\*")
-        self.assertRegex(text, r"Packed vs MaskWalk .*\*\*0.50×\*\* ⚠️")
+        self.assertRegex(text, r"Packed vs MaskWalk .*\*\*0.50×\*\*")
         self.assertEqual(text.count("| Packed | N=2"), 1)
 
     def test_different_jobs_cannot_form_a_comparison(self):
@@ -69,9 +70,38 @@ class BenchmarkReportTests(unittest.TestCase):
         pairs.write_text(header + "0,42,0,100,50\n0,42,1,110,100\n0,42,2,1,100\n")
         text = report.build(report.load(self.root))
         self.assertIn("| 0% | 1.100× |", text)
-        self.assertIn("0.50× ⚠️", text)
+        self.assertNotIn("0.50× ⚠️", text)
         pairs.write_text(header + "0,42,0,1,0\n")
         with self.assertRaisesRegex(ValueError, "Invalid lookup pair"):
+            report.load(self.root)
+
+    def test_slowdown_requires_effect_size_and_separated_intervals(self):
+        base = report.Measurement(100, 1, 1)
+        for candidate in [report.Measurement(100.1, 0, 0), report.Measurement(103, 0, 0),
+                          report.Measurement(110, 1, 9), report.Measurement(130, 20, 1),
+                          report.Measurement(130, 1)]:
+            self.assertFalse(report.slower(candidate, base))
+        self.assertTrue(report.slower(report.Measurement(110, 1, 2), base))
+
+    def test_scaling_and_same_runner_revision_comparison(self):
+        previous = self.runner / "previous"
+        previous.mkdir()
+        (self.runner / "revisions.txt").write_text("abcd ef01")
+        name = "Benchmarks.TestBench-report-github.md"
+        table = ("BenchmarkDotNet v1, Linux\nExample, 1 CPU, 4 logical cores\n"
+                 "| Method | Mean | Error | StdDev |\n|---|---|---|---|\n"
+                 "| Scalar | 100 ns | 1 ns | 1 ns |\n"
+                 "| GeneratedSimd | 120 ns | 2 ns | 1 ns |\n"
+                 "| GeneratedParallelSimd | 60 ns | 1 ns | 1 ns |\n")
+        (self.runner / name).write_text(table)
+        (previous / name).write_text(table.replace("120 ns", "110 ns").replace("60 ns", "90 ns"))
+        text = report.build(report.load(self.root))
+        self.assertIn("0.83× ⚠️", text)
+        self.assertIn("2.00× (50%)", text)
+        self.assertIn("| 110 ns | 120 ns | +9.1% ⚠️", text)
+        self.assertIn("| 90.0 ns | 60.0 ns | -33.3%", text)
+        (previous / name).write_text(table.replace("4 logical", "2 logical"))
+        with self.assertRaisesRegex(ValueError, "different runtime"):
             report.load(self.root)
 
     def test_invalid_results_cannot_publish_a_partial_report(self):

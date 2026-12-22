@@ -65,6 +65,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -80,21 +83,13 @@ jobs:
           test "$(sysctl -n machdep.cpu.vendor)" = GenuineIntel
           dotnet test tests/IspcSharp.Tests/IspcSharp.Tests.csproj -c Release --nologo
 
-      - name: Run benchmarks
-        run: >
-          dotnet run
-          -c Release
-          --project benchmarks/IspcSharp.Benchmarks
-          --
-          --filter '*'
-          --job short
+      - name: Verify Apple Silicon
+        if: matrix.label == 'macos-arm64-neon'
+        run: test "$(uname -m)" = arm64
 
-      - name: Compare lookups on the same arrays
-        env:
-          DOTNET_TieredCompilation: "0"
-        run: >
-          dotnet run -c Release --no-build --project benchmarks/IspcSharp.Benchmarks
-          -- --lookup-pairs BenchmarkDotNet.Artifacts/results/lookup-pairs.csv
+      - name: Benchmark both revisions
+        shell: bash
+        run: bash .github/scripts/run_benchmarks.sh
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@v7
@@ -121,24 +116,8 @@ jobs:
           # .NET 10+ switch names; AVX10 implies the same instructions, so it goes off too.
           DOTNET_EnableAVX512: "0"
           DOTNET_EnableAVX10v1: "0"
-        run: >
-          dotnet run
-          -c Release
-          --project benchmarks/IspcSharp.Benchmarks
-          --
-          --filter '*'
-          --job short
-          --artifacts BenchmarkDotNet.Artifacts.NoAvx512
-
-      - name: Compare lookups on the same arrays (AVX-512 disabled)
-        if: steps.isa.outputs.avx512 == 'true'
-        env:
-          DOTNET_TieredCompilation: "0"
-          DOTNET_EnableAVX512: "0"
-          DOTNET_EnableAVX10v1: "0"
-        run: >
-          dotnet run -c Release --no-build --project benchmarks/IspcSharp.Benchmarks
-          -- --lookup-pairs BenchmarkDotNet.Artifacts.NoAvx512/results/lookup-pairs.csv
+        shell: bash
+        run: bash .github/scripts/run_benchmarks.sh BenchmarkDotNet.Artifacts.NoAvx512
 
       - name: Upload benchmark results (AVX-512 disabled)
         if: steps.isa.outputs.avx512 == 'true'
@@ -175,6 +154,7 @@ jobs:
         run: |
           for runner in linux-x64 windows-x64 macos-arm64-neon macos-x64-intel; do
             test -s "benchmark-results/benchmark-results-$runner/lookup-pairs.csv"
+            test -s "benchmark-results/benchmark-results-$runner/revisions.txt"
           done
           python3 .github/scripts/benchmark_report.py benchmark-results benchmark-summary.md
 

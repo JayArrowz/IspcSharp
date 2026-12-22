@@ -12,6 +12,20 @@ public struct SamplePoint
 internal static partial class FeatureKernels
 {
     [Spmd]
+    public static void AddStreams(float[] a, float[] b, float[] c, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+            c[i] = a[i] + b[i];
+    }
+
+    [Spmd]
+    public static void MultiplyStreams(short[] a, short[] b, short[] c, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+            c[i] = (short)((a[i] * b[i]) >> 16);
+    }
+
+    [Spmd]
     public static int Filter(float[] input, float[] output, float threshold, int n)
     {
         int written = 0;

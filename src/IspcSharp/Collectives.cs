@@ -238,8 +238,8 @@ public static partial class Memory
 
         // Look at every lane, including when the first and last keys match.
         // Four lanes save fewer reads per broadcast, so require more sharing.
-        int half = Math.Min(64, count / 2);
-        int budget = width == 4 ? half / 16 : half / 3;
+        int half = Math.Min(width == 4 ? 32 : 16, count / 2);
+        int budget = width == 4 ? 0 : half / 3;
         for (int j = 0; j < half; j++)
         {
             int offset = j * width;

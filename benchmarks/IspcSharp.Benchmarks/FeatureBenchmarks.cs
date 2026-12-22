@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using BenchmarkDotNet.Attributes;
 
 namespace IspcSharp.Benchmarks;
@@ -84,11 +85,29 @@ public class PackedFilterBench
     [Benchmark]
     public int MaskWalk()
     {
+        // Sample the input, independently of the benchmark parameter. Keep
+        // the sparse loop free of a per-gang full-mask check.
+        int full = 0;
+        for (int i = 0; i < 8 * VFloat.LaneCount; i += VFloat.LaneCount)
+            full += (VFloat.Load(_input, i) > _threshold).AllActive() ? 1 : 0;
+        return full >= 4 ? Walk(true) : Walk(false);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int Walk(bool dense)
+    {
         int written = 0;
         for (int i = 0; i < N; i += VFloat.LaneCount)
         {
             var value = VFloat.Load(_input, i);
             ulong mask = (value > _threshold).ToBitmask();
+            if (dense && mask == (1UL << VFloat.LaneCount) - 1)
+            {
+                value.Store(_output, written);
+                written += VFloat.LaneCount;
+                continue;
+            }
+
             while (mask != 0)
             {
                 int lane = BitOperations.TrailingZeroCount(mask);

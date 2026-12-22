@@ -1,0 +1,79 @@
+using System;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+
+namespace IspcSharp;
+
+public static partial class Memory
+{
+    // The generated loop handles short, aliased and invalid ranges. In
+    // particular, shifted aliases must keep the original gang boundaries.
+    private static bool CanProcess<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, Span<T> output,
+        int start, int end, int minimum) where T : unmanaged
+        => start >= 0 && end > start && end - start >= minimum &&
+           end <= a.Length && end <= b.Length && end <= output.Length &&
+           !a.Overlaps(output) && !b.Overlaps(output);
+
+    /// <summary>Add large disjoint float streams and return the first unprocessed index.</summary>
+    public static unsafe int AddStreaming(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
+        Span<float> output, int start, int end)
+    {
+        // Avoid a read for ownership on large, write-only destinations.
+        if (!Avx.IsSupported || !CanProcess(a, b, output, start, end, 1 << 21))
+            return start;
+
+        int i = start;
+        fixed (float* x = a, y = b, dst = output)
+        {
+            // Only stream whole cache lines. Keep the destination pinned
+            // from the alignment check through the last aligned store.
+            if (((nuint)(dst + i) & 3) != 0)
+                return start;
+            for (; ((nuint)(dst + i) & 63) != 0; i++)
+                dst[i] = x[i] + y[i];
+
+            if (Avx512F.IsSupported)
+            {
+                for (; i <= end - 16; i += 16)
+                    Avx512F.StoreAlignedNonTemporal(dst + i, Vector512.Load(x + i) + Vector512.Load(y + i));
+            }
+            else
+            {
+                for (; i <= end - 16; i += 16)
+                {
+                    Avx.StoreAlignedNonTemporal(dst + i, Vector256.Load(x + i) + Vector256.Load(y + i));
+                    Avx.StoreAlignedNonTemporal(dst + i + 8, Vector256.Load(x + i + 8) + Vector256.Load(y + i + 8));
+                }
+            }
+
+            StoreFence();
+        }
+
+        return i;
+    }
+
+    /// <summary>Multiply signed short streams, keeping the high halves, and return the first unprocessed index.</summary>
+    public static unsafe int MultiplyHigh(ReadOnlySpan<short> a, ReadOnlySpan<short> b,
+        Span<short> output, int start, int end)
+    {
+        if (!Avx2.IsSupported || !CanProcess(a, b, output, start, end, 4096))
+            return start;
+
+        int i = start;
+        fixed (short* x = a, y = b, dst = output)
+        {
+            if (Avx512BW.IsSupported)
+            {
+                for (; i <= end - 32; i += 32)
+                    Avx512BW.MultiplyHigh(Vector512.Load(x + i), Vector512.Load(y + i)).Store(dst + i);
+            }
+            else
+            {
+                for (; i <= end - 16; i += 16)
+                    Avx2.MultiplyHigh(Vector256.Load(x + i), Vector256.Load(y + i)).Store(dst + i);
+            }
+        }
+
+        return i;
+    }
+}

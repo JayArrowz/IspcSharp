@@ -4,7 +4,9 @@
 Usage:  benchmark_report.py <results-root> <output.md>
 
 <results-root> holds one directory per runner (benchmark-results-<label>/), each containing the
-BenchmarkDotNet "*-report-github.md" files that runner produced.
+BenchmarkDotNet "*-report-github.md" files that runner produced. Optionally include
+previous/ with another checkout measured in the same job, and revisions.txt with the
+previous and current commit IDs.
 
 The report leads with *speedup over the suite baseline measured on the same runner in the same
 job*. That ratio is the number that survives a change of runner: hosted runners differ by 2x or
@@ -54,6 +56,7 @@ GENERATED = {
 # A second pass of the same runner with AVX-512 switched off is uploaded under this suffix.
 NO_AVX512 = "-no-avx512"
 NOISY = 0.10          # relative standard deviation above which a measurement is flagged
+MATERIAL = 0.03       # ignore changes below 3% even if intervals separate
 BAR_WIDTH = 10        # characters in a full-length table bar
 # Columns BenchmarkDotNet adds between Method and Mean when one class runs under more than one
 # job (e.g. a [SimpleJob] attribute plus `--job short` on the command line). They describe how
@@ -73,6 +76,8 @@ class Measurement:
     mean: float                 # nanoseconds
     stddev: float | None        # nanoseconds
 
+    error: float | None = None  # half-width of BenchmarkDotNet's confidence interval
+
     @property
     def noise(self) -> float:
         return (self.stddev / self.mean) if self.stddev and self.mean else 0.0
@@ -85,6 +90,9 @@ class Runner:
     cpu: str = "?"
     runtime: str = "?"
     jit: str = "?"
+    cores: int | None = None
+    previous: Runner | None = None
+    revision: str = ""
     # results[(bench, params)][method] = Measurement
     results: dict = field(default_factory=lambda: defaultdict(dict))
     lookup_pairs: dict[int, list[float]] = field(default_factory=lambda: defaultdict(list))
@@ -116,6 +124,7 @@ def parse_report(path: Path, runner: Runner) -> None:
                 runner.cpu = re.sub(r",\s*\d+ CPU.*", "", lines[i + 1]).strip()
                 cores = re.search(r"(\d+) logical", lines[i + 1])
                 if cores:
+                    runner.cores = int(cores.group(1))
                     runner.cpu += f" ({cores.group(1)} logical cores)"
         host = re.match(r"\s*\[Host\]\s*:\s*(\.NET [\d.]+)\s*(?:\([^)]*\))?,\s*(.+)", line)
         if host:
@@ -129,6 +138,7 @@ def parse_report(path: Path, runner: Runner) -> None:
     if "Mean" not in header:
         raise ValueError(f"Missing Mean column in {path}")
     mean_i = header.index("Mean")
+    error_i = header.index("Error") if "Error" in header else None
     sd_i = header.index("StdDev") if "StdDev" in header else None
     # Columns between Method and Mean are the [Params] — except the job-description ones.
     param_cols = [(i, n) for i, n in enumerate(header[1:mean_i], start=1) if n not in JOB_COLUMNS]
@@ -146,6 +156,7 @@ def parse_report(path: Path, runner: Runner) -> None:
         if mean is None or mean <= 0:
             raise ValueError(f"Missing time for {cells[0]} in {path}")
         sd = parse_time(cells[sd_i]) if sd_i is not None and sd_i < len(cells) else None
+        error = parse_time(cells[error_i]) if error_i is not None and error_i < len(cells) else None
         params = tuple((n, cells[i]) for i, n in param_cols)
         # The same benchmark measured by two jobs: keep the one with more iterations
         # ("Default" is BenchmarkDotNet's adaptive count, more than any short job).
@@ -153,7 +164,7 @@ def parse_report(path: Path, runner: Runner) -> None:
         if iter_i is not None:
             rank = float(cells[iter_i]) if cells[iter_i].isdigit() else float("inf")
         job = (rank, tuple(cells[i] for i in job_cols))
-        jobs[(bench, params)][job][cells[0]] = Measurement(mean, sd)
+        jobs[(bench, params)][job][cells[0]] = Measurement(mean, sd, error)
 
     # Choose a complete job per parameter set, never a mix of timings
     # from different jobs when reading older reports with multiple jobs.
@@ -171,8 +182,20 @@ def load(root: Path) -> list[Runner]:
     runners = []
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
         runner = Runner(d.name.replace("benchmark-results-", ""))
+        prior = d / "previous"
         for md in sorted(d.rglob("*-report-github.md")):
-            parse_report(md, runner)
+            if prior not in md.parents:
+                parse_report(md, runner)
+        if prior.exists() or (d / "revisions.txt").exists():
+            previous = Runner(runner.label)
+            previous.revision, runner.revision = (d / "revisions.txt").read_text().split()
+            for md in sorted(prior.rglob("*-report-github.md")):
+                parse_report(md, previous)
+            if not previous.results or not (previous.results.keys() & runner.results.keys()):
+                raise ValueError(f"No matching previous benchmarks in {d}")
+            if (previous.runtime, previous.jit, previous.cores) != (runner.runtime, runner.jit, runner.cores):
+                raise ValueError(f"Previous benchmarks used a different runtime, JIT or CPU count in {d}")
+            runner.previous = previous
         pairs = d / "lookup-pairs.csv"
         if pairs.exists():
             with pairs.open(encoding="utf-8-sig", newline="") as f:
@@ -198,6 +221,8 @@ def load(root: Path) -> list[Runner]:
         missing = expected - {(k, m) for k, row in r.results.items() for m in row}
         if missing:
             raise ValueError(f"Missing benchmark results on {r.label}: {sorted(missing)}")
+    if len({(r.previous.revision if r.previous else "", r.revision) for r in runners}) > 1:
+        raise ValueError("Inconsistent benchmark revisions across runners")
     return runners
 
 
@@ -280,6 +305,79 @@ def mermaid_bar_chart(title: str, labels: list[str], values: list[float], y_titl
 # Report
 # ---------------------------------------------------------------------------------------------
 
+def slower(candidate: Measurement, reference: Measurement) -> bool:
+    """Conservative screening rule. Missing uncertainty never implies certainty."""
+    return (candidate.mean > reference.mean * (1 + MATERIAL)
+            and candidate.noise <= NOISY and reference.noise <= NOISY
+            and candidate.error is not None and reference.error is not None
+            and candidate.mean - candidate.error > reference.mean + reference.error)
+
+
+def scaling(runners, keys, multi):
+    rows = []
+    for k in keys:
+        cells = []
+        for r in runners:
+            row = r.results.get(k, {})
+            if not {"GeneratedSimd", "GeneratedParallelSimd"} <= row.keys():
+                cells.append("–")
+                continue
+            single, parallel = row["GeneratedSimd"], row["GeneratedParallelSimd"]
+            ratio = single.mean / parallel.mean
+            efficiency = f" ({ratio / r.cores:.0%})" if r.cores else ""
+            noisy = "≈" if max(single.noise, parallel.noise) > NOISY else ""
+            cells.append(f"{noisy}{fmt_speedup(ratio)}{efficiency}" + (" ⚠️" if slower(parallel, single) else ""))
+        if any(c != "–" for c in cells):
+            rows.append(f"| {kernel_label(k, multi)} | " + " | ".join(cells) + " |")
+    if not rows:
+        return []
+    return ["## Parallel scaling", "",
+            "Single-thread SIMD time divided by parallel SIMD time. Efficiency in parentheses divides "
+            "that speedup by the reported logical CPU count. Small inputs may cost more to schedule than they save.",
+            "", "| Kernel | " + " | ".join(r.label for r in runners) + " |",
+            "|---|" + "---:|" * len(runners), *rows, ""]
+
+
+def history(runners, keys, multi):
+    if not runners or not runners[0].previous:
+        return []
+    old, new = runners[0].previous.revision, runners[0].revision
+    lines = ["## Change from the previous revision", "",
+             f"Each job ran `{old[:12]}` and `{new[:12]}` on the same machine. "
+             "Positive percentages mean the current revision took longer. The geometric mean covers "
+             "matching methods and parameters. Timing drift between runs can still affect results.",
+             "", "| Runner | Matched | Mean time change | Faster | Slower | Inconclusive or small |",
+             "|---|---:|---:|---:|---:|---:|"]
+    details = []
+    for r in runners:
+        ratios = []
+        faster = slower_count = 0
+        for k in keys:
+            for method, now in sorted(r.results.get(k, {}).items()):
+                before = r.previous.results.get(k, {}).get(method)
+                if not before:
+                    continue
+                ratio = now.mean / before.mean
+                ratios.append(ratio)
+                loss, gain = slower(now, before), slower(before, now)
+                faster += gain
+                slower_count += loss
+                if loss or gain:
+                    details.append((ratio, f"| {r.label} | {kernel_label(k, multi)} | `{method}` | "
+                                    f"{fmt_time(before.mean)} | {fmt_time(now.mean)} | "
+                                    f"{ratio - 1:+.1%}{' ⚠️' if loss else ''} |"))
+        if not ratios:
+            raise ValueError(f"No matching methods on {r.label}")
+        lines.append(f"| {r.label} | {len(ratios)} | {geomean(ratios) - 1:+.1%} | "
+                     f"{faster} | {slower_count} | {len(ratios) - faster - slower_count} |")
+    if details:
+        lines += ["", "<details><summary>Changes exceeding the timing and uncertainty thresholds</summary>", "",
+                  "| Runner | Kernel | Method | Previous | Current | Time change |",
+                  "|---|---|---|---:|---:|---:|", *(line for _, line in sorted(details, reverse=True)),
+                  "", "</details>"]
+    return lines + [""]
+
+
 def build(runners: list[Runner]) -> str:
     out: list[str] = []
     labels = [r.label for r in runners]
@@ -312,7 +410,9 @@ def build(runners: list[Runner]) -> str:
         "baseline. Raw times can vary considerably across hosted runners.",
         "",
         f"≈ marks a speedup where either measurement varied by more than {NOISY:.0%} between "
-        "iterations (treat it as approximate). ⚠️ marks a candidate slower than its baseline.",
+        f"iterations. ⚠️ requires over {MATERIAL:.0%} more time, non-overlapping BenchmarkDotNet "
+        "confidence intervals (Mean ± Error) and no high variation. Missing intervals are inconclusive. "
+        "These are screening criteria for individual measurements. Summary averages are descriptive.",
         "",
     ]
 
@@ -339,9 +439,12 @@ def build(runners: list[Runner]) -> str:
         name = GENERATED[method][0] if method in GENERATED else f"Hand-written `{method}`"
         if reference:
             name = f"{method} vs {reference}"
-        cells = [f"{bar(v, smax)} **{fmt_speedup(v)}**" + (" ⚠️" if v < 1 else "") if v else "–" for v in row]
+        cells = [f"{bar(v, smax)} **{fmt_speedup(v)}**" if v else "–" for v in row]
         out.append(f"| {name} | " + " | ".join(cells) + " |")
     out.append("")
+
+    out += history(runners, keys, multi)
+    out += scaling(runners, keys, multi)
 
     if any(r.lookup_pairs for r in runners):
         out += [
@@ -395,12 +498,12 @@ def build(runners: list[Runner]) -> str:
         rmax = max(max(t[0], 1 / t[0]) for t in rows)
         for ratio, k, m, x, y in rows:
             noisy = "≈" if (x.noise > NOISY or y.noise > NOISY) else ""
-            if ratio >= 1.10:
+            if slower(x, y):
                 verdict = f"{bar(ratio, rmax)} {noisy}{fmt_speedup(ratio)} faster with it off"
-            elif ratio <= 1 / 1.10:
+            elif slower(y, x):
                 verdict = f"{noisy}{fmt_speedup(1 / ratio)} slower with it off"
             else:
-                verdict = "same"
+                verdict = f"{noisy}{fmt_speedup(ratio)} (small or inconclusive)"
             out.append(f"| {kernel_label(k, multi)} | `{m}` | {fmt_time(x.mean)} | {fmt_time(y.mean)} | {verdict} |")
         out.append("")
 
@@ -419,20 +522,22 @@ def build(runners: list[Runner]) -> str:
         out.extend(["| Kernel | " + " | ".join(labels) + " |", "|---|" + "---|" * len(labels)])
         for k, vals, _ in rows:
             cells = []
-            for v in vals:
+            for runner, v in zip(runners, vals):
                 if not v:
                     cells.append("–")
                     continue
                 x, noisy = v
                 text = f"{bar(x, vmax)} {'≈' if noisy else ''}{fmt_speedup(x)}"
-                cells.append(text + (" ⚠️" if x < 1.0 else ""))
+                row = runner.results[k]
+                flag = slower(row[method], row[reference or baseline(k)])
+                cells.append(text + (" ⚠️" if flag else ""))
             out.append(f"| {kernel_label(k, multi)} | " + " | ".join(cells) + " |")
         out.append("")
 
     for method, (title, blurb) in GENERATED.items():
         if method in methods:
             table(method, title, blurb)
-    table("Packed", "Packed vs MaskWalk", "Generated packed stores compared with walking active mask bits.", "MaskWalk")
+    table("Packed", "Packed vs MaskWalk", "Generated packed stores compared with a mask walk that can copy full gangs on dense input.", "MaskWalk")
     for method in hand_written:
         table(method, f"Hand-written `{method}`", f"A loop written directly against the lane type (`{method}`).")
 

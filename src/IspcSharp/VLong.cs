@@ -1,8 +1,7 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-#if NET8_0_OR_GREATER
-#endif
+using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
 
@@ -137,6 +136,15 @@ public readonly struct VLong : IEquatable<VLong>
     public static VLong operator >>(VLong a, int count)
     {
 #if NET8_0_OR_GREATER
+        // AVX2 has no arithmetic shift for 64-bit lanes. Bias the sign
+        // bit before a logical shift and remove the shifted bias afterwards.
+        if (Avx2.IsSupported && !Avx512F.VL.IsSupported && LaneCount == 4)
+        {
+            count &= 63;
+            var bias = new Vector<long>(long.MinValue);
+            return new VLong(Vector.ShiftRightLogical(a.V ^ bias, count) - new Vector<long>(long.MinValue >>> count));
+        }
+
         return new VLong(Vector.ShiftRightArithmetic(a.V, count));
 #else
         Span<long> tmp = stackalloc long[LaneCount];

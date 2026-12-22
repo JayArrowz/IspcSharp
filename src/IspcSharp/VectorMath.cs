@@ -328,8 +328,15 @@ public static class VectorMath
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat SinCosProduct(VFloat x)
     {
-        var (sin, cos) = SinCos(x);
-        return sin * cos;
+        // sin(x) cos(x) = sin(2x) / 2. Double only after reduction so
+        // large inputs keep the same precision and reduction range as Sin.
+        var r = ReduceTwoPi(x);
+        var twice = r + r;
+        var pi = new VFloat(Pi);
+        var period = new VFloat(TwoPi);
+        var wrapped = VFloat.Select(twice > pi, twice - period, twice);
+        wrapped = VFloat.Select(twice < -pi, twice + period, wrapped);
+        return SinReduced(wrapped) * new VFloat(0.5f);
     }
 
     /// <summary>

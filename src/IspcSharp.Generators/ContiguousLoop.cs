@@ -25,7 +25,7 @@ internal sealed class ContiguousLoop
     {
         // A coherent branch can still share a single range check. Its mixed
         // path blends with the old destination just like the checked emitter.
-        if (body.Count > 4 || body.Any(st => st is not (ExpressionStatementSyntax or LocalDeclarationStatementSyntax)
+        if (body.Count > 5 || body.Any(st => st is not (ExpressionStatementSyntax or LocalDeclarationStatementSyntax)
             && !(st is IfStatementSyntax branch && VectorBodyEmitter.TryUnwrapCoherent(branch.Condition, out _) &&
                  branch.Statement is ExpressionStatementSyntax &&
                  (branch.Else == null || branch.Else.Statement is ExpressionStatementSyntax))))

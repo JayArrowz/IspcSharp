@@ -46,13 +46,14 @@ public static partial class Memory
     public static unsafe int PackedStoreActive(Span<int> destination, int offset, VInt values, VMask mask)
     {
         ulong bits = mask.ToBitmask();
-        if (bits == 0)
-            return 0;
         if (bits == (1UL << VInt.LaneCount) - 1)
         {
             values.V.CopyTo(destination.Slice(offset, VInt.LaneCount));
             return VInt.LaneCount;
         }
+
+        if (bits == 0)
+            return 0;
 
         int count = BitOperations.PopCount(bits);
         var prefix = destination.Slice(offset, count);

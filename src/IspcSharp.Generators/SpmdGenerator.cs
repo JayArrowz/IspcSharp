@@ -624,7 +624,10 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         }
 
         if (!is2D && !streaming && profile == null && body.Count == 1)
-            vectorBody = vectorBody with { Lookup = DirectLookup(body[0], loopVar, paramInfos) };
+        {
+            string? bulk = DirectLookup(body[0], loopVar, paramInfos) ?? DirectArithmetic(body[0], loopVar, paramInfos);
+            vectorBody = vectorBody with { Bulk = bulk };
+        }
 
         vectorBody = vectorBody with { Profile = profile };
         foreach (var diag in emitter.Diagnostics)
@@ -1015,6 +1018,50 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         return src.ToString();
     }
 
+    private static string? DirectArithmetic(StatementSyntax statement, string index, List<ParamInfo> parameters)
+    {
+        if (statement is not ExpressionStatementSyntax
+            {
+                Expression: AssignmentExpressionSyntax { OperatorToken.Text: "=" } store
+            })
+        {
+            return null;
+        }
+
+        static ExpressionSyntax Strip(ExpressionSyntax e)
+            => e is ParenthesizedExpressionSyntax p ? Strip(p.Expression) : e;
+
+        string? Buffer(ExpressionSyntax e, Kind kind)
+        {
+            if (Strip(e) is not ElementAccessExpressionSyntax { Expression: IdentifierNameSyntax name } access ||
+                access.ArgumentList.Arguments.Count != 1 ||
+                access.ArgumentList.Arguments[0].Expression.ToString() != index)
+            {
+                return null;
+            }
+
+            return parameters.FirstOrDefault(p => p.Name == name.Identifier.Text && p.IsBuffer &&
+                !p.Is2D && !p.IsUnsigned && !p.IsHalf && p.ElemKind == kind).Name;
+        }
+
+        string? Call(BinaryExpressionSyntax op, Kind kind, string method)
+            => Buffer(op.Left, kind) is { } a && Buffer(op.Right, kind) is { } b &&
+               Buffer(store.Left, kind) is { } dst
+                ? $"Memory.{method}({a}, {b}, {dst}, __i, __end)" : null;
+
+        if (Strip(store.Right) is BinaryExpressionSyntax { OperatorToken.Text: "+" } add)
+            return Call(add, Kind.F, "AddStreaming");
+        if (Strip(store.Right) is CastExpressionSyntax cast && cast.Type.ToString() == "short" &&
+            Strip(cast.Expression) is BinaryExpressionSyntax { OperatorToken.Text: ">>" } shift &&
+            Strip(shift.Right) is LiteralExpressionSyntax { Token.Value: 16 } &&
+            Strip(shift.Left) is BinaryExpressionSyntax { OperatorToken.Text: "*" } mul)
+        {
+            return Call(mul, Kind.S, "MultiplyHigh");
+        }
+
+        return null;
+    }
+
     // Only batch the exact direct store. Conditional reads, expressions
     // around the lookup and profiling retain the ordinary per-gang lowering.
     private static string? DirectLookup(StatementSyntax statement, string index, List<ParamInfo> parameters)
@@ -1118,8 +1165,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine($"{ind}int __byteTail = 0;");
         }
 
-        if (vectorBody.Lookup != null)
-            _ = src.AppendLine($"{ind}__i = {vectorBody.Lookup};");
+        if (vectorBody.Bulk != null)
+            _ = src.AppendLine($"{ind}__i = {vectorBody.Bulk};");
 
         if (vectorBody.ByteSum is { } bytes)
         {
@@ -1142,10 +1189,16 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             {
                 // Retry sparse processing after a bounded run of packed stores.
                 // A dense burst should only affect the nearby gangs.
+                _ = src.AppendLine($"{ind}    int __denseRun = 4 * __w;");
                 _ = src.AppendLine($"{ind}    while (__i <= __end - __w)");
                 _ = src.AppendLine($"{ind}    {{");
+                _ = src.AppendLine($"{ind}        int __probe = __i;");
                 EmitSparsePrefix(src, ind + "        ", loopVar, sparse, vectorBody.Predicate!, redTargetPrefix, plan);
-                _ = src.AppendLine($"{ind}        int __denseEnd = __i + Math.Min(4096, __end - __i);");
+                // Probe again immediately after a single dense batch. Grow
+                // the window only when successive batches are also dense.
+                _ = src.AppendLine($"{ind}        if (__i != __probe) __denseRun = 4 * __w;");
+                _ = src.AppendLine($"{ind}        int __denseEnd = __i + Math.Min(__denseRun, __end - __i);");
+                _ = src.AppendLine($"{ind}        __denseRun = Math.Min(4096, __denseRun * 4);");
                 _ = src.AppendLine($"{ind}        for (; __i <= __denseEnd - __w; __i += __w)");
                 _ = src.AppendLine($"{ind}        {{");
                 _ = src.Append(Reindent(vectorBody.Fast!, ind.Length + 12));
