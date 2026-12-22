@@ -22,6 +22,9 @@ jobs:
             label: macos-arm64-neon
 
     runs-on: ${{ matrix.os }}
+    env:
+      IspcSharpNative: ${{ matrix.label == 'linux-x64' || matrix.label == 'macos-arm64-neon' }}
+      ISPCSHARP_REQUIRE_FP16: ${{ matrix.label == 'macos-arm64-neon' && '1' || '0' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -62,6 +65,9 @@ jobs:
             label: macos-x64-intel
 
     runs-on: ${{ matrix.os }}
+    env:
+      IspcSharpNative: ${{ matrix.label == 'linux-x64' || matrix.label == 'macos-arm64-neon' }}
+      ISPCSHARP_REQUIRE_FP16: ${{ matrix.label == 'macos-arm64-neon' && '1' || '0' }}
 
     steps:
       - uses: actions/checkout@v6
@@ -155,6 +161,7 @@ jobs:
           for runner in linux-x64 windows-x64 macos-arm64-neon macos-x64-intel; do
             test -s "benchmark-results/benchmark-results-$runner/lookup-pairs.csv"
             test -s "benchmark-results/benchmark-results-$runner/revisions.txt"
+            test -s "benchmark-results/benchmark-results-$runner/accelerators.txt"
           done
           python3 .github/scripts/benchmark_report.py benchmark-results benchmark-summary.md
 

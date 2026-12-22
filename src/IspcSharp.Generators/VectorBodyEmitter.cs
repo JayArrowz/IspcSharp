@@ -910,6 +910,28 @@ internal sealed class VectorBodyEmitter
 
     private void EmitIf(IfStatementSyntax ifs, string? mask, string indent, StringBuilder sb)
     {
+        if (ifs.Condition is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } marker &&
+            marker.Expression.ToString() is "Spmd.Unmasked" or "IspcSharp.Spmd.Unmasked")
+        {
+            if (_compact || ifs.Else != null || _topLevel.Any(st => st.DescendantNodesAndSelf()
+                .Any(n => n is BreakStatementSyntax or ContinueStatementSyntax or ReturnStatementSyntax)))
+            {
+                throw new UnsupportedConstructException(
+                    "unmasked requires a full-width range, no early exits and no else on the marker", ifs.GetLocation());
+            }
+
+            // The outer branch can have zero active lanes. Never resurrect an empty gang.
+            InvalidateAffineAssignedIn(ifs);
+            if (mask != null)
+                _ = sb.AppendLine($"{indent}if (({mask}).Any())");
+            _ = sb.AppendLine($"{indent}{{");
+            EmitStatement(ifs.Statement, null, indent + "    ", sb);
+            _ = sb.AppendLine($"{indent}}}");
+            _exprMask = mask;
+            InvalidateAffineAssignedIn(ifs);
+            return;
+        }
+
         // Coherent if, ISPC's 'cif'. Full gangs can take an unmasked arm.
         bool coherent = TryUnwrapCoherent(ifs.Condition, out var condition);
 
@@ -1186,7 +1208,8 @@ internal sealed class VectorBodyEmitter
             return;
         }
 
-        string cond = Mask(whs.Condition);
+        bool coherent = TryUnwrapCoherent(whs.Condition, out var condition);
+        string cond = Mask(condition);
         _ = sb.AppendLine(mask == null
             ? $"{indent}{MT} {m} = {cond};"
             : $"{indent}{MT} {m} = ({cond}) & {mask};");
@@ -1194,7 +1217,11 @@ internal sealed class VectorBodyEmitter
         // Compact tiles group nearby work. While every lane is still running,
         // local updates need no blends. Stop at the first partial mask and
         // continue below with the current state, without re-running any step.
-        if (_fullLanePrefix && whs.Statement is BlockSyntax { Statements.Count: > 0 and <= 6 } block &&
+        if (coherent)
+        {
+            EmitCoherentPrefix(whs.Statement, condition, m, indent, sb);
+        }
+        else if (_fullLanePrefix && whs.Statement is BlockSyntax { Statements.Count: > 0 and <= 6 } block &&
             block.Statements.All(st => st is ExpressionStatementSyntax expression &&
                 expression.Expression switch
                 {
@@ -1210,7 +1237,7 @@ internal sealed class VectorBodyEmitter
                 _ = sb.AppendLine($"{indent}    {_profile}.Loop({m}.ToBitmask(), {MT}.LaneCount);");
             EmitBlock(block, null, indent + "    ", sb);
             _exprMask = null;
-            _ = sb.AppendLine($"{indent}    {m} = {Mask(whs.Condition)};");
+            _ = sb.AppendLine($"{indent}    {m} = {Mask(condition)};");
             _ = sb.AppendLine($"{indent}}}");
         }
 
@@ -1235,11 +1262,44 @@ internal sealed class VectorBodyEmitter
         // Continue mask: lanes that 'continue'd rejoin for next iteration.
         // Break mask: lanes that 'break'd are removed from the loop mask.
         _exprMask = $"{m} & !{breakMask}";   // broken lanes must not evaluate the condition
-        _ = sb.AppendLine($"{indent}    {m} = ({m} & ({Mask(whs.Condition)})) & !{breakMask};");
+        _ = sb.AppendLine($"{indent}    {m} = ({m} & ({Mask(condition)})) & !{breakMask};");
         _ = sb.AppendLine($"{indent}}}");
 
         _ = _loopStack.Pop();
         InvalidateAffineAssignedIn(whs);
+    }
+
+    // A divergent loop never regains lanes once they have exited. Run the
+    // all-active prefix without blends, then hand its state to the masked loop.
+    private void EmitCoherentPrefix(StatementSyntax body, ExpressionSyntax condition, string m,
+        string indent, StringBuilder sb, ForStatementSyntax? loop = null)
+    {
+        if (body.DescendantNodesAndSelf().Any(n => n is BreakStatementSyntax or
+            ContinueStatementSyntax or ReturnStatementSyntax or ForStatementSyntax or WhileStatementSyntax))
+        {
+            return;
+        }
+
+        _ = sb.AppendLine($"{indent}while ({m}.AllActive())");
+        _ = sb.AppendLine($"{indent}{{");
+        if (_profile != null)
+            _ = sb.AppendLine($"{indent}    {_profile}.Loop({m}.ToBitmask(), {MT}.LaneCount);");
+        EmitStatement(body, null, indent + "    ", sb);
+        if (loop != null)
+        {
+            foreach (var inc in loop.Incrementors)
+            {
+                if (IsUniformExpression(inc))
+                    _ = sb.AppendLine($"{indent}    {inc};");
+                else
+                    EmitStatement(SyntaxFactory.ExpressionStatement(inc), null, indent + "    ", sb);
+            }
+        }
+
+        InvalidateAffineAssignedIn(body);
+        _exprMask = null;
+        _ = sb.AppendLine($"{indent}    {m} = {Mask(condition)};");
+        _ = sb.AppendLine($"{indent}}}");
     }
 
     /// <summary>
@@ -1372,10 +1432,14 @@ internal sealed class VectorBodyEmitter
 
             FindDeadLoopWrites(fors, fors.Statement);
             string m = $"__loop{_maskCounter++}";
-            string cond = Mask(fors.Condition);
+            bool coherent = TryUnwrapCoherent(fors.Condition, out var condition);
+            string cond = Mask(condition);
             _ = sb.AppendLine(mask == null
                 ? $"{indent}{MT} {m} = {cond};"
                 : $"{indent}{MT} {m} = ({cond}) & {mask};");
+
+            if (coherent)
+                EmitCoherentPrefix(fors.Statement, condition, m, indent, sb, fors);
 
             string breakMask = $"__brk{_maskCounter}";
             string contMask = $"__cnt{_maskCounter}";
@@ -1425,7 +1489,7 @@ internal sealed class VectorBodyEmitter
             }
 
             _exprMask = $"{m} & !{breakMask}";   // broken lanes must not evaluate the condition
-            _ = sb.AppendLine($"{indent}    {m} = ({m} & ({Mask(fors.Condition)})) & !{breakMask};");
+            _ = sb.AppendLine($"{indent}    {m} = ({m} & ({Mask(condition)})) & !{breakMask};");
             _ = sb.AppendLine($"{indent}}}");
 
             _ = _loopStack.Pop();
@@ -2581,6 +2645,12 @@ internal sealed class VectorBodyEmitter
 
             string callArgs = EmitCallArgs(call, fnInfo);
             return ($"{helperName}({callArgs})", SpmdGenerator.KindOfScalar(fnInfo.ReturnType, call.GetLocation()));
+        }
+
+        if (!Wide && callee is "LaneBits.PopCount" or "LaneBits.LeadingZeros" or "LaneBits.TrailingZeros")
+        {
+            var operand = call.ArgumentList.Arguments[0].Expression;
+            return ($"{callee}({Coerce(Vec(operand), Kind.I, operand)})", Kind.I);
         }
 
         string fn = callee switch

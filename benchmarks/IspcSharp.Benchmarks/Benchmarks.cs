@@ -11,6 +11,9 @@ public static class Program
         PrintEnvironmentBanner();
         if (args is ["--lookup-pairs", string path])
         {
+            string half = HalfMath.IsAccelerated ? "FP16" : "managed";
+            string tile = MatrixTile.IsAmxSupported ? "AMX" : "packed";
+            System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path) ?? "", "accelerators.txt"), $"{half} {tile}");
             CoherentLookupBench.WritePairs(path);
             return;
         }

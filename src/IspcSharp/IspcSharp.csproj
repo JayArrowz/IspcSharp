@@ -35,4 +35,21 @@
 		<PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.303" PrivateAssets="All" />
 		<PackageReference Include="MinVer" Version="7.0.0" PrivateAssets="All" />
 	</ItemGroup>
+	<!-- Opt in only for native host builds. The managed package remains portable. -->
+	<ItemGroup>
+		<None Update="native/build.sh;native/kernels.c" Pack="true" PackagePath="native/" />
+	</ItemGroup>
+
+	<PropertyGroup Condition="'$(IspcSharpNative)' == 'true'">
+		<KernelFile Condition="$([MSBuild]::IsOSPlatform('Linux'))">libispcsharp_cpu.so</KernelFile>
+		<KernelFile Condition="$([MSBuild]::IsOSPlatform('OSX'))">libispcsharp_cpu.dylib</KernelFile>
+	</PropertyGroup>
+	<ItemGroup Condition="'$(KernelFile)' != ''">
+		<Content Include="$(BaseIntermediateOutputPath)native/$(Configuration)/$(TargetFramework)/$(KernelFile)" Link="$(KernelFile)"
+		         CopyToOutputDirectory="PreserveNewest" Pack="false" />
+	</ItemGroup>
+	<Target Name="CompileNativeKernels" BeforeTargets="PrepareForBuild" Condition="'$(KernelFile)' != ''"
+	        Inputs="native/build.sh;native/kernels.c" Outputs="$(BaseIntermediateOutputPath)native/$(Configuration)/$(TargetFramework)/$(KernelFile)">
+		<Exec Command="bash native/build.sh &quot;$(BaseIntermediateOutputPath)native/$(Configuration)/$(TargetFramework)/&quot;" />
+	</Target>
 </Project>

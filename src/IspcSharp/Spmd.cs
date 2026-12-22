@@ -371,6 +371,10 @@ public static partial class Spmd
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool Coherent(bool condition) => condition;
 
+    /// <summary>Use as if (Spmd.Unmasked()) inside a generated branch. When any lane
+    /// reaches this block, every lane of the current gang executes its body.</summary>
+    public static bool Unmasked() => true;
+
     /// <summary>
     /// Coherent if, ISPC's <c>cif</c>. Skips a branch entirely when no lane takes it,
     /// and (optionally) lets callers detect the all-lanes-uniform fast path.

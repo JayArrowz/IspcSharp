@@ -34,6 +34,11 @@ BASELINES = {
     "PairedTrig": "Separate",
     "SpatialWork": "Rows",
     "BurstPackedFilter": "DenseLast",
+    "CoherentLoop": "OrdinaryLoop",
+    "ExecutionMask": "Predicated",
+    "StreamingRead": "Cached",
+    "Prefetch": "Plain",
+    "TaskGrid": "Serial",
 }
 
 
@@ -51,6 +56,15 @@ GENERATED = {
     "Paired": ("Paired vs Separate", "Paired sine and cosine compared with separate calls."),
     "DenseFirst": ("DenseFirst vs DenseLast", "The same packed filter with the dense region first or last."),
     "Packed": ("Packed vs Scalar", "Generated packed stores compared with the scalar filter."),
+    "LoopHint": ("LoopHint vs OrdinaryLoop", "Coherent and ordinary SIMD loops on the same iteration counts."),
+    "AllLanes": ("AllLanes vs Predicated", "Explicit unmasked arithmetic with masked writes versus fully predicated SIMD."),
+    "Streaming": ("Streaming vs Cached", "Aligned streaming loads versus regular vector loads on cached RAM."),
+    "Hint": ("Hint vs Plain", "Random reads with and without software prefetch. The hint is a no-op outside x86."),
+    "Launch": ("Launch vs Serial", "An explicit task grid versus the same vector work on one thread."),
+    "HalfArithmetic": ("HalfArithmetic vs Scalar", "Per-operation half precision. See the runner table for native support."),
+    "Tile": ("Tile vs Scalar", "Signed INT8 tile product with AMX or a packed dot-product fallback."),
+    "Dot": ("Dot vs Scalar", "Signed byte dot product with a 32-bit accumulator."),
+    "VectorBits": ("VectorBits vs Scalar", "Lane population counts versus scalar BitOperations."),
     "UnsignedSimd": ("UnsignedSimd vs Scalar", "Generated unsigned operations compared with scalar code."),
 }
 # A second pass of the same runner with AVX-512 switched off is uploaded under this suffix.
@@ -93,6 +107,7 @@ class Runner:
     cores: int | None = None
     previous: Runner | None = None
     revision: str = ""
+    accelerators: str = "unreported"
     # results[(bench, params)][method] = Measurement
     results: dict = field(default_factory=lambda: defaultdict(dict))
     lookup_pairs: dict[int, list[float]] = field(default_factory=lambda: defaultdict(list))
@@ -182,6 +197,12 @@ def load(root: Path) -> list[Runner]:
     runners = []
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
         runner = Runner(d.name.replace("benchmark-results-", ""))
+        capabilities = d / "accelerators.txt"
+        if capabilities.exists():
+            flags = capabilities.read_text(encoding="utf-8-sig").strip().split()
+            if len(flags) != 2 or flags[0] not in {"FP16", "managed"} or flags[1] not in {"AMX", "packed"}:
+                raise ValueError(f"Invalid accelerator metadata in {d}")
+            runner.accelerators = " / ".join(flags)
         prior = d / "previous"
         for md in sorted(d.rglob("*-report-github.md")):
             if prior not in md.parents:
@@ -417,9 +438,9 @@ def build(runners: list[Runner]) -> str:
     ]
 
     # --- Runners -----------------------------------------------------------------------------
-    out += ["## Runners", "", "| Runner | CPU | OS | Runtime | JIT target |", "|---|---|---|---|---|"]
+    out += ["## Runners", "", "| Runner | CPU | OS | Runtime | JIT target | Half / INT8 tile |", "|---|---|---|---|---|---|"]
     for r in runners:
-        out.append(f"| **{r.label}** | {r.cpu} | {r.os} | {r.runtime} | {r.jit} |")
+        out.append(f"| **{r.label}** | {r.cpu} | {r.os} | {r.runtime} | {r.jit} | {r.accelerators} |")
     out.append("")
 
     # --- Summary -----------------------------------------------------------------------------
@@ -474,7 +495,7 @@ def build(runners: list[Runner]) -> str:
         for k in keys:
             a, b = on.results.get(k, {}), off.results.get(k, {})
             for m in sorted(set(a) & set(b)):
-                if m == baseline(k) or m == "GeneratedParallelSimd" or b[m].mean <= 0:
+                if m == baseline(k) or m in {"GeneratedParallelSimd", "Launch"} or b[m].mean <= 0:
                     continue        # single-thread only: the all-cores numbers are too noisy to split hairs
                 rows.append((a[m].mean / b[m].mean, k, m, a[m], b[m]))
         if not rows:

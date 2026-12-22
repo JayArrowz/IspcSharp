@@ -547,9 +547,12 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         if (compact && (doubleMode || longMode || paramInfos.Any(p => p.IsStructBuffer)))
             throw new UnsupportedConstructException("compact tiles require 32-bit lanes and primitive buffers", location);
 
+        string? halfRange = !is2D && !streaming && profile == null && body.Count == 1 &&
+            paramInfos.Any(p => p.IsHalf) ? DirectHalf(body[0], loopVar, paramInfos) : null;
+
         // Loads widen Half storage to float. Reject implicit Half arithmetic,
         // which would round after every operator in the scalar reference.
-        foreach (var half in paramInfos.Where(p => p.IsHalf))
+        foreach (var half in paramInfos.Where(p => halfRange == null && p.IsHalf))
         {
             foreach (var access in body.SelectMany(st => st.DescendantNodes().OfType<ElementAccessExpressionSyntax>())
                 .Where(e => e.Expression.ToString() == half.Name))
@@ -572,16 +575,20 @@ public sealed class SpmdGenerator : IIncrementalGenerator
 
         var emitter = MakeEmitter();
         LoopBody vectorBody;
-        if (paramInfos.Any(p => p.IsUnsigned))
+        if (halfRange != null)
+        {
+            vectorBody = new LoopBody("", WholeRange: halfRange);
+        }
+        else if (paramInfos.Any(p => p.IsUnsigned))
         {
             var unsigned = paramInfos.FirstOrDefault(p => p.IsUnsigned && p.IsBuffer);
-            if (!unsigned.IsUnsigned || body.Count != 1 || compact ||
+            if (!unsigned.IsUnsigned || compact || reductions.Count != 0 ||
                 paramInfos.Any(p => p.IsBuffer && (!p.IsUnsigned || p.UnsignedType != unsigned.UnsignedType)))
             {
-                throw new UnsupportedConstructException("unsigned kernels require a single same-width pointwise store", location);
+                throw new UnsupportedConstructException("unsigned kernels require same-width buffers and no loop-carried accumulators", location);
             }
 
-            vectorBody = new UnsignedKernel(loopVar, paramInfos, unsigned.UnsignedType).Emit(body[0], out laneCountExpr);
+            vectorBody = new UnsignedKernel(loopVar, paramInfos, unsigned.UnsignedType).Emit(body, out laneCountExpr);
         }
         else
         {
@@ -1018,6 +1025,35 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         return src.ToString();
     }
 
+    private static string? DirectHalf(StatementSyntax statement, string index, List<ParamInfo> parameters)
+    {
+        string? Buffer(ExpressionSyntax e) => e is ElementAccessExpressionSyntax
+        { Expression: IdentifierNameSyntax name, ArgumentList.Arguments.Count: 1 } access &&
+            access.ArgumentList.Arguments[0].Expression.ToString() == index &&
+            parameters.Any(p => p.Name == name.Identifier.Text && p.IsHalf) ? name.Identifier.Text : null;
+
+        if (statement is not ExpressionStatementSyntax
+            {
+                Expression: AssignmentExpressionSyntax
+                { OperatorToken.Text: "=", Right: BinaryExpressionSyntax op } store
+            } ||
+            Buffer(op.Left) is not { } a || Buffer(op.Right) is not { } b || Buffer(store.Left) is not { } dst)
+        {
+            return null;
+        }
+
+        string? method = op.OperatorToken.Text switch
+        {
+            "+" => "Add",
+            "-" => "Subtract",
+            "*" => "Multiply",
+            "/" => "Divide",
+            _ => null
+        };
+        return method == null ? null :
+            $"HalfMath.ApplyRange({a}, {b}, {dst}, __start, __end, HalfOperation.{method});";
+    }
+
     private static string? DirectArithmetic(StatementSyntax statement, string index, List<ParamInfo> parameters)
     {
         if (statement is not ExpressionStatementSyntax
@@ -1140,6 +1176,12 @@ public sealed class SpmdGenerator : IIncrementalGenerator
 
         _ = src.AppendLine($"{ind}int __start = {startExpr};");
         _ = src.AppendLine($"{ind}int __end = {endExpr};");
+        if (vectorBody.WholeRange != null)
+        {
+            _ = src.AppendLine($"{ind}{vectorBody.WholeRange}");
+            return;
+        }
+
         _ = src.AppendLine($"{ind}int __w = {laneCountExpr};");
         _ = src.AppendLine($"{ind}int __i = __start;");
 

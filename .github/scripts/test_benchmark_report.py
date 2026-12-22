@@ -29,6 +29,11 @@ class BenchmarkReportTests(unittest.TestCase):
             ("PairedTrig", "Separate", "Paired"),
             ("CoherentBranch", "AnyGuards", "FullBranches"),
             ("BurstPackedFilter", "DenseLast", "DenseFirst"),
+            ("CoherentLoop", "OrdinaryLoop", "LoopHint"),
+            ("ExecutionMask", "Predicated", "AllLanes"),
+            ("StreamingRead", "Cached", "Streaming"),
+            ("Prefetch", "Plain", "Hint"),
+            ("TaskGrid", "Serial", "Launch"),
         ):
             self.write(suite, f"| **{base}** | Short | 3 | 12 | 1 µs | 0 ns |\n"
                               f"| {candidate} | Short | 3 | 12 | 2,000 ns | 300 ns |\n")
@@ -110,3 +115,13 @@ class BenchmarkReportTests(unittest.TestCase):
             self.write("ArrayMax", bad)
             with self.assertRaises(ValueError):
                 report.load(self.root)
+
+    def test_accelerator_metadata(self):
+        self.write("TileProduct", "| Scalar | Short | 3 | 2 | 5 ms | 0 ns |\n"
+                                  "| Tile | Short | 3 | 2 | 1 ms | 0 ns |\n")
+        file = self.runner / "accelerators.txt"
+        file.write_text("FP16 packed\n")
+        self.assertIn("FP16 / packed", report.build(report.load(self.root)))
+        file.write_text("unknown")
+        with self.assertRaisesRegex(ValueError, "accelerator"):
+            report.load(self.root)

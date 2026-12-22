@@ -1,0 +1,93 @@
+using System;
+using System.Numerics;
+using System.Runtime.Intrinsics.X86;
+
+namespace IspcSharp;
+
+/// <summary>Integer bit operations. Counts stay in their original lane width.</summary>
+public static class LaneBits
+{
+    public static int PopCount(int x) => BitOperations.PopCount((uint)x);
+    public static int LeadingZeros(int x) => BitOperations.LeadingZeroCount((uint)x);
+    public static int TrailingZeros(int x) => BitOperations.TrailingZeroCount((uint)x);
+
+    public static VInt PopCount(VInt x)
+    {
+        var v = Vector.AsVectorUInt32(x.V);
+        v -= (v >> 1) & new Vector<uint>(0x55555555);
+        v = (v & new Vector<uint>(0x33333333)) + ((v >> 2) & new Vector<uint>(0x33333333));
+        v = (v + (v >> 4)) & new Vector<uint>(0x0f0f0f0f);
+        return new(Vector.AsVectorInt32((v * new Vector<uint>(0x01010101)) >> 24));
+    }
+
+    public static VInt LeadingZeros(VInt x)
+    {
+        var v = Vector.AsVectorUInt32(x.V);
+        v |= v >> 1;
+        v |= v >> 2;
+        v |= v >> 4;
+        v |= v >> 8;
+        v |= v >> 16;
+        return PopCount(new VInt(Vector.AsVectorInt32(~v)));
+    }
+
+    public static VInt TrailingZeros(VInt x) => PopCount(new VInt(~x.V & (x.V - Vector<int>.One)));
+
+    public static uint Deposit(uint x, uint mask) => Bmi2.IsSupported
+        ? Bmi2.ParallelBitDeposit(x, mask) : (uint)Deposit((ulong)x, mask);
+
+    public static uint Extract(uint x, uint mask) => Bmi2.IsSupported
+        ? Bmi2.ParallelBitExtract(x, mask) : (uint)Extract((ulong)x, mask);
+
+    public static ulong Deposit(ulong x, ulong mask)
+    {
+        if (Bmi2.X64.IsSupported)
+            return Bmi2.X64.ParallelBitDeposit(x, mask);
+        ulong result = 0;
+        while (mask != 0)
+        {
+            if ((x & 1) != 0)
+                result |= mask & unchecked(0UL - mask);
+            mask &= mask - 1;
+            x >>= 1;
+        }
+
+        return result;
+    }
+
+    public static ulong Extract(ulong x, ulong mask)
+    {
+        if (Bmi2.X64.IsSupported)
+            return Bmi2.X64.ParallelBitExtract(x, mask);
+        ulong result = 0;
+        for (ulong bit = 1; mask != 0; bit <<= 1)
+        {
+            if ((x & mask & unchecked(0UL - mask)) != 0)
+                result |= bit;
+            mask &= mask - 1;
+        }
+
+        return result;
+    }
+
+    public static Vector<uint> Deposit(Vector<uint> x, Vector<uint> mask) => Move(x, mask, true);
+    public static Vector<uint> Extract(Vector<uint> x, Vector<uint> mask) => Move(x, mask, false);
+    public static Vector<ulong> Deposit(Vector<ulong> x, Vector<ulong> mask) => Move(x, mask, true);
+    public static Vector<ulong> Extract(Vector<ulong> x, Vector<ulong> mask) => Move(x, mask, false);
+
+    private static Vector<uint> Move(Vector<uint> x, Vector<uint> mask, bool deposit)
+    {
+        Span<uint> output = stackalloc uint[Vector<uint>.Count];
+        for (int i = 0; i < output.Length; i++)
+            output[i] = deposit ? Deposit(x[i], mask[i]) : Extract(x[i], mask[i]);
+        return new(output);
+    }
+
+    private static Vector<ulong> Move(Vector<ulong> x, Vector<ulong> mask, bool deposit)
+    {
+        Span<ulong> output = stackalloc ulong[Vector<ulong>.Count];
+        for (int i = 0; i < output.Length; i++)
+            output[i] = deposit ? Deposit(x[i], mask[i]) : Extract(x[i], mask[i]);
+        return new(output);
+    }
+}

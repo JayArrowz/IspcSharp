@@ -405,9 +405,43 @@ Simple comparisons on contiguous float or int inputs start by combining four gan
 ### Storage and spatial grouping
 
 - Use `Half[]`, `Span<Half>` or `ReadOnlySpan<Half>` for half-precision storage. Read with `float x = (float)input[i];` and write with `output[i] = (Half)(x * scale);`. `HalfIO` converts individual lanes, and computation uses float SIMD. This saves storage but conversion costs can dominate simple operations.
-- Native `ushort`, `uint` and `ulong` array and span kernels support one same-width pointwise assignment using arithmetic (`+`, `-`, `*`), bitwise operators and comparisons in ternaries. Use a final cast for ushort arithmetic. Ushort comparisons require direct buffer operands. Uint and ulong support uniform shifts. Byte kernels retain their existing native path.
+- Unsigned kernels accept same-width `ushort`, `uint` or `ulong` arrays and spans. Use explicit lane locals of that type. Multiple assignments, comparisons, `if`, `while`, ternaries, min/max, arithmetic (including division and remainder), shifts and bitwise operations are supported. Use casts when narrowing to `ushort`. Short intermediates widen for comparisons and division. Indexed loads/stores and varying shifts such as `x >> (int)counts[i]` use 32- or 64-bit unsigned lanes. Mixed-width buffers, general unsigned reductions and arbitrary signed/unsigned promotions remain outside this generator path. `UnsignedLanes` exposes index vectors, gather, scatter, shifts and horizontal sum/min/max directly.
 - `BlockedSoa<float>.FromInterleaved(xyz, 3, 32)` groups records in blocks of 32, storing each field contiguously within a block. `Field(block, field)` returns a span without final padding. `ToInterleaved` reverses the conversion. For a struct named `Point`, `[SpmdStruct(SoaBlockSize = 32)]` also generates `new Point__Soa(length)` with typed spans such as `Get_X(block)` for field `X`. Use homogeneous primitive fields or a mix of float and int fields, without array members.
 - `Spmd.Range2DCompact(width, height)` groups neighboring pixels across rows in a single gang for 32-bit kernels. Four, eight and sixteen lanes form 2×2, 4×2 and 4×4 tiles. Edge masks protect partial tiles. Short `while` blocks that update only local variables skip blends while every lane is active and resume masked execution when lanes diverge. For simple row-major countdown loops, the generator samples each strip and switches to contiguous access for short or irregular work. The parallel version divides work by row strips. The runtime equivalent is `Spmd.Foreach2DCompact(width, height, (x, y, mask) => …)`. Both coordinates vary. Use this when improved spatial coherence pays for indexed memory access. Row-wise `Range2D` and cache-blocked `Range2DTiled` retain contiguous access along X.
+
+### CPU-specific operations
+
+Use these features when profiling identifies a bottleneck. The [CPU benchmarks](benchmarks/IspcSharp.Benchmarks/CpuBenchmarks.cs) include a comparison for each operation.
+
+- Wrap a varying loop condition in `Spmd.Coherent(...)` to run the initial iterations without masking while every lane is active. For example, `for (int j = 0; Spmd.Coherent(j < counts[i]); j++)`. At the first divergence the same loop resumes with masks. Both `for` and `while` support the hint. Loops with early exits or nested loops keep the ordinary masked path.
+- Inside a branch, `if (Spmd.Unmasked()) { ... }` runs the block across the whole gang if any lane reaches it. The previous mask resumes afterward. All addresses and divisors inside must be valid for **every** lane. Use this for arithmetic whose extra results are safe to discard. Writes can affect otherwise inactive elements. Scalar tails operate on one element at a time. The marker rejects compact tiles, early exits and an attached `else`.
+- `LaneBits.PopCount`, `LeadingZeros` and `TrailingZeros` work on int lanes. `LaneBits.Deposit` and `Extract` use BMI2 where supported, with a portable fallback for unsigned 32- and 64-bit operands.
+- `PackedMath.Dot(a, b)` accumulates signed byte pairs, unsigned byte × signed byte pairs or signed short pairs into a wrapping int. It dispatches to available x86 or Arm instructions, with scalar tails. Byte products avoid intermediate 16-bit saturation.
+- `Memory.Prefetch<int>(table, index, PrefetchHint.L1)` hints a future read on x86. Other choices are L2, L3 and NonTemporal. Pass a `VInt` and active mask for a future gather. Unsupported CPUs and out-of-range hints do nothing.
+- `Memory.LoadStreaming<int>(source, offset)` reads one vector. Aligned x86 loads can use MOVNTDQA. Other reads use ordinary loads. This is intended for write-combining memory. On normal cached RAM it can be slower.
+- `SpmdTaskGroup` schedules independent grids with up to three dimensions. One producer can launch multiple grids and join them using `Sync()`. A join waits for all workers and propagates exceptions. Disposal joins outstanding work. Avoid nested parallelism inside individual tasks.
+
+```csharp
+using var tasks = new SpmdTaskGroup();
+tasks.Launch(tilesX, tilesY, tile => RenderTile(tile.X, tile.Y));
+tasks.Sync();
+tasks.Launch(tileCount, tile => FinishTile(tile.Index));
+```
+
+### Optional native FP16 and Intel AMX
+
+The managed library runs without native dependencies. A separate [native library](src/IspcSharp/native) enables two additional paths. Build from source on Linux x64 with GCC 12+ and AMX-capable headers, or on Linux arm64 or Apple Silicon with an FP16-capable compiler.
+
+```sh
+dotnet build IspcSharp.sln -c Release -p:IspcSharpNative=true
+```
+
+For a packaged application, the NuGet package includes `native/build.sh` and `native/kernels.c`. On the target platform run `bash native/build.sh /path/to/application` from the extracted package root. The loader looks only in the application base directory. The managed paths still work when the file or hardware is missing.
+
+- `HalfMath.Apply(a, b, dst, HalfOperation.Multiply)` supports add, subtract, multiply and divide on half buffers. Each operation rounds to half precision. A direct `dst[i] = a[i] * b[i];` in a 1D `[Spmd]` loop selects this path, as do the other three binary operators. Whole vectors can use Arm FP16 or AVX-512 FP16. Tails and shifted overlaps run in scalar order. Check `HalfMath.IsAccelerated`. Explicit `float` casts continue to use the wider arithmetic path.
+- `MatrixTile.MultiplyTransposed(a, b, dst)` computes `A × transpose(B)` for two row-major signed-byte 16×64 blocks and writes a separate row-major 16×16 int block. `MatrixTile.IsAmxSupported` checks Linux x64 CPU features and requests kernel permission for tile state. When unavailable, the same operation uses packed dot products.
+
+CI records the selected FP16 and INT8 paths alongside each runner. The benchmark report compares new features against their own baselines and uses only matching cases for revision comparisons.
 
 ### Opt-in kernel profiling
 
@@ -437,6 +471,9 @@ KernelVerifier.AssertMatches(
 | `foreach` 2D / `foreach_tiled` | `Spmd.Range2D(w, h)` / `Spmd.Range2DTiled(w, h[, tw, th])` in `[Spmd]`; `Spmd.Foreach2D` at runtime |
 | `launch` / tasking | `_ParallelSimd` (generated) / `Spmd.ParallelForeach(n, kernel)` |
 | divergent `while` / `break` / `continue` / `return` | plain C# statements in `[Spmd]` (per-lane masks); `Spmd.While` + `LoopState` at runtime |
+| `cfor` / `cwhile` | `Spmd.Coherent(condition)` in a varying loop |
+| `unmasked` | `if (Spmd.Unmasked()) { ... }` |
+| `launch` / `sync` | `SpmdTaskGroup.Launch` / `Sync` |
 | `cif` (coherent if) | `if (Spmd.Coherent(cond))` in `[Spmd]` / `Spmd.If` / `mask.Any()` |
 | `select(cond, a, b)` | ternary `?:` in `[Spmd]`; `VFloat.Select(mask, a, b)` / `x.Blend(mask, v)` |
 | `reduce_add/min/max` | `sum += x` / `m = Math.Min(m, x)` patterns in `[Spmd]`; `Reduce.Add/Min/Max` (masked overloads) |
