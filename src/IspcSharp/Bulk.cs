@@ -19,7 +19,9 @@ public static partial class Memory
         Span<float> output, int start, int end)
     {
         // Avoid a read for ownership on large, write-only destinations.
-        if (!Avx.IsSupported || !CanProcess(a, b, output, start, end, 1 << 21))
+        // Parallel workers receive smaller slices of the iteration range
+        // over the same buffers. Gate on the stream size as well as the chunk.
+        if (!Avx.IsSupported || output.Length < 1 << 21 || !CanProcess(a, b, output, start, end, 16384))
             return start;
 
         int i = start;
@@ -56,8 +58,11 @@ public static partial class Memory
     public static unsafe int MultiplyHigh(ReadOnlySpan<short> a, ReadOnlySpan<short> b,
         Span<short> output, int start, int end)
     {
-        if (!Avx2.IsSupported || !CanProcess(a, b, output, start, end, 4096))
+        if ((!Avx2.IsSupported && !System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported) ||
+            !CanProcess(a, b, output, start, end, 4096))
+        {
             return start;
+        }
 
         int i = start;
         fixed (short* x = a, y = b, dst = output)
@@ -67,10 +72,19 @@ public static partial class Memory
                 for (; i <= end - 32; i += 32)
                     Avx512BW.MultiplyHigh(Vector512.Load(x + i), Vector512.Load(y + i)).Store(dst + i);
             }
-            else
+            else if (Avx2.IsSupported)
             {
                 for (; i <= end - 16; i += 16)
                     Avx2.MultiplyHigh(Vector256.Load(x + i), Vector256.Load(y + i)).Store(dst + i);
+            }
+            else
+            {
+                for (; i <= end - 8; i += 8)
+                {
+                    var left = new VShort(Vector128.Load(x + i).AsVector());
+                    var right = new VShort(Vector128.Load(y + i).AsVector());
+                    VShort.MultiplyHigh(left, right).V.AsVector128().Store(dst + i);
+                }
             }
         }
 

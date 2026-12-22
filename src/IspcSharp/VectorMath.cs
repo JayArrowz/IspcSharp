@@ -328,8 +328,12 @@ public static class VectorMath
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat SinCosProduct(VFloat x)
     {
-        // sin(x) cos(x) = sin(2x) / 2. Double only after reduction so
-        // large inputs keep the same precision and reduction range as Sin.
+        // sin(x) cos(x) = sin(2x) / 2. With FMA the split reduction
+        // retains its precision over the documented range even after doubling.
+        if (System.Runtime.Intrinsics.X86.Fma.IsSupported || System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
+            return Sin(x + x) * new VFloat(0.5f);
+
+        // Without FMA, reduce before doubling to keep the products exact.
         var r = ReduceTwoPi(x);
         var twice = r + r;
         var pi = new VFloat(Pi);

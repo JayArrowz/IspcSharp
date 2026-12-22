@@ -31,6 +31,10 @@ public class FeatureTests
         FeatureKernels.AddStreams_Simd(a, b, a, N);
         Assert.Equal(a, c);
         Assert.Equal(N + 6f, c[N - 1]);
+        Array.Clear(c);
+        FeatureKernels.AddStreams_ParallelSimd(a, b, c, N);
+        for (int i = 0; i < N; i++)
+            Assert.Equal(i + 14f, c[i]);
     }
 
     [Fact]
@@ -69,6 +73,15 @@ public class FeatureTests
         {
             float product = VectorMath.SinCosProduct(new VFloat(x)).GetLane(0);
             Assert.InRange(MathF.Abs(product - (MathF.Sin(x) * MathF.Cos(x))), 0f, 0.000004f);
+        }
+
+        if (System.Runtime.Intrinsics.X86.Fma.IsSupported || System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
+        {
+            foreach (float x in new[] { -10000000f, -1234567.25f, 7654321.5f, 10000000f })
+            {
+                float product = VectorMath.SinCosProduct(new VFloat(x)).GetLane(0);
+                Assert.InRange(MathF.Abs(product - (MathF.Sin(x) * MathF.Cos(x))), 0f, 0.000004f);
+            }
         }
 
         Assert.True(float.IsNaN(VectorMath.SinCosProduct(new VFloat(float.PositiveInfinity)).GetLane(0)));

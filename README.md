@@ -43,7 +43,7 @@ Across the benchmark suite:
 
 Gather-heavy workloads are intentionally included to demonstrate the limits of SIMD. When every lane reads unrelated memory locations, memory latency dominates and vectorization may not outperform scalar code.
 
-Most benchmarks compare generated SIMD with scalar C#. Feature comparisons name their reference method, such as ordinary gathers or row traversal. The filter report compares packed stores with both scalar code and a hand-written mask walk. The walk samples the first eight gangs to decide whether to copy full gangs directly.
+Most benchmarks compare generated SIMD with scalar C#. Feature comparisons name their reference method, such as ordinary gathers or row traversal. The filter report compares packed stores with both scalar code and a hand-written mask walk. The walk samples the first eight gangs to choose between copying full gangs and combining four masks at a time.
 
 CI runs both revisions with the same runtime and instruction set. It uses ten measured iterations on the Intel and Apple Silicon Macs and seven on Linux and Windows. A slowdown warning requires over 3% extra time, non-overlapping BenchmarkDotNet confidence intervals and relative standard deviations of at most 10%. Small or inconclusive differences remain visible. A change against the previous revision includes any changes to the benchmark itself. Parallel efficiency is the single-thread SIMD time divided by the parallel time and the reported logical CPU count.
 
@@ -397,7 +397,7 @@ Simple comparisons on contiguous float or int inputs start by combining four gan
 - Use `output[i] = table[Spmd.CoherentIndex(indices[i])];` for float or int lookups when keys often repeat across a whole gang. Direct unmasked lookups sample blocks of up to 32,768 keys. After three mixed groups they switch to the ordinary gather loop. Otherwise they sample whole groups in both halves of the block. The broadcast path verifies every key before reusing a value. Masked lookups check only active lanes.
 - `foreach (int lane in Spmd.ForeachActive(mask))` visits active lanes in order. `foreach (var (key, group) in Spmd.ForeachUnique(keys, mask))` visits each active integer key once in first-occurrence order. Both are allocation-free runtime enumerators.
 - `Lanes.Shuffle(a, b, indices)` indexes the concatenation of two float, int, byte or short vectors. Out-of-range lanes become zero.
-- `VectorMath.SinCos(x)` returns a sine/cosine pair with one range reduction for `VFloat` or `VDouble`. The generator recognizes adjacent local declarations calling sine and cosine on identical expressions in either order. For a direct float product it evaluates the double-angle identity after range reduction.
+- `VectorMath.SinCos(x)` returns a sine/cosine pair with one range reduction for `VFloat` or `VDouble`. The generator recognizes adjacent local declarations calling sine and cosine on identical expressions in either order. For a direct float product it evaluates the double-angle identity, reducing before doubling when hardware FMA is unavailable.
 - For contended updates use `Atomic.Add(bins, keys[i], 1);` as a statement in a 32-bit kernel. `Atomic.Min`, `Max` and `CompareExchange` also accept `int[]` targets. Vector overloads take the mask last and apply updates in lane order. For a histogram with many duplicate keys, a runtime loop over `ForeachUnique` can add `group.CountActive()` once per key.
 
 ### Storage and spatial grouping

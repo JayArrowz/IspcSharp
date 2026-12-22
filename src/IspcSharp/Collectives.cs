@@ -238,7 +238,10 @@ public static partial class Memory
 
         // Look at every lane, including when the first and last keys match.
         // Four lanes save fewer reads per broadcast, so require more sharing.
-        int half = Math.Min(width == 4 ? 32 : 16, count / 2);
+        // On AVX-512 a mixed gang is inexpensive to gather. Keep the larger
+        // sample to avoid rejecting nearly uniform blocks by chance.
+        int samples = width == 4 ? 32 : Avx512F.IsSupported ? 64 : 16;
+        int half = Math.Min(samples, count / 2);
         int budget = width == 4 ? 0 : half / 3;
         for (int j = 0; j < half; j++)
         {

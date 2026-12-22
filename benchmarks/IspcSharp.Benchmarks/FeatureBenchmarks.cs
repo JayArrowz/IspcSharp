@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using BenchmarkDotNet.Attributes;
 
 namespace IspcSharp.Benchmarks;
@@ -67,6 +66,14 @@ public class PackedFilterBench
         for (int i = 0; i < N; i++)
             _input[i] = random.NextSingle();
         _threshold = 1f - (MatchPercent / 100f);
+        int count = Scalar();
+        var expected = _output.AsSpan(0, count).ToArray();
+        Array.Fill(_output, float.NaN);
+        if (MaskWalk() != count || !_output.AsSpan(0, count).SequenceEqual(expected))
+            throw new InvalidOperationException("Mask walk changed filter results.");
+        Array.Fill(_output, float.NaN);
+        if (Packed() != count || !_output.AsSpan(0, count).SequenceEqual(expected))
+            throw new InvalidOperationException("Packed store changed filter results.");
     }
 
     [Benchmark(Baseline = true)]
@@ -90,18 +97,39 @@ public class PackedFilterBench
         int full = 0;
         for (int i = 0; i < 8 * VFloat.LaneCount; i += VFloat.LaneCount)
             full += (VFloat.Load(_input, i) > _threshold).AllActive() ? 1 : 0;
-        return full >= 4 ? Walk(true) : Walk(false);
+        return full >= 4 ? WalkDense() : WalkBatches();
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int Walk(bool dense)
+    private int WalkBatches()
+    {
+        // Four gangs fit in one bitset and N is divisible by every batch size.
+        int written = 0;
+        int width = VFloat.LaneCount;
+        for (int i = 0; i < N; i += 4 * width)
+        {
+            ulong mask = (VFloat.Load(_input, i) > _threshold).ToBitmask();
+            mask |= (VFloat.Load(_input, i + width) > _threshold).ToBitmask() << width;
+            mask |= (VFloat.Load(_input, i + (2 * width)) > _threshold).ToBitmask() << (2 * width);
+            mask |= (VFloat.Load(_input, i + (3 * width)) > _threshold).ToBitmask() << (3 * width);
+            while (mask != 0)
+            {
+                int lane = BitOperations.TrailingZeroCount(mask);
+                _output[written++] = _input[i + lane];
+                mask &= mask - 1;
+            }
+        }
+
+        return written;
+    }
+
+    private int WalkDense()
     {
         int written = 0;
         for (int i = 0; i < N; i += VFloat.LaneCount)
         {
             var value = VFloat.Load(_input, i);
             ulong mask = (value > _threshold).ToBitmask();
-            if (dense && mask == (1UL << VFloat.LaneCount) - 1)
+            if (mask == (1UL << VFloat.LaneCount) - 1)
             {
                 value.Store(_output, written);
                 written += VFloat.LaneCount;
