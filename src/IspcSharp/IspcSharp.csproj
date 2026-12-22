@@ -37,7 +37,8 @@
 	</ItemGroup>
 	<!-- Opt in only for native host builds. The managed package remains portable. -->
 	<ItemGroup>
-		<None Update="native/build.sh;native/kernels.c" Pack="true" PackagePath="native/" />
+		<None Remove="native/build.sh;native/kernels.c" />
+		<None Include="native/build.sh;native/kernels.c" Pack="true" PackagePath="native/" />
 	</ItemGroup>
 
 	<PropertyGroup Condition="'$(IspcSharpNative)' == 'true'">
