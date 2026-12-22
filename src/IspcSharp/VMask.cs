@@ -101,6 +101,23 @@ public readonly struct VMask(Vector<int> bits) : IEquatable<VMask>
         return ToBitmaskPortable();
     }
 
+    /// <summary>Concatenate four masks in iteration order, first gang in the low bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong CombineBits(VMask a, VMask b, VMask c, VMask d)
+    {
+        if (LaneCount == 4 && System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
+        {
+            // NEON lacks a direct movemask. Each lane is 0 or -1, so it
+            // survives narrowing and all 16 signs can be extracted together.
+            var ab = Vector.Narrow(a.Bits, b.Bits);
+            var cd = Vector.Narrow(c.Bits, d.Bits);
+            return Vector.Narrow(ab, cd).AsVector128().ExtractMostSignificantBits();
+        }
+
+        return a.ToBitmask() | (b.ToBitmask() << LaneCount) |
+            (c.ToBitmask() << (2 * LaneCount)) | (d.ToBitmask() << (3 * LaneCount));
+    }
+
     /// <summary>
     /// Any gang width without a movemask instruction, including one wider than this build knows
     /// about. <c>ulong</c> is the widest bitmask there is, so past 64 lanes this throws rather

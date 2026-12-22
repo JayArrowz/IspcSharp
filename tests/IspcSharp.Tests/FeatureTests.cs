@@ -88,6 +88,21 @@ public class FeatureTests
     }
 
     [Fact]
+    public void CombinedMasksPreserveOrderAcrossGangBoundaries()
+    {
+        int w = VMask.LaneCount;
+        for (int bit = 0; bit < 4 * w; bit++)
+        {
+            var selected = VInt.Eq(VInt.ProgramIndex, bit % w);
+            var masks = new VMask[4];
+            masks[bit / w] = selected;
+            Assert.Equal(1UL << bit, VMask.CombineBits(masks[0], masks[1], masks[2], masks[3]));
+        }
+
+        Assert.Equal(ulong.MaxValue >> (64 - (4 * w)), VMask.CombineBits(VMask.All, VMask.All, VMask.All, VMask.All));
+    }
+
+    [Fact]
     public void PackedIoAndScansMatchEveryMask()
     {
         int w = VInt.LaneCount;

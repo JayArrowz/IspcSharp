@@ -1255,13 +1255,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         _ = src.AppendLine($"{ind}int __limit = __w == 4 ? 4 * __w - 1 : (__end - __i < 1024 ? 3 * __w : __w);");
         _ = src.AppendLine($"{ind}for (; __i <= __end - 4 * __w; __i += 4 * __w)");
         _ = src.AppendLine($"{ind}{{");
-        for (int k = 0; k < 4; k++)
-        {
-            string test = SubstituteUnroll(predicate, k, []);
-            string lhs = k == 0 ? "ulong __hits =" : "__hits |=";
-            _ = src.AppendLine($"{ind}    {lhs} ({test}).ToBitmask() << ({k} * __w);");
-        }
-
+        var tests = Enumerable.Range(0, 4).Select(k => SubstituteUnroll(predicate, k, []));
+        _ = src.AppendLine($"{ind}    ulong __hits = VMask.CombineBits({string.Join(", ", tests)});");
         _ = src.AppendLine($"{ind}    if (global::System.Numerics.BitOperations.PopCount(__hits) > __limit) break;");
         _ = src.AppendLine($"{ind}    while (__hits != 0)");
         _ = src.AppendLine($"{ind}    {{");

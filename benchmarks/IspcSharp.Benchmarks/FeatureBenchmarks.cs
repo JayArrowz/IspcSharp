@@ -107,10 +107,11 @@ public class PackedFilterBench
         int width = VFloat.LaneCount;
         for (int i = 0; i < N; i += 4 * width)
         {
-            ulong mask = (VFloat.Load(_input, i) > _threshold).ToBitmask();
-            mask |= (VFloat.Load(_input, i + width) > _threshold).ToBitmask() << width;
-            mask |= (VFloat.Load(_input, i + (2 * width)) > _threshold).ToBitmask() << (2 * width);
-            mask |= (VFloat.Load(_input, i + (3 * width)) > _threshold).ToBitmask() << (3 * width);
+            ulong mask = VMask.CombineBits(
+                VFloat.Load(_input, i) > _threshold,
+                VFloat.Load(_input, i + width) > _threshold,
+                VFloat.Load(_input, i + (2 * width)) > _threshold,
+                VFloat.Load(_input, i + (3 * width)) > _threshold);
             while (mask != 0)
             {
                 int lane = BitOperations.TrailingZeroCount(mask);

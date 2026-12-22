@@ -224,18 +224,36 @@ public static partial class Memory
         // Mixed gangs cost more than independent reads on the AVX-512
         // Xeon runner, even at 90% sharing. Keep the broadcast path for
         // uniform blocks. CPUID is a cost hint only, never an ISA guard.
-        internal static readonly bool UniformOnly = VInt.LaneCount == 4 || IntelWithAvx512();
+        internal static readonly (int Samples, int MixedPer64) Limits = Select();
 
-        private static bool IntelWithAvx512()
+        private static (int, int) Select()
         {
+            if (VInt.LaneCount == 4)
+                return (32, 0);
             if (!X86Base.IsSupported)
-                return false;
+                return (16, 10);
 
             var (maxLeaf, ebx, ecx, edx) = X86Base.CpuId(0, 0);
             // "GenuineIntel" in EBX, EDX, ECX. Query hardware even when
             // the runtime disables AVX-512 in a comparison run.
-            return maxLeaf >= 7 && ebx == 0x756e6547 && edx == 0x49656e69 &&
-                ecx == 0x6c65746e && (X86Base.CpuId(7, 0).Ebx & (1 << 16)) != 0;
+            if (maxLeaf >= 7 && ebx == 0x756e6547 && edx == 0x49656e69 &&
+                ecx == 0x6c65746e && (X86Base.CpuId(7, 0).Ebx & (1 << 16)) != 0)
+            {
+                return (32, 0);
+            }
+
+            // Zen 3 reaches break-even near 90% sharing. Use the family
+            // and model ranges from LLVM compiler-rt's x86 CPU model.
+            if (maxLeaf >= 1 && ebx == 0x68747541 && edx == 0x69746e65 && ecx == 0x444d4163)
+            {
+                int signature = X86Base.CpuId(1, 0).Eax;
+                int family = ((signature >> 8) & 15) + ((signature >> 20) & 255);
+                int model = ((signature >> 4) & 15) | ((signature >> 12) & 240);
+                if (family == 0x19 && model is <= 0x0f or (>= 0x20 and <= 0x5f))
+                    return (16, 6);
+            }
+
+            return Avx512F.IsSupported ? (64, 10) : (16, 10);
         }
     }
 
@@ -260,10 +278,9 @@ public static partial class Memory
         // Four lanes save fewer reads per broadcast, so require more sharing.
         // With fast AVX-512 gathers a larger sample avoids rejecting
         // nearly uniform blocks by chance.
-        bool uniformOnly = LookupPolicy.UniformOnly;
-        int samples = uniformOnly ? 32 : Avx512F.IsSupported ? 64 : 16;
+        var (samples, mixedPer64) = LookupPolicy.Limits;
         int half = Math.Min(samples, count / 2);
-        int budget = uniformOnly ? 0 : half / 3;
+        int budget = half * mixedPer64 / 32;
         for (int j = 0; j < half; j++)
         {
             int offset = j * width;
