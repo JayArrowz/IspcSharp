@@ -219,19 +219,18 @@ public static partial class Memory
         }
     }
 
-    private static class LookupPolicy
+    private static class ProcessorPolicy
     {
-        // Mixed gangs cost more than independent reads on the AVX-512
-        // Xeon runner, even at 90% sharing. Keep the broadcast path for
-        // uniform blocks. CPUID is a cost hint only, never an ISA guard.
-        internal static readonly (int Samples, int MixedPer64) Limits = Select();
+        // Cache cost hints once. All instruction dispatch still checks
+        // the runtime's ISA support, including when features are disabled.
+        internal static readonly (int Samples, int MixedPer64, bool Prefer256BitStreams) Settings = Select();
 
-        private static (int, int) Select()
+        private static (int, int, bool) Select()
         {
             if (VInt.LaneCount == 4)
-                return (32, 0);
+                return (32, 0, false);
             if (!X86Base.IsSupported)
-                return (16, 10);
+                return (16, 10, false);
 
             var (maxLeaf, ebx, ecx, edx) = X86Base.CpuId(0, 0);
             // "GenuineIntel" in EBX, EDX, ECX. Query hardware even when
@@ -239,7 +238,7 @@ public static partial class Memory
             if (maxLeaf >= 7 && ebx == 0x756e6547 && edx == 0x49656e69 &&
                 ecx == 0x6c65746e && (X86Base.CpuId(7, 0).Ebx & (1 << 16)) != 0)
             {
-                return (32, 0);
+                return (32, 0, false);
             }
 
             // Zen 3 reaches break-even near 90% sharing. Use the family
@@ -250,10 +249,16 @@ public static partial class Memory
                 int family = ((signature >> 8) & 15) + ((signature >> 20) & 255);
                 int model = ((signature >> 4) & 15) | ((signature >> 12) & 240);
                 if (family == 0x19 && model is <= 0x0f or (>= 0x20 and <= 0x5f))
-                    return (16, 6);
+                    return (16, 6, false);
+
+                // On AVX-512 family 19h (Zen 4), use 256-bit operations
+                // for the two bandwidth-bound streams. Keep the wider
+                // arithmetic path on family 1Ah and the other targets.
+                if (family == 0x19 && Avx512F.IsSupported)
+                    return (64, 10, true);
             }
 
-            return Avx512F.IsSupported ? (64, 10) : (16, 10);
+            return Avx512F.IsSupported ? (64, 10, false) : (16, 10, false);
         }
     }
 
@@ -278,7 +283,7 @@ public static partial class Memory
         // Four lanes save fewer reads per broadcast, so require more sharing.
         // With fast AVX-512 gathers a larger sample avoids rejecting
         // nearly uniform blocks by chance.
-        var (samples, mixedPer64) = LookupPolicy.Limits;
+        var (samples, mixedPer64, _) = ProcessorPolicy.Settings;
         int half = Math.Min(samples, count / 2);
         int budget = half * mixedPer64 / 32;
         for (int j = 0; j < half; j++)

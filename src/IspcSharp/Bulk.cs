@@ -34,7 +34,7 @@ public static partial class Memory
             for (; ((nuint)(dst + i) & 63) != 0; i++)
                 dst[i] = x[i] + y[i];
 
-            if (Avx512F.IsSupported)
+            if (Avx512F.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams)
             {
                 for (; i <= end - 16; i += 16)
                     Avx512F.StoreAlignedNonTemporal(dst + i, Vector512.Load(x + i) + Vector512.Load(y + i));
@@ -67,7 +67,7 @@ public static partial class Memory
         int i = start;
         fixed (short* x = a, y = b, dst = output)
         {
-            if (Avx512BW.IsSupported)
+            if (Avx512BW.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams)
             {
                 for (; i <= end - 32; i += 32)
                     Avx512BW.MultiplyHigh(Vector512.Load(x + i), Vector512.Load(y + i)).Store(dst + i);

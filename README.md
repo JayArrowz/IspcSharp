@@ -41,6 +41,8 @@ Across the benchmark suite:
 - Memory-bandwidth-bound kernels: around 1.5–2×, approaching hardware bandwidth limits
 - Branch-heavy kernels: still commonly 2–7× faster, depending on divergence
 
+Large disjoint float additions and signed short high-half products use 256-bit loads and stores on Zen 4 even when AVX-512 is available. Other kernels keep their usual instruction selection.
+
 Gather-heavy workloads are intentionally included to demonstrate the limits of SIMD. When every lane reads unrelated memory locations, memory latency dominates and vectorization may not outperform scalar code.
 
 Most benchmarks compare generated SIMD with scalar C#. Feature comparisons name their reference method, such as ordinary gathers or row traversal. The filter report compares packed stores with both scalar code and a hand-written mask walk. The walk samples the first eight gangs to choose between copying full gangs and combining four masks at a time.
