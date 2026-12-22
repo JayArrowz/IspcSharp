@@ -13,6 +13,7 @@ internal sealed class UnsignedKernel(string index, List<ParamInfo> parameters, s
 {
     private const string Ops = "global::System.Numerics.Vector";
     private readonly HashSet<string> _locals = [];
+    private readonly HashSet<string> _fullReads = [];
     private readonly StringBuilder _body = new();
     private bool _promote;
     private int _id;
@@ -197,6 +198,14 @@ internal sealed class UnsignedKernel(string index, List<ParamInfo> parameters, s
             var subscript = access.ArgumentList.Arguments[0].Expression;
             if (subscript.ToString() == index)
             {
+                // An unconditional read (e.g. in a ternary's condition) proves
+                // this gang fits. Reuse that proof, never the value across stores.
+                // Conditional and short-circuited reads cannot establish it.
+                if (mask == null)
+                    _ = _fullReads.Add(name);
+                else if (_fullReads.Contains(name))
+                    mask = null;
+
                 if (_promote)
                     return mask == null ? $"UnsignedLanes.Load16({name}, __i)" : $"UnsignedLanes.Load16({name}, __i, {mask})";
                 if (mask != null)

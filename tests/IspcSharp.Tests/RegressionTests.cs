@@ -1218,6 +1218,18 @@ public class LoweringShapeTests
     }
 
     [Fact]
+    public void UnsignedSelectionsReuseOnlyUnconditionalLoadProofs()
+    {
+        const string args = "uint[] a, uint[] b, uint[] o, int n, uint limit";
+        string simple = Generate("o[i] = a[i] > limit ? a[i] >> 1 : a[i] * 3u;", args);
+        Assert.DoesNotContain("UnsignedLanes.Load", simple);
+        Assert.Contains("ConditionalSelect", simple);
+        string guarded = Generate("o[i] = a[i] != 0u && b[i] > limit ? b[i] : a[i];", args);
+        Assert.Contains("UnsignedLanes.Load<uint>(b,", guarded);
+        Assert.DoesNotContain("UnsignedLanes.Load<uint>(a,", guarded);
+    }
+
+    [Fact]
     public void CoherenceAndProfilingAreOptIn()
     {
         const string simple = "if (Spmd.Coherent(a[i] > 0f)) o[i] = a[i]; else o[i] = -a[i];";
