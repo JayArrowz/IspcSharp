@@ -32,7 +32,7 @@ See the [SIMD feature benchmarks](benchmarks/FeatureResults.md) for single-core 
 
 The [latest CI benchmark report] compares Linux x64, Windows x64, Intel macOS and Apple Silicon. It includes alternating lookup timings on the same arrays, parallel scaling relative to single-thread SIMD, and a comparison with the previous revision measured on each runner. Run CI manually on `main` or include `[benchmarks]` in the head commit pushed to `main` to refresh this link after the combined report is published.
 
-[latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/51069936371/attempts/1#summary-157707914976
+[latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/51076958751/attempts/1#summary-157732925922
 
 Across the benchmark suite:
 
