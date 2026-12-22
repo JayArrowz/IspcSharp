@@ -219,6 +219,26 @@ public static partial class Memory
         }
     }
 
+    private static class LookupPolicy
+    {
+        // Mixed gangs cost more than independent reads on the AVX-512
+        // Xeon runner, even at 90% sharing. Keep the broadcast path for
+        // uniform blocks. CPUID is a cost hint only, never an ISA guard.
+        internal static readonly bool UniformOnly = VInt.LaneCount == 4 || IntelWithAvx512();
+
+        private static bool IntelWithAvx512()
+        {
+            if (!X86Base.IsSupported)
+                return false;
+
+            var (maxLeaf, ebx, ecx, edx) = X86Base.CpuId(0, 0);
+            // "GenuineIntel" in EBX, EDX, ECX. Query hardware even when
+            // the runtime disables AVX-512 in a comparison run.
+            return maxLeaf >= 7 && ebx == 0x756e6547 && edx == 0x49656e69 &&
+                ecx == 0x6c65746e && (X86Base.CpuId(7, 0).Ebx & (1 << 16)) != 0;
+        }
+    }
+
     // The caller validated the complete range and rounded it to full gangs.
     // This is only a dispatch decision. The broadcast loop rechecks every key.
     private static bool MostlyShared(ref int input, int start, int stop)
@@ -238,11 +258,12 @@ public static partial class Memory
 
         // Look at every lane, including when the first and last keys match.
         // Four lanes save fewer reads per broadcast, so require more sharing.
-        // On AVX-512 a mixed gang is inexpensive to gather. Keep the larger
-        // sample to avoid rejecting nearly uniform blocks by chance.
-        int samples = width == 4 ? 32 : Avx512F.IsSupported ? 64 : 16;
+        // With fast AVX-512 gathers a larger sample avoids rejecting
+        // nearly uniform blocks by chance.
+        bool uniformOnly = LookupPolicy.UniformOnly;
+        int samples = uniformOnly ? 32 : Avx512F.IsSupported ? 64 : 16;
         int half = Math.Min(samples, count / 2);
-        int budget = width == 4 ? 0 : half / 3;
+        int budget = uniformOnly ? 0 : half / 3;
         for (int j = 0; j < half; j++)
         {
             int offset = j * width;
