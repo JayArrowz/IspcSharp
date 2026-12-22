@@ -31,8 +31,12 @@ baseline=$(mktemp -d)
 git archive "$previous" | tar -x -C "$baseline"
 echo "Benchmarking previous revision $previous"
 (
-    cd "$baseline"
-    dotnet run -c Release --project "$project" -- "${options[@]}"
+    # The archive has no .git metadata. Match the repository's CS1591 setting
+    # even when Roslyn misses .editorconfig under a symlinked macOS temp path.
+    cd -P "$baseline"
+    dotnet run -c Release --project "$project" \
+        -p:MinVerSkip=true -p:EnableSourceControlManagerQueries=false \
+        -p:EnableSourceLink=false -p:NoWarn=1591 -- "${options[@]}"
 )
 
 echo "Benchmarking current revision $(git rev-parse HEAD)"
