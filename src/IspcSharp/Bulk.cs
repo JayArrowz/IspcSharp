@@ -81,8 +81,11 @@ public static partial class Memory
             return start;
 
         // A parallel worker may own just one chunk of a much larger output.
-        if (output.Length >= 1 << 21 && end - start >= 16384 && (Sse.IsSupported || AdvSimd.Arm64.IsSupported))
-            return StreamBlocks<TOp>(a, b, output, start, end, gain);
+        bool stream = output.Length >= 1 << 21 && end - start >= 16384 && (Sse.IsSupported || AdvSimd.Arm64.IsSupported);
+        // Vector<float> can stay at 256 bits even when the CPU supports AVX-512.
+        // Use whole cache lines for cached output as well on wide targets.
+        if (stream || (Avx512F.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams))
+            return AlignedBlocks<TOp>(a, b, output, start, end, gain, stream);
 
         return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
     }
@@ -139,11 +142,35 @@ public static partial class Memory
             return start;
         }
 
-        return StreamBlocks<Sum>(a, b, output, start, end, 0);
+        return AlignedBlocks<Sum>(a, b, output, start, end, 0, stream: true);
     }
 
-    private static unsafe int StreamBlocks<TOp>(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
-        Span<float> output, int start, int end, float gain) where TOp : struct, IFloatOperation
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe void WideBlock<TOp>(float* x, float* y, float* dst, Vector512<float> scale, bool stream)
+        where TOp : struct, IFloatOperation
+    {
+        var v0 = TOp.Apply(Vector512.Load(x), scale, Vector512.Load(y));
+        var v1 = TOp.Apply(Vector512.Load(x + 16), scale, Vector512.Load(y + 16));
+        var v2 = TOp.Apply(Vector512.Load(x + 32), scale, Vector512.Load(y + 32));
+        var v3 = TOp.Apply(Vector512.Load(x + 48), scale, Vector512.Load(y + 48));
+        if (stream)
+        {
+            v0.StoreAlignedNonTemporal(dst);
+            v1.StoreAlignedNonTemporal(dst + 16);
+            v2.StoreAlignedNonTemporal(dst + 32);
+            v3.StoreAlignedNonTemporal(dst + 48);
+        }
+        else
+        {
+            v0.StoreAligned(dst);
+            v1.StoreAligned(dst + 16);
+            v2.StoreAligned(dst + 32);
+            v3.StoreAligned(dst + 48);
+        }
+    }
+
+    private static unsafe int AlignedBlocks<TOp>(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
+        Span<float> output, int start, int end, float gain, bool stream) where TOp : struct, IFloatOperation
     {
         int w = Vector<float>.Count;
         var scale = new Vector<float>(gain);
@@ -162,16 +189,17 @@ public static partial class Memory
             if (Avx512F.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams)
             {
                 var wide = Vector512.Create(gain);
-                for (; i <= stop - 64; i += 64)
+                if (stream)
                 {
-                    var v0 = TOp.Apply(Vector512.Load(x + i), wide, Vector512.Load(y + i));
-                    var v1 = TOp.Apply(Vector512.Load(x + i + 16), wide, Vector512.Load(y + i + 16));
-                    var v2 = TOp.Apply(Vector512.Load(x + i + 32), wide, Vector512.Load(y + i + 32));
-                    var v3 = TOp.Apply(Vector512.Load(x + i + 48), wide, Vector512.Load(y + i + 48));
-                    v0.StoreAlignedNonTemporal(dst + i);
-                    v1.StoreAlignedNonTemporal(dst + i + 16);
-                    v2.StoreAlignedNonTemporal(dst + i + 32);
-                    v3.StoreAlignedNonTemporal(dst + i + 48);
+                    for (; i <= stop - 64; i += 64)
+                        WideBlock<TOp>(x + i, y + i, dst + i, wide, stream: true);
+                }
+                else
+                {
+                    for (; i <= stop - 64; i += 64)
+                        WideBlock<TOp>(x + i, y + i, dst + i, wide, stream: false);
+                    for (; i <= stop - 16; i += 16)
+                        TOp.Apply(Vector512.Load(x + i), wide, Vector512.Load(y + i)).StoreAligned(dst + i);
                 }
             }
             else
@@ -197,7 +225,8 @@ public static partial class Memory
                 }
             }
 
-            StoreFence();
+            if (stream)
+                StoreFence();
             for (; i <= stop - w; i += w)
                 TOp.Apply(Vector.Load(x + i), scale, Vector.Load(y + i)).Store(dst + i);
             if (i < stop)
