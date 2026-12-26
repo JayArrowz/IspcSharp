@@ -34,6 +34,47 @@ def patch(name, changes):
     (out / (name + ".kt")).write_text(code)
 
 
+# Recycle only when the recycler owns the last reference. Timeout and
+# multi-owner cases retain the published release semantics.
+patch("ByteBufRecycler", [
+    ("                    if (refCount > 0) {", """                    if (refCount == 1 && bench.Batch.recycle(next.buffer)) {
+                        iterator.remove()
+                        continue
+                    }
+                    if (refCount > 0) {"""),
+])
+allocation = ("allocator.buffer(BUF_CAPACITY, BUF_CAPACITY)", "bench.Batch.acquire(allocator, BUF_CAPACITY)")
+
+
+def cache_masks(name, allowed, index, observer):
+    arguments = f"            {index},\n            {observer},"
+    original = "        writer.pExtendedInfo(\n            buffer,\n" + arguments + """
+            flag,
+            blocks,
+        )"""
+    # Keep the real writer for the first occurrence, other clients and
+    # observer-dependent blocks. Filter and chat/appearance tracking run first.
+    patch(name, [
+        ("    internal fun postUpdate() {", """    private val maskCache = bench.MaskCache()
+
+    internal fun postUpdate() {
+        maskCache.reset()"""),
+        (original, f"""        val reusable = oldSchoolClientType == OldSchoolClientType.DESKTOP &&
+            flag and ({allowed}).inv() == 0
+        val out = buffer.buffer
+        if (!reusable || !maskCache.copyTo(out, flag)) {{
+            val start = out.writerIndex()
+            writer.pExtendedInfo(buffer, {index}, {observer}, flag, blocks)
+            if (reusable) maskCache.remember(out, start, flag)
+        }}"""),
+    ])
+
+
+cache_masks("PlayerAvatarExtendedInfo", "SAY or SEQUENCE or APPEARANCE or MOVE_SPEED or FACE",
+            "localIndex", "observer.localIndex")
+cache_masks("NpcAvatarExtendedInfo", "SAY or SEQUENCE",
+            "avatarIndex", "observerIndex")
+
 patch("WorldEntityInfo", [
     ("private var rootBuildArea:", "internal var rootBuildArea:"),
 ])
@@ -47,10 +88,47 @@ patch("PlayerInfoProtocol", [
         putBitcodes()"""),
 ])
 patch("PlayerInfo", [
-    ("        bitBuf.use { processLowResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, it, skipStationary = false) }",
-     """        if (bench.Batch.rootOnly) {
+    allocation,
+    ("        val bitBuf = buffer.toBitBuf()", """        val bitBuf = buffer.toBitBuf()
+        if (bench.Batch.rootOnly) {
             bench.Batch.plan(this, worldEntityInfo.rootBuildArea, lowResolutionIndices, lowResolutionCount,
                 stationary, highPriorityPlayers)
+        }"""),
+    # Login/reallocation, hidden and self checks above this point still apply.
+    ("        if (other.avatar.allocateCycle == PlayerInfoProtocol.cycleCount) {\n            return false\n        }",
+     """        if (other.avatar.allocateCycle == PlayerInfoProtocol.cycleCount) {
+            return false
+        }
+        if (bench.Batch.rootOnly) return bench.Batch.visible(other.localIndex)"""),
+    # Combine the update bit, mask bit and precomputed movement. Large
+    # teleports can exceed an Int and keep the separate movement write.
+    ("""        buffer.pBits(1, 1)
+        if (extendedInfo) {
+            extendedInfoIndices[extendedInfoCount++] = index.toShort()
+            buffer.pBits(1, 1)
+        } else {
+            buffer.pBits(1, 0)
+        }
+        if (highResBuf != null) {
+            buffer.pBits(highResBuf)
+        } else {
+            buffer.pBits(2, 0)
+        }""", """        if (extendedInfo) extendedInfoIndices[extendedInfoCount++] = index.toShort()
+        val prefix = if (extendedInfo) 3 else 2
+        if (highResBuf == null) {
+            buffer.pBits(4, prefix shl 2)
+        } else {
+            val width = highResBuf.readableBits()
+            if (width <= 29) {
+                val bits = highResBuf.gBitsLong(highResBuf.readerIndex(), width).toInt()
+                buffer.pBits(width + 2, (prefix shl width) or bits)
+            } else {
+                buffer.pBits(2, prefix)
+                buffer.pBits(highResBuf)
+            }
+        }"""),
+    ("        bitBuf.use { processLowResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, it, skipStationary = false) }",
+     """        if (bench.Batch.rootOnly) {
             for (pass in 0..1) {
                 bitBuf.use { output ->
                     var cursor = bench.Batch.HEADER + pass * bench.Batch.SLOTS
@@ -76,6 +154,7 @@ patch("PlayerInfo", [
         bitBuf.use { processLowResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, it, skipStationary = false) }"""),
 ])
 patch("NpcInfo", [
+    allocation,
     # Previous, selected and retained sets are queried in three distinct phases.
     ("        search(details, renderDistance, zoneSearchRadius)", """        bench.Batch.startSet()
         for (k in 0..<details.highResolutionNpcIndexCount) {

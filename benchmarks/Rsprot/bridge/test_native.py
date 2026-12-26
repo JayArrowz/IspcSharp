@@ -11,7 +11,7 @@ lib.npcs.argtypes = [c.POINTER(c.c_int)] * 3 + [c.c_int]
 lib.rebuild.argtypes = [c.POINTER(t) for t in (c.c_ubyte, c.c_uint64, c.c_ushort, c.c_ushort)] + [c.c_int]
 rng = Random(243)
 slots = 2048
-view = (c.c_int * (11 + 2 * slots))()
+view = (c.c_int * (11 + 3 * slots))()
 data = (c.c_int * (slots * 5))()
 view[:7] = [100, 200, 1, 87, 185, 114, 215]
 
@@ -30,6 +30,7 @@ def player_case(radius, preferred, move_every=11, ordered=False):
                           rng.choice([-1, 0, 1, 1]), rng.randrange(2), int(i % move_every == 0)]
     data[4 * slots] = sum(data[4 * slots + 1:])
     expected = [[], []]
+    visible = [False] * slots
     state = [0] * slots
     for which in (0, 1):
         skips = 0
@@ -43,6 +44,7 @@ def player_case(radius, preferred, move_every=11, ordered=False):
             in_view = level == 1 and max(abs(x - 100), abs(z - 200)) <= distance
             hit = i != 42 and level >= 0 and (distance == 2147483647 or
                   (in_view and 87 <= x <= 114 and 185 <= z <= 215))
+            visible[i] = hit
             state[i] = entry >> 15
             if hit or moved:
                 expected[which].append((skips << 12) | (hit << 11) | i)
@@ -57,6 +59,7 @@ def player_case(radius, preferred, move_every=11, ordered=False):
             stationary[entry & 2047] = entry >> 15
         assert lib.players(data, view, order, stationary, flags, mode) == len(ids)
         assert list(stationary) == state
+        assert list(map(bool, view[12 + 2 * slots:])) == visible[1:]
         for p, plan in enumerate(expected):
             start = 11 + p * slots
             assert view[start:start+len(plan)] == plan
@@ -109,6 +112,8 @@ player_case(0, 0, move_every=37, ordered=True)
 player_case(15, 15, move_every=4, ordered=True)
 for r in (0, 1, 15, 16384, 2147483646, 2147483647):
     player_case(r, r)
+for radius in (0, 3, 9, 14):
+    player_case(radius, 15, ordered=True)
 player_case(5, 15, move_every=1)
 player_case(6, 2147483647)
 for n in (0, 1, 7, 8, 9, 15, 16, 17, 80, 125, 149, slots):

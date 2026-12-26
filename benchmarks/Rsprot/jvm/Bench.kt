@@ -23,7 +23,12 @@ import java.io.File
 import java.util.concurrent.ForkJoinPool
 
 // The desktop codecs require a Huffman provider. SAY uses null-terminated ASCII here.
-private class World(val size: Int, val churn: Boolean, pooled: Boolean) {
+private class World(val size: Int, scenario: String, pooled: Boolean) {
+    private val churn = scenario == "churn"
+    private val resize = scenario == "resize"
+    private val packed = scenario == "packed"
+    private val crowded = resize || packed
+    private val npcWidth = if (crowded) 125 else size * 5
     val protocols: InfoProtocols
     val factory: NpcAvatarFactory
     init {
@@ -49,37 +54,78 @@ private class World(val size: Int, val churn: Boolean, pooled: Boolean) {
 
     private fun x(i: Int, width: Int) = 3200 + i / width * 32 + i % 6
     private fun z(i: Int) = 3200 + i % 8
+    // Room centres stay 32 tiles apart. A 14x14 grid fits in the default
+    // view even when walking or running, then forces automatic range changes.
+    private fun playerX(i: Int) = if (resize) 3200 + i / size * 32 + i % size % 14 else x(i, size)
+    private fun playerZ(i: Int) = if (resize) 3200 + i % size / 14 % 14 else z(i)
     private val viewers = Array(2000) { i ->
         protocols.alloc(i + 1, OldSchoolClientType.DESKTOP).apply {
-            updateRootCoord(0, x(i, size), z(i))
-            updateRootBuildAreaCenteredOnPlayer(x(i, size), z(i))
+            updateRootCoord(0, playerX(i), playerZ(i))
+            updateRootBuildAreaCenteredOnPlayer(playerX(i), playerZ(i))
+            if (packed) playerInfo.avatar.setPreferredPlayerCountLimit(size + 1)
+            if (resize && i % 41 == 0) playerInfo.avatar.setHighPriority()
             val login = Unpooled.buffer(5000)
             playerInfo.handleAbsolutePlayerPositions(login)
             login.release()
         }
     }
-    private val npcs = Array(10000) { i -> factory.alloc(i, 100, 0, x(i, size * 5), z(i)) }
+    private val npcs = Array(10000) { i -> factory.alloc(i, 100, 0, x(i, npcWidth), z(i)) }
+
+    init {
+        if (resize) for ((i, viewer) in viewers.withIndex()) {
+            val target = i / size * size + (i % size + 97) % size
+            viewer.playerInfo.setHighPriority(viewers[target].playerInfo.avatar)
+        }
+    }
 
     fun checkLists() {
         for ((i, viewer) in viewers.withIndex()) {
             val high = viewer.playerInfo.getHighResolutionIndices()
             val local = viewer.npcInfo.getHighResolutionIndices(NpcInfo.ROOT_WORLD)
-            check(high.size == size && high.indices.all { high[it] == i / size * size + it + 1 }) { "player $i: $high" }
-            check(local.size == size * 5 && local.indices.all { local[it] == i / size * size * 5 + it }) { "npc $i: $local" }
+            val base = i / size * size
+            if (resize) {
+                check(viewer.playerInfo.avatar.getResizeRange() < 15 && i + 1 in high)
+            } else {
+                check(high.size == minOf(size, viewers.size - base) &&
+                    high.indices.all { high[it] == base + it + 1 }) { "player $i: $high" }
+            }
+            check(local.size == npcWidth && local.indices.all { local[it] == i / size * npcWidth + it }) { "npc $i: $local" }
         }
     }
 
     // Validate list order as well as payloads. Keep this outside timed code.
     fun lists(out: DataOutputStream) {
         var peakNpcs = 0
-        for (viewer in viewers) {
+        var minOthers = viewers.size
+        var maxOthers = 0
+        var totalOthers = 0
+        var minRange = 15
+        var maxRange = 0
+        for ((i, viewer) in viewers.withIndex()) {
             val players = viewer.playerInfo.getHighResolutionIndices()
             val local = viewer.npcInfo.getHighResolutionIndices(NpcInfo.ROOT_WORLD)
             peakNpcs = maxOf(peakNpcs, local.size)
+            if (crowded) {
+                val others = players.size - 1
+                check(i + 1 in players)
+                if (packed) check(others == minOf(size, viewers.size - i / size * size) - 1)
+                minOthers = minOf(minOthers, others)
+                maxOthers = maxOf(maxOthers, others)
+                totalOthers += others
+                val radius = viewer.playerInfo.avatar.getResizeRange()
+                minRange = minOf(minRange, radius)
+                maxRange = maxOf(maxRange, radius)
+                out.writeByte(radius)
+            }
             out.writeShort(players.size)
             for (index in players) out.writeShort(index)
             out.writeShort(local.size)
             for (index in local) out.writeShort(index)
+        }
+        if (crowded) {
+            if (resize) check(minRange < 15)
+            if (packed) check(maxOthers == 255 && minRange == 15)
+            println("density,$minOthers,$totalOthers,$maxOthers,$minRange,$maxRange")
         }
         if (churn) check(peakNpcs == 149) { "NPC cap not exercised: $peakNpcs" }
     }
@@ -96,7 +142,21 @@ private class World(val size: Int, val churn: Boolean, pooled: Boolean) {
     fun players(t: Int, dump: DataOutputStream?): Int {
         for (i in viewers.indices) {
             val dx = if (t >= 0 && i % 2 == 0 && t % 2 == 0) 1 else 0
-            if (churn && t >= 0) {
+            if (crowded && t >= 0) {
+                val avatar = viewers[i].playerInfo.avatar
+                // A rotating sixteenth changes rooms in the adaptive case.
+                val shift = if (resize && i % 16 == t) 32 else 0
+                val dest = playerX(i) + shift + if (dx != 0 && i % 4 == 0) 2 else dx
+                viewers[i].updateRootCoord(0, dest, playerZ(i))
+                if (resize) viewers[i].updateRootBuildAreaCenteredOnPlayer(dest, playerZ(i))
+                val blocks = avatar.extendedInfo
+                if (i % 4 == t % 4) blocks.setColour(0, t + 1)
+                if (i % 2 == t % 2) blocks.setSequence(808 + t, 0)
+                if (i % 8 == (t + 1) % 8) {
+                    val target = i / size * size + (i % size + 1) % minOf(size, viewers.size - i / size * size)
+                    blocks.addHitMark(target + 1, 1, 2, 3, 5 + t)
+                }
+            } else if (churn && t >= 0) {
                 val avatar = viewers[i].playerInfo.avatar
                 val away = i % 8 == t
                 val tile = x(i, size) + dx + if (away) 32 else 0
@@ -168,7 +228,7 @@ fun main(args: Array<String>) {
     val engine = System.getProperty("engine", "RSProt")
     val fair = System.getProperty("engine") != null
     val churn = scenario == "churn"
-    val w = World(group.toInt(), churn, fair)
+    val w = World(group.toInt(), scenario, fair)
     repeat(5) { w.players(-1, null); w.npcs(-1, null) }
     w.checkLists()
     fun phase(i: Int) = if (scenario == "idle") -1 else i % 8
@@ -180,7 +240,7 @@ fun main(args: Array<String>) {
             if (fair && dump != null) w.lists(dump)
         }
     }
-    if (!churn) w.checkLists()
+    if (!churn && scenario != "resize") w.checkLists()
     val rows = StringBuilder()
     repeat(warm.toInt() + ticks.toInt()) { i ->
         val t = phase(i)
@@ -207,6 +267,7 @@ fun main(args: Array<String>) {
             val zones = batch.getMethod("getNpcCalls").invoke(instance) as Long
             val expected = 2000L * (29 + warm.toInt() + ticks.toInt())
             check(calls == expected && zones > 0) { "Missing native calls: $calls / $zones" }
+            batch.methods.singleOrNull { it.name == "drain" }?.invoke(instance)
             System.err.println("$engine player calls=$calls NPC zones=$zones")
         }
     }

@@ -1,95 +1,122 @@
-# RSProt with IspcSharp at 2,000 players and 10,000 NPCs
+# RSProt player and NPC updates in crowds
 
-This benchmark measures the cost of replacing parts of RSProt's player and NPC updating with IspcSharp. All variants use the same revision 243 desktop codecs, pooled Netty buffers, protocol workers, avatar state and packet lifecycle. The two native variants call a .NET 10 NativeAOT library through the JDK foreign function API. This is a single-worker benchmark integration. A standalone implementation of the entire RSProt library is outside its scope.
+This benchmark runs **2,000 player sessions and 10,000 NPCs** through RSProt revision 243 on one synchronous worker. It measures player and NPC time separately. The accelerated builds use IspcSharp and .NET NativeAOT alongside the actual RSProt state, priority rules, filters, desktop codecs, Netty buffers and packet lifecycle.
 
-| Engine | What runs |
+## How many players can a viewer see?
+
+RSProt counts the viewer in the high-resolution list. Its default target is **250 including self**. When the preceding count reaches that target, the viewer's range shrinks by one tile per update down to zero. After enough quieter ticks RSProt tries to expand it again. Density, movement and priority exceptions let the list exceed 255 other players. This is a result about RSProt's server-side list. The benchmark does not test client rendering.
+
+The pinned [Maven sources](https://repo.maven.apache.org/maven2/net/rsprot/osrs-243-model/1.0.0-ALPHA-20261211/osrs-243-model-1.0.0-ALPHA-20261211-sources.jar) contain the implementation in `PlayerAvatar.resize`. See also [the resizing code on GitHub](https://github.com/blurite/rsprot/blob/accd0e79f8cc1970fc0e886233563d0e665c87a5/protocol/osrs-243/osrs-243-model/src/main/kotlin/net/rsprot/protocol/game/outgoing/info/playerinfo/PlayerAvatar.kt#L282-L306).
+
+- **Packed** holds 255 other players in view for 1,792 viewers in seven full rooms. The remaining 208 viewers see 207 others. This test deliberately sets the preferred count to 257 so the default resizing policy cannot lower the load.
+- **Resize** starts five rooms with 400 players each, leaving the default target and radius unchanged. A rotating sixteenth moves 32 tiles east each tick, returning on the next tick. Each viewer prioritises one other player, and every 41st avatar gets global priority.
+
+The [untimed captures](results/density.csv) show the following counts over 32 snapshots per scenario, covering all 2,000 viewers. Minima and maxima describe the captured ticks only.
+
+| Case | Minimum others | Mean others | Maximum others | Observed radius |
+|---|---:|---:|---:|---:|
+| Packed | 207 | 250.01 | 255 | 15 |
+| Resize | 9 | 225.17 | 372 | 4–11 |
+
+These workloads produced **9.31–9.34 MB** of player payload per timed tick in packed rooms and **11.30–13.50 MB** with resizing, summed across all viewers. The original mixed trace produced 38–42 kB per tick. Sizes exclude network framing.
+
+Both tests include walking, running, animation changes on half the players, appearance changes on a quarter, overhead speech on an eighth and observer-dependent hits on another eighth. The 10,000 NPCs stay active in groups of 125 spread across 80 zones. Only the groups near players contribute local NPC payloads. The original churn case below separately exercises the 149-NPC local limit.
+
+## Crowded results
+
+Times are milliseconds per world tick. Players, NPCs and combined times are medians. Combined median and nearest-rank p95 use the sum within each tick.
+
+| Players per room / NPCs | Activity | Engine | Players | NPCs | Combined | Combined p95 |
+|---|---|---|---:|---:|---:|---:|
+| 256 / 125 | packed | RSProt | 80.276 | 30.793 | 111.254 | 137.407 |
+| 256 / 125 | packed | Previous | 45.608 | 19.760 | 65.738 | 72.902 |
+| 256 / 125 | packed | Scalar | 43.693 | 18.655 | 61.729 | 70.939 |
+| 256 / 125 | packed | IspcSharp | 28.415 | 16.137 | 44.924 | 58.815 |
+| 400 / 125 | resize | RSProt | 98.977 | 34.333 | 133.452 | 175.215 |
+| 400 / 125 | resize | Previous | 78.926 | 23.178 | 102.458 | 112.371 |
+| 400 / 125 | resize | Scalar | 68.208 | 20.242 | 89.248 | 95.251 |
+| 400 / 125 | resize | IspcSharp | 49.931 | 19.704 | 69.967 | 80.040 |
+
+The revised player phase used **37.7% less time in packed rooms** and **36.7% less with default resizing** than the previous SIMD build. The combined median fell 31.7% in both cases. The improvement held in both engine orders.
+
+Compared with stock, the combined speedups were **2.48×** and **1.91×** respectively. Comparing only the current scalar and vector paths, SIMD cut combined time by 27.2% and 21.6%. Most of the SIMD gain came from players. The adaptive NPC difference between scalar and vector was only 0.54 ms.
+
+**RSProt** is the unmodified published library. **Previous** uses the SIMD overlay and native library from commit `603aa1f`, running the exact same new JVM workload. **Scalar** runs the revised overlay with scalar C# loops. **IspcSharp** runs the revised overlay with vector paths enabled. Use the last two rows of each case to estimate SIMD's contribution. The previous-to-current comparison includes changes to the Kotlin code, memory reuse and SIMD together.
+
+## What changed
+
+| Area | Implementation |
 |---|---|
-| RSProt | Published [revision 243 library](https://repo.maven.apache.org/maven2/net/rsprot/osrs-243-model/1.0.0-ALPHA-20261211/), unmodified |
-| Scalar | RSProt with the Kotlin overlay and scalar C# kernels |
-| IspcSharp | The same overlay and C# kernels with SIMD enabled |
+| Resized views | [Visibility.cs](native/Visibility.cs) expands the observer's priority bits, combines them with global priority and selects each lane's radius. It checks plane, Chebyshev distance and build-area bounds in the same loop. The equal-range fast path remains available. |
+| Nearby players | The native planner now runs before the two high-resolution passes. They reuse its visibility decisions after RSProt's self, hidden, logout and reallocation checks. The planner still preserves both low-resolution skip passes and wire order. |
+| Movement | [The Kotlin overlay](bridge/attach.py) combines the update bit, extended-info bit and ordinary high-resolution player movement into one write. Large teleports use a separate movement write. |
+| Masks | [MaskCache](bridge/Batch.kt) copies a complete desktop mask from the first real encoding of an avatar that tick. It checks the effective flags after filtering, appearance bookkeeping and chat tracking. It only accepts combinations of player SAY, sequence, appearance, move speed and face flags, or NPC SAY and sequence. Observer-specific hits, health bars and tinting use RSProt's writer. The key expires in post-update. |
+| Packet buffers | The recycler transfers its last reference to a bounded queue. Acquisition checks the allocator and capacity and clears the indices. The original timeout path remains for outstanding references. The benchmark drains the spare queue at shutdown. |
 
-Use Scalar versus IspcSharp to measure the effect of enabling the vector paths. The stock comparison also includes new data layouts, list and membership algorithms, combined bit writes, recompiled Kotlin call sites and foreign call costs. The earlier [standalone subset experiment](Standalone.md) handles fewer protocol features and has separate timings.
+The single-worker queue holds at most 2,048 spare 40,000-byte buffers, about 78 MiB of logical capacity, plus allocator overhead. This exchanges memory for fewer allocations. The shared scratch arrays, queue and mask caches require the synchronous worker used here. Multiple concurrent protocol workers would require separate scratch storage and coordination of mask publication and buffer ownership.
 
-## Measured results
+For the full sequence of changes see the [earlier integration report](FirstPass.md) and [standalone subset](Standalone.md). The latter handles a smaller set of protocol features and is excluded from these tables.
 
-All times are milliseconds per world tick, including all 2,000 viewers. The first three columns of times are medians. The combined median and nearest-rank p95 use per-tick sums.
+## Original workloads rerun
+
+**Mixed** has 15 other players and 80 NPCs nearby, with walking and overhead text. **Churn** starts at 24 other players and 125 NPCs. It adds teleports across regions and planes, hidden avatars, appearance changes, hits, animations and NPC group transfers. The busiest NPC zones reach 157 candidates for 149 slots.
 
 | Initial neighbours / NPCs | Activity | Engine | Players | NPCs | Combined | Combined p95 |
 |---|---|---|---:|---:|---:|---:|
-| 15 / 80 | mixed | RSProt | 45.155 | 19.639 | 64.821 | 73.728 |
-| 15 / 80 | mixed | Scalar | 27.866 | 16.282 | 44.038 | 57.090 |
-| 15 / 80 | mixed | IspcSharp | 8.847 | 15.268 | 24.074 | 46.694 |
-| 24 / 125 | churn | RSProt | 64.671 | 42.197 | 107.255 | 121.299 |
-| 24 / 125 | churn | Scalar | 47.594 | 29.470 | 76.859 | 83.250 |
-| 24 / 125 | churn | IspcSharp | 35.129 | 33.868 | 68.284 | 77.226 |
+| 15 / 80 | mixed | RSProt | 48.379 | 21.828 | 70.139 | 89.688 |
+| 15 / 80 | mixed | Scalar | 24.263 | 14.902 | 39.213 | 73.020 |
+| 15 / 80 | mixed | IspcSharp | 14.910 | 28.359 | 42.724 | 47.887 |
+| 24 / 125 | churn | RSProt | 73.049 | 48.989 | 122.521 | 139.315 |
+| 24 / 125 | churn | Scalar | 52.337 | 36.366 | 88.849 | 104.627 |
+| 24 / 125 | churn | IspcSharp | 33.360 | 32.233 | 65.829 | 74.624 |
 
-Against stock, the combined median fell **62.9% in mixed activity** and **36.3% under churn**. Against the same integration with scalar kernels, SIMD reduced the combined median by **45.3%** and **11.2%** respectively. The largest saving was in player updates. Under churn the NPC phase alone was slower with SIMD in both forks.
+### Mixed workload with a longer warm-up
 
-The [earlier SIMD run](results/before.csv) measured 36.474 ms mixed and 86.116 ms churn. The [revised run](results/after.csv) measured 24.074 and 68.284 ms, respectively. Stock also moved from 59.515 to 64.821 ms mixed and from 114.644 to 107.255 ms churn. Use the within-run comparisons above to judge the gains. Two forks give limited information about variation across runs.
+The short mixed run shows why warm-up matters. SIMD's combined median was higher than scalar's. The median of the final eight ticks fell to 21.55 and 22.07 ms across the two SIMD forks. To check that sensitivity, the [longer mixed run](results/mixed-long.csv) used 96 warm-up ticks and 96 timed ticks for every engine in both orders.
 
-### NPC control
+| Initial neighbours / NPCs | Activity | Engine | Players | NPCs | Combined | Combined p95 |
+|---|---|---|---:|---:|---:|---:|
+| 15 / 80 | mixed | RSProt | 50.135 | 21.846 | 72.031 | 78.308 |
+| 15 / 80 | mixed | Scalar | 24.047 | 14.431 | 38.597 | 41.986 |
+| 15 / 80 | mixed | IspcSharp | 7.211 | 14.855 | 22.044 | 24.924 |
 
-To isolate the NPC switch, [npc_control.py](npc_control.py) repeated the churn workload with player SIMD always enabled. Each JVM used the same warm-up, sample count and CPU as the main run. Both orders were tested, and all captures and measured payload sizes matched stock. The [control samples](results/npc-control.csv) give the following medians in milliseconds.
+With more warm-up the combined SIMD median was 22.04 ms. Both forks were faster than scalar overall, although the NPC medians alone were close. No timed ticks were discarded from either run. The two crowded workloads and the original churn workload did not show the same late drop in eight-tick medians.
 
-| NPC kernel | NPC fork 1 | NPC fork 2 | NPC pooled | Player pooled |
-|---|---:|---:|---:|---:|
-| Scalar | 38.330 | 37.786 | 38.060 | 40.141 |
-| IspcSharp | 36.659 | 33.857 | 35.501 | 34.376 |
+## Validation and timing
 
-The NPC ordering reversed relative to the main comparison. Even the unchanged player phase varied by 5.8 ms, more than the 2.6 ms NPC difference. These runs do **not** establish a consistent end-to-end NPC benefit from SIMD alone. Both variants improved over stock in the main run, and both use the faster membership algorithm and batched writes. The benchmark keeps the vector NPC path available for further testing.
+[Bench.kt](jvm/Bench.kt) drives a deterministic eight-tick input sequence. The adaptive range is stateful and can vary across repeats. Before warm-up and after timing, each JVM captures eight consecutive ticks of length-prefixed payloads and ordered high-resolution lists for every viewer. Crowd captures also store the individual view radii. The runners require byte-for-byte equality with stock, check timed player and NPC byte totals for every tick and check that the native calls actually ran.
 
-## What changed after profiling
+[Native checks](bridge/test_native.py) cover visibility, priority exceptions, skip planning, list rebuilding, range boundaries, stale NPC membership, unsigned IDs and vector tails. [CacheTest.java](bridge/CacheTest.java) holds a packet across a recycle cycle, verifies its bytes, releases it and checks reuse. It also tests buffer capacity changes, forced expiry, mask keys, copying and invalidation.
 
-Java Flight Recorder (JFR) samples from the earlier IspcSharp run highlighted two loops that still did substantial work. In mixed activity, `PlayerInfo.postUpdate` accounted for 16.2% of sampled Java methods and `UnsortedTopKArray.contains` for 7.2%. In churn, `WrappedBitBuf.pBitsUnsafe(int, int)` accounted for 13.7%. These percentages apply only to the sampled Java frames. JFR can attribute time to Java frames near native calls and cannot break down the C# kernels.
+Both suites used a Ryzen 9 5900X pinned to logical CPU 4, eight AVX2 lanes, JBR 25.0.3, a 1–2 GiB heap, Maven 3.9.11, .NET SDK 11.0.100 and NativeAOT 10.0.10. Each case ran in two fresh JVMs per engine in opposite orders. The main comparisons used 32 warm-up and 48 timed ticks per JVM, pooling 96 samples per row. The longer mixed run pools 192 samples per row. Two forks give limited evidence about variation on other machines.
 
-| Work | Change | Why |
-|---|---|---|
-| Player visibility | Compare contiguous coordinate, level and boundary columns in vectors. | Every viewer classifies up to 2,047 slots. Hidden and absent players have a sentinel level. |
-| Player skip runs | Count stationary and active lanes separately in consecutive quiet groups. Set their flags with one vector store. | A focused eight-lane test cut a quiet planner call from about 4.1 to 1.9 µs. With frequent movement the group tests cost more than they saved. The planner bypasses grouping at 256 coarse changes on this CPU. |
-| Player list rebuilding | Rotate activity flags and emit packed IDs for all-low or all-high groups. | Most groups have a single resolution. Mixed groups use a scalar loop to preserve ordering. Slot zero is reserved. |
-| NPC eligibility | Batch each occupied zone, test level, accessibility, build area and distance, then gather membership by unsigned NPC ID. | The zone index already limits candidates. Each viewer now builds the previous membership set once and shares it across zones. |
-| NPC removals and additions | Reuse a generation-stamped table for the selected set and then the retained set. | Constant-time membership avoids rescanning the priority or high-resolution arrays. RSProt still decides selection and tie order. Both native variants benefit. |
-| Movement codes | Join the player update bit to its movement and combine successive NPC codes into writes of up to 31 bits. | Code widths depend on prior events. Fewer calls to the scalar writer retain wire order and byte alignment. |
-
-The focused planner test timed nine batches of 4,000 native calls through Python ctypes on CPU 4. Each call had 2,031 ordered low-resolution IDs and no moves or promotions. A second input with one quarter of IDs moving exposed the cost of unconditional group tests. The 256-change threshold is a heuristic of one change per eight slots. Other CPUs and movement patterns may favour a different threshold.
-
-### Limits and remaining work
-
-The player planner processes both low-resolution passes in wire order. It keeps scalar handling for gaps, promotions, explicit moves, differing priority ranges and extreme radii. If a player belongs to a non-root world, RSProt handles the low-resolution passes. NPC distance tests for non-root zones and arrays larger than 2,048 slots use the original path.
-
-RSProt still handles high-resolution player decisions, priority limits, observer-specific masks, appearance caches, extended blocks, packet buffers and recycling. The mask bits control different, variable-length writes per observer. Parallel encoding would need to track output offsets and preserve packet order. This benchmark does not establish a benefit for that change. Neither the profile nor these two traces can rule out further gains.
-
-A follow-up profile put `NpcAvatarExtendedInfo.pExtendedInfo` and Netty run allocation among the leading mixed-activity Java frames. Under churn, bit writes and byte access were still prominent. Neither `UnsortedTopKArray.contains` nor the old `PlayerInfo.postUpdate` loop appeared in the top 15 Java methods on either trace. The NativeAOT work is included in the wall-clock results.
-
-[Visibility.cs](native/Visibility.cs) contains the native kernels. [Batch.kt](bridge/Batch.kt) marshals the protocol data. [attach.py](bridge/attach.py) verifies the published source archive and creates four modified Kotlin classes under the ignored target directory. Only the two native variants load those classes. The bridge has one set of scratch buffers per process and requires the synchronous worker supplied by the harness.
-
-## Workloads and verification
-
-[Bench.kt](jvm/Bench.kt) drives the same deterministic eight-tick sequence in each JVM.
-
-- **Mixed** starts with groups of 16 players and 80 NPCs. Half walk east or west each tick. A rotating eighth of both populations sends overhead text.
-- **Churn** starts with groups of 25 players and 125 NPCs. A rotating eighth of players teleports. Some cross 8,192-tile boundaries or change planes. Visibility changes, half the players change appearance each tick, and a quarter of both populations receive hit marks and animations. NPCs switch zones in pairs of groups, creating crowds of 157 candidates and exercising the 149-NPC cap. Observer-specific hits and the resulting removals and additions use the stock codecs.
-
-Before warm-up and again after measurement, the harness writes eight ticks of length-prefixed player and NPC payloads and the ordered high-resolution lists of every viewer. The runner compares these files byte for byte against stock for each fork. It also checks that all native player calls occurred, NPC batches ran, and the measured packet byte totals agree for each tick. Both native variants passed all comparisons. Each matched 256,000 captured payloads across the two scenarios and forks. The byte captures and comparisons are untimed. Coverage is limited to these traces. Additional native tests exercise range boundaries, priority overrides, both skip passes, list rebuilding, stale NPC membership, unsigned NPC IDs and SIMD tails.
+All crowded and original workload captures matched across engines and both forks. The timers include movement and mask submission, batch preparation, foreign calls, protocol work, packet consumption and release. They exclude login, captures, game logic, network framing and transport, and a separate world-entity tick. Exact capture parity covers these traces. Other clients, layouts, masks and multi-world behaviour need separate verification.
 
 ## Reproduce
 
-Use Linux x64, JDK 25, Maven 3.9, Python 3, curl, the .NET 11 SDK with .NET 10 NativeAOT support and its native build prerequisites. Initial builds require access to Maven Central and NuGet. The compiled library targets the build CPU. From this directory select an available logical CPU or omit CPU to allow normal scheduling.
+Use Linux x64, JDK 25, Maven 3.9, Python 3, curl, the .NET 11 SDK and .NET 10 NativeAOT prerequisites. The initial build needs Maven Central and NuGet. Choose an available logical CPU for pinning.
 
 ```sh
-# Recalculate from the committed samples
-python3 summarize.py results/after.csv 2 96
-
-# Build and benchmark on this host
-CPU=4 ./compare.sh
-python3 summarize.py target/fair/results.csv 2 96
-# Optional NPC control after the default comparison
-CPU=4 python3 npc_control.py
-
-# Optional separate JFR recordings after the build
-CPU=4 ./profile.sh
+# From benchmarks/Rsprot
+./build.sh
+CPU=4 WARM=32 TICKS=48 RUNS=2 ./compare.sh --no-build
+CPU=4 python3 crowds.py
+CPU=4 MIXED_ONLY=1 WARM=96 TICKS=96 RUNS=2 RESULT_SUFFIX=-long ./compare.sh --no-build
 ```
 
-The recorded run used a Ryzen 9 5900X on CPU 4, JBR 25.0.3 with a 1–2 GiB heap, Maven 3.9.11, .NET SDK 11.0.100, NativeAOT 10.0.10 and eight AVX2 lanes. Each case used two fresh JVMs per engine, reversing engine order on the second fork, 64 warm-up ticks and 96 measured ticks per fork. The runner supports `WARM`, `TICKS` and `RUNS` overrides. Use `./compare.sh --no-build` only with current compiled outputs. Results and captures go to `target/fair/`. The optional profiler writes to `target/profile/` and requires the JDK `jfr` command.
+To include the **Previous** control, build an archive of the prior commit and point the crowd runner at that benchmark directory. It uses the current harness and switches only the overlay and native library.
 
-The timers include movement and mask submission, batch preparation, JVM/native calls, protocol processing and packet consumption. Login, network framing, sockets, game logic and a separate world-entity tick are excluded. These timings are single-worker measurements on one host.
+```sh
+archive=$(mktemp -d "$PWD/target/previous.XXXXXX")
+git -C ../.. archive 603aa1f | tar -x -C "$archive"
+./build.sh "$archive/benchmarks/Rsprot"
+CPU=4 PREVIOUS="$archive/benchmarks/Rsprot" python3 crowds.py
+```
+
+The [crowd runner](crowds.py) defaults to the reported tick counts. Without `PREVIOUS` it measures the three current engines. Both runners accept `WARM`, `TICKS` and `RUNS`. Generated captures and samples go under `target/crowds` or `target/fair`. To regenerate the tables directly from the [crowded samples](results/crowds.csv) and [original workload rerun](results/updated.csv), use Python alone.
+
+```sh
+python3 summarize.py results/crowds.csv 2 48
+python3 summarize.py results/updated.csv 2 48
+python3 summarize.py results/mixed-long.csv 2 96 --mixed-only
+```

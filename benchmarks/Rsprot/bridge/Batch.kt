@@ -1,5 +1,7 @@
 package bench
 
+import io.netty.buffer.ByteBuf
+import io.netty.buffer.ByteBufAllocator
 import java.lang.foreign.*
 import java.lang.foreign.ValueLayout.*
 import java.nio.file.Path
@@ -13,7 +15,7 @@ import net.rsprot.protocol.internal.game.outgoing.info.CoordGrid
 internal object Batch {
     const val SLOTS = 2048
     const val HEADER = 11
-    val result = IntArray(HEADER + 2 * SLOTS)
+    val result = IntArray(HEADER + 3 * SLOTS)
     private val playerData = IntArray(5 * SLOTS)
     private val npcData = IntArray(5 * SLOTS)
     private val lib = SymbolLookup.libraryLookup(Path.of("target/aot/Visibility.so").toAbsolutePath(), Arena.global())
@@ -45,6 +47,34 @@ internal object Batch {
             .invokeExact() as Int
         check(lanes > 1)
         System.err.println("IspcSharp lanes=$lanes player SIMD=$mode NPC SIMD=$npcMode")
+    }
+
+    // Only the recycler can transfer its last reference. The benchmark
+    // consumes packets synchronously but the previous tick may still be live.
+    private val free = ArrayDeque<ByteBuf>()
+    var bufferReuses = 0L
+    var maskReuses = 0L
+
+    fun recycle(buffer: ByteBuf): Boolean {
+        if (free.size >= SLOTS || buffer.refCnt() != 1) return false
+        free.addLast(buffer)
+        return true
+    }
+
+    fun acquire(allocator: ByteBufAllocator, size: Int): ByteBuf {
+        val buffer = free.removeLastOrNull() ?: return allocator.buffer(size, size)
+        if (buffer.alloc() !== allocator || buffer.capacity() != size || buffer.maxCapacity() != size) {
+            buffer.release()
+            return allocator.buffer(size, size)
+        }
+        bufferReuses++
+        return buffer.clear()
+    }
+
+    fun drain() {
+        while (free.isNotEmpty()) free.removeLast().release()
+        check(bufferReuses > 0 && maskReuses > 0)
+        System.err.println("Reused buffers=$bufferReuses masks=$maskReuses")
     }
 
     // One generation per set across all viewers. An NPC index is unsigned.
@@ -102,6 +132,8 @@ internal object Batch {
         playerCalls++
     }
 
+    fun visible(index: Int) = result[HEADER + 2 * SLOTS + index] != 0
+
     fun rebuild(flags: ByteArray, members: LongArray, low: ShortArray, high: ShortArray): Int =
         rebuild.invokeExact(MemorySegment.ofArray(flags), MemorySegment.ofArray(members),
             MemorySegment.ofArray(low), MemorySegment.ofArray(high), mode) as Int
@@ -125,5 +157,29 @@ internal object Batch {
         val count = npcs.invokeExact(npcInput, output, membership, npcMode) as Int
         check(count == n)
         npcCalls++
+    }
+}
+
+// One per avatar. Cache only complete, observer-independent desktop masks
+// after RSProt has filtered this observer and applied its tracking updates.
+internal class MaskCache {
+    private var bytes = ByteArray(0)
+    private var size = 0
+    private var key = -1
+
+    fun reset() { key = -1 }
+
+    fun copyTo(out: ByteBuf, flag: Int): Boolean {
+        if (key != flag) return false
+        out.writeBytes(bytes, 0, size)
+        Batch.maskReuses++
+        return true
+    }
+
+    fun remember(out: ByteBuf, start: Int, flag: Int) {
+        size = out.writerIndex() - start
+        if (bytes.size < size) bytes = ByteArray(size)
+        out.getBytes(start, bytes, 0, size)
+        key = flag
     }
 }

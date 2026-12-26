@@ -21,10 +21,9 @@ internal static unsafe class Visibility
 
         int x = view[0], z = view[1], plane = view[2], radius = view[7], preferred = view[8];
         var data = new ReadOnlySpan<int>(columns, Slots * 5);
-        Span<int> visible = stackalloc int[Slots];
+        // The high-resolution pass consumes the same decisions on the JVM.
+        var visible = new Span<int>(view + Header + 2 * Slots, Slots);
         int i = 0;
-        // For resized views each target can have a different radius. Use
-        // the same priority rules as RSProt, falling back to scalar here.
         // Use scalar deltas beyond the coordinate domain to avoid overflowing x + radius.
         if (simd != 0 && radius == preferred && (uint)radius <= 16384)
         {
@@ -35,6 +34,24 @@ internal static unsafe class Visibility
                 VInt tx = VInt.Load(data, i), tz = VInt.Load(data, Slots + i);
                 var hit = (tx >= left) & (tx <= right) & (tz >= bottom) & (tz <= top)
                     & VInt.Eq(VInt.Load(data, Slots * 2 + i), plane);
+                new VInt(hit.Bits).Store(visible, i);
+            }
+        }
+        else if (simd != 0 && (uint)radius <= 16384 && (uint)preferred <= 16384)
+        {
+            // A priority bit in the viewer's table OR the target's global
+            // priority selects the preferred range even during crowd resizing.
+            VInt lanes = VInt.ShiftLeftVariable(VInt.One, VInt.ProgramIndex);
+            for (; i <= Slots - VInt.LaneCount; i += VInt.LaneCount)
+            {
+                int word = (int)(priority[i >> 6] >> (i & 63));
+                VInt global = VInt.Load(data, 3 * Slots + i);
+                var regular = VInt.Eq((lanes & word) | global, VInt.Zero);
+                VInt range = VInt.Select(regular, radius, preferred);
+                VInt tx = VInt.Load(data, i), tz = VInt.Load(data, Slots + i);
+                VInt distance = VectorMath.Max(VectorMath.Abs(tx - x), VectorMath.Abs(tz - z));
+                var hit = (distance <= range) & VInt.Eq(VInt.Load(data, 2 * Slots + i), plane)
+                    & (tx >= view[3]) & (tx <= view[5]) & (tz >= view[4]) & (tz <= view[6]);
                 new VInt(hit.Bits).Store(visible, i);
             }
         }
