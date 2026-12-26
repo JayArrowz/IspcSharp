@@ -51,10 +51,17 @@ internal class NpcBits {
         val flags = jump or (if (extended) 8 else 0) or (npc.direction and 7)
         val dx = (npc.currentCoord.x - origin.x) and mask
         val dz = (npc.currentCoord.z - origin.z) and mask
+        val cycle = npc.spawnCycle
+        if (tag == 0 && !large && cycle == 0) {
+            // Exactly 48 bits. After the index the two type-tag bits and
+            // the clock-present bit are zero. Keep the pass unaligned.
+            fields.pBits(16, npc.index)
+            fields.pBits(32, (type shl 18) or (flags shl 13) or (dx shl 7) or dz)
+            return
+        }
         fields.pBits(18, (npc.index shl 2) or tag)
         val typeWidth = when (tag) { 0 -> 12; 1 -> 14; 2 -> 17; else -> 24 }
         fields.pBits(typeWidth + 5, (type shl 5) or flags)
-        val cycle = npc.spawnCycle
         if (cycle == 0) {
             fields.pBits(2 * width + 1, (dx shl (width + 1)) or dz)
         } else {

@@ -268,7 +268,19 @@ patch("NpcInfo", [
         return processedCount != details.highResolutionNpcIndexCount"""),
     ("                for (k in 0..<npcs.size) {", """                val batch = checkDistance && npcs.size <= bench.Batch.SLOTS
                 if (batch) {
-                    val zone = bench.Batch.zone(center, worldEntityInfo.rootBuildArea, renderDistance, npcs, repository)
+                    val cap = if (filter == null && !RSProtFlags.npcInfoPreferClosestNpcs &&
+                        normalPriorityTopKArray.size == 0) details.lowPriorityCap + details.normalPrioritySoftCap else 0
+                    val zone = bench.Batch.zone(center, worldEntityInfo.rootBuildArea, renderDistance,
+                        npcs, repository, cap, AVATAR_NORMAL_PRIORITY_FLAG)
+                    val preselected = bench.Batch.scratch.result[8]
+                    if (preselected > 0) {
+                        val slots = bench.Batch.scratch.result
+                        for (k in 0..<preselected) {
+                            val entry = slots[bench.Batch.HEADER + k]
+                            normalPriorityTopKArray.offer(entry ushr 2, ((entry and 3) - 1).toLong())
+                        }
+                        continue
+                    }
                     // No per-observer exceptions. Keep RSProt's top-K order and
                     // replacement rules without rereading every avatar object.
                     if (filter == null && !zone.specific && !RSProtFlags.npcInfoPreferClosestNpcs) {

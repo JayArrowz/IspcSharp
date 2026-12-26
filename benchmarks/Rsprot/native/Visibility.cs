@@ -221,6 +221,47 @@ internal static unsafe class Visibility
         return n;
     }
 
+    // Normal-priority only, with no prior offers. For small overflows the
+    // stock selector replaces the earliest newcomers with retained NPCs
+    // from the tail. Reproduce those slots, including their exact order.
+    private static void SelectOverflow(ReadOnlySpan<int> ids, Span<int> weights, int cap, bool simd)
+    {
+        var first = weights[..cap];
+        Span<int> slots = stackalloc int[weights.Length - cap];
+        int n = 0;
+        if (simd)
+        {
+            Span<int> scores = stackalloc int[cap];
+            int i = 0;
+            for (; i <= cap - VInt.LaneCount; i += VInt.LaneCount)
+                (new VInt(2) - VInt.Load(first, i)).Store(scores, i);
+            for (; i < cap; i++)
+                scores[i] = 2 - first[i];
+            n = Reduce.TopK(scores, slots);
+        }
+        else
+        {
+            for (int i = 0; i < cap && n < slots.Length; i++)
+            {
+                if (first[i] == 1)
+                    slots[n++] = i;
+            }
+        }
+
+        for (int i = 0; i < cap; i++)
+            first[i] |= ids[i] << 2;
+        int next = 0;
+        for (int i = cap; i < weights.Length && next < n; i++)
+        {
+            if (weights[i] != 2)
+                continue;
+            int pos = slots[next++];
+            if ((first[pos] & 3) != 1)
+                break;
+            first[pos] = (ids[i] << 2) | 2;
+        }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "npcs")]
     public static int Npcs(int* columns, int* view, int* previous, int simd)
     {
@@ -256,6 +297,14 @@ internal static unsafe class Visibility
             bool hit = data[Slots * 2 + i] == plane && Math.Abs(dx) <= range && Math.Abs(dz) <= range
                 && tx >= view[3] && tx <= view[5] && tz >= view[4] && tz <= view[6];
             result[i] = !hit ? 0 : tracked[data[Slots * 4 + i]] == epoch ? 2 : 1;
+        }
+
+        int cap = view[8];
+        view[8] = 0;
+        if (cap is > 0 and <= 149 && count > cap && count - cap <= 16 && !result[..cap].Contains(0))
+        {
+            SelectOverflow(data.Slice(4 * Slots, count), result, cap, simd != 0);
+            view[8] = cap;
         }
 
         return count;

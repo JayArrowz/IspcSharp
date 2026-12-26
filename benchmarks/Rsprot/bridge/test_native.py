@@ -181,13 +181,43 @@ def priority_transitions(mode):
         assert bool(state[1] >> 63) == expected, (mode, tick)
 
 
-def movement(count, wide):
+def overflow(cap, extra, hidden=None):
+    # Reference implementation of RSProt's first-lowest replacement rule.
+    n = cap + extra
+    ids = rng.sample(range(65535), n)
+    seen = (c.c_int * 65536)()
+    entries = []
+    for k, index in enumerate(ids):
+        data[k::slots] = [100, 200, -1 if k == hidden else 1, 15, index]
+        seen[index] = rng.randrange(2)
+        entries.append((index << 2) | (0 if k == hidden else 1 + seen[index]))
+    selected = entries[:cap]
+    for entry in entries[cap:]:
+        if entry & 3 == 2:
+            for k, existing in enumerate(selected):
+                if existing & 3 == 1:
+                    selected[k] = entry
+                    break
+    for mode in (0, 1):
+        view[7:11] = [15, cap, n, 1]
+        assert lib.npcs(data, view, seen, mode) == n
+        if (hidden is not None and hidden < cap) or extra > 16:
+            assert view[8] == 0
+            assert view[11:11+n] == [entry & 3 for entry in entries]
+        else:
+            assert view[8] == cap and view[11:11+cap] == selected
+
+
+def movement(count, wide, npc_widths=()):
+    npc = bool(npc_widths)
     capacity = slots * 6
     fields = (c.c_int * (capacity * 2))()
     stream = []
     for i in range(count):
-        prefix = rng.choice([0, 2, 3])
+        prefix = 0 if npc else rng.choice([0, 2, 3])
         width = rng.choice([2, 5, 6, 8, 11, 13, 15])
+        if npc:
+            width = npc_widths[i % len(npc_widths)]
         if wide and i % 7 == 0:
             width = 32 if prefix == 0 else 30
         bits = rng.getrandbits(width)
@@ -200,7 +230,7 @@ def movement(count, wide):
     for mode in (0, 1):
         dest = (c.c_ubyte * (capacity * 4 + 1))()
         dest[len(expected)] = 0xab
-        assert lib.pack(fields, dest, count, mode) == len(expected)
+        assert lib.pack(fields, dest, count, mode | (2 if npc else 0)) == len(expected)
         assert bytes(dest[:len(expected)]) == expected and dest[len(expected)] == 0xab
 
 
@@ -210,6 +240,9 @@ for mode in (0, 1):
 for n in (0, 1, 7, 8, 9, 15, 16, 31, 32, 65, 2047, slots * 6):
     movement(n, False)
     movement(n, True)
+    for layout in ((18, 17, 13), (16, 32)):
+        movement(n, False, layout)
+        movement(n, True, layout)
 for probability in (0, 0.01, 0.5, 1):
     rebuild_case(probability)
 player_case(0, 0, move_every=slots, ordered=True)
@@ -223,4 +256,9 @@ player_case(5, 15, move_every=1)
 player_case(6, 2147483647)
 for n in (0, 1, 7, 8, 9, 15, 16, 17, 80, 125, 149, slots):
     npc_case(n)
+for limit in (1, 3, 8, 16, 33, 149):
+    for excess in (1, 4, 8, 16, 17):
+        overflow(limit, excess)
+        overflow(limit, excess, 0)
+        overflow(limit, excess, limit)
 print("Scalar and IspcSharp batch checks passed")

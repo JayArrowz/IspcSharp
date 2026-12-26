@@ -29,6 +29,8 @@ internal object Zones {
         private val data = IntArray(5 * Batch.SLOTS)
         val input = MemorySegment.ofArray(data)
         val priority = IntArray(Batch.SLOTS)
+        var commonPriority = 0
+            private set
         var specific = false
             private set
         var count = 0
@@ -38,6 +40,7 @@ internal object Zones {
 
         @Synchronized fun refresh(now: Long, ids: ShortArray, repository: NpcAvatarRepository) {
             if (tick == now) return
+            commonPriority = -1
             specific = false
             var n = 0
             while (n < ids.size) {
@@ -46,6 +49,7 @@ internal object Zones {
                 val d = repository.getOrNull(index)?.details
                 if (d != null) {
                     priority[n] = d.priorityBitcode
+                    commonPriority = commonPriority and d.priorityBitcode
                     specific = specific || d.specific
                 }
                 data[n] = d?.currentCoord?.x ?: 0

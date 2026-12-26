@@ -1,91 +1,60 @@
 using System;
-using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using IspcSharp;
 
 internal static unsafe class Movement
 {
-    // Each pass has at most six writes per player. The low byte of each
-    // descriptor is the field width. A nonzero prefix supplies the high-res
-    // update and extended-info bits, followed by the RSProt movement code.
     private const int Capacity = 6 * 2048;
 
+    // Kotlin submits two columns. Only player commands have the extra
+    // two-bit movement prefix in their descriptor. The library handles
+    // endian order, arbitrary field widths and unaligned 64-bit pairs.
     [UnmanagedCallersOnly(EntryPoint = "pack")]
-    public static int Pack(int* fields, byte* output, int count, int simd)
+    public static int Pack(int* fields, byte* output, int count, int mode)
     {
-        if ((uint)count > Capacity)
+        if ((uint)count > Capacity || (uint)mode > 3)
             return -1;
 
+        bool simd = (mode & 1) != 0, npc = (mode & 2) != 0;
         var tags = new ReadOnlySpan<int>(fields, count);
         var values = new ReadOnlySpan<int>(fields + Capacity, count);
-        var writer = new Writer(output);
+        Span<byte> widths = stackalloc byte[count];
+        Span<int> codes = npc ? default : stackalloc int[count];
         int i = 0;
-        if (simd != 0)
+        if (simd)
         {
-            Span<int> sizes = stackalloc int[VInt.LaneCount];
-            Span<int> codes = stackalloc int[VInt.LaneCount];
-            var partners = VInt.ProgramIndex ^ 1;
             for (; i <= count - VInt.LaneCount; i += VInt.LaneCount)
             {
                 VInt tag = VInt.Load(tags, i);
+                if (npc)
+                {
+                    if (!(tag >= VInt.Zero & tag <= 32).AllActive())
+                        return -1;
+                    tag.StoreNarrow(widths, i);
+                    continue;
+                }
+
                 VInt width = tag & 255, prefix = tag >> 8;
                 VInt length = width + VInt.Select(prefix > VInt.Zero, 2, 0);
-                VInt code = VInt.Load(values, i) | VInt.ShiftLeftVariable(prefix, width);
-                // Pair adjacent codes in parallel. Keep full-width fields and
-                // large teleports separate when any pair would exceed 32 bits.
-                VInt otherLength = Lanes.Shuffle(length, partners);
-                VInt pairs = length + otherLength;
-                if ((pairs <= 32).AllActive())
-                {
-                    (VInt.ShiftLeftVariable(code, otherLength) | Lanes.Shuffle(code, partners)).Store(codes);
-                    pairs.Store(sizes);
-                    for (int j = 0; j < VInt.LaneCount; j += 2)
-                        writer.Put(sizes[j], (uint)codes[j]);
-                }
-                else
-                {
-                    length.Store(sizes);
-                    code.Store(codes);
-                    for (int j = 0; j < VInt.LaneCount; j++)
-                        writer.Put(sizes[j], (uint)codes[j]);
-                }
+                if (!(length <= 32).AllActive())
+                    return -1;
+                length.StoreNarrow(widths, i);
+                (VInt.Load(values, i) | VInt.ShiftLeftVariable(prefix, width)).Store(codes, i);
             }
         }
 
         for (; i < count; i++)
         {
             int width = tags[i] & 255, prefix = tags[i] >> 8;
-            writer.Put(width + (prefix == 0 ? 0 : 2), (uint)(values[i] | (prefix << width)));
+            int length = width + (prefix == 0 ? 0 : 2);
+            if (length > 32 || (npc && prefix != 0))
+                return -1;
+            widths[i] = (byte)length;
+            if (!npc)
+                codes[i] = values[i] | (prefix << width);
         }
 
-        return writer.Finish();
-    }
-
-    private ref struct Writer(byte* output)
-    {
-        private ulong bits;
-        private int used, bytes;
-
-        public void Put(int width, uint value)
-        {
-            bits = (bits << width) | value;
-            used += width;
-            if (used < 32)
-                return;
-            used -= 32;
-            BinaryPrimitives.WriteUInt32BigEndian(new Span<byte>(output + bytes, 4), (uint)(bits >> used));
-            bytes += 4;
-        }
-
-        public int Finish()
-        {
-            while (used > 0)
-            {
-                output[bytes++] = (byte)(used >= 8 ? bits >> (used - 8) : bits << (8 - used));
-                used -= 8;
-            }
-
-            return bytes;
-        }
+        var data = MemoryMarshal.Cast<int, uint>(npc ? values : codes);
+        return BitPacking.Pack(data, widths, new Span<byte>(output, count * 4), useSimd: simd);
     }
 }

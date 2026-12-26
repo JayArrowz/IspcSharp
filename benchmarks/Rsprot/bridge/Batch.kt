@@ -37,6 +37,7 @@ internal object Batch {
         var buffers = 0L
         var masks = 0L
         var passes = 0L
+        var overflows = 0L
         val free = ArrayDeque<ByteBuf>()
 
         fun startSet() {
@@ -116,11 +117,11 @@ internal object Batch {
             check(Zones.built in 1..npcCalls)
         }
         System.err.println("Workers=${shards.size} buffers=$buffers masks=$masks native passes=$passes " +
-            "retained=${shards.sumOf { it.retained.hits }} zone snapshots=${Zones.built}")
+            "overflows=${shards.sumOf { it.overflows }} retained=${shards.sumOf { it.retained.hits }} zone snapshots=${Zones.built}")
     }
 
     fun pack(input: MemorySegment, output: MemorySegment, count: Int, npc: Boolean): Int {
-        val bytes = packer.invokeExact(input, output, count, if (npc) npcMode else mode) as Int
+        val bytes = packer.invokeExact(input, output, count, if (npc) (npcMode or 2) else mode) as Int
         check(bytes >= 0)
         scratch.passes++
         return bytes
@@ -191,7 +192,7 @@ internal object Batch {
             MemorySegment.ofArray(low), MemorySegment.ofArray(high), mode) as Int
 
     fun zone(center: CoordGrid, area: BuildArea, radius: Int, ids: ShortArray,
-             repository: NpcAvatarRepository): Zones.Zone {
+             repository: NpcAvatarRepository, capacity: Int, normalFlag: Int): Zones.Zone {
         val local = scratch
         val last = local.lastZone
         val zone = if (last != null && ids === local.lastIds && last.tick == Zones.tick) last else {
@@ -200,9 +201,12 @@ internal object Batch {
                 local.lastZone = it
             }
         }
-        header(center, area, radius, 0, zone.count, local.epoch)
+        // Only an empty normal-priority selector can accept the preselected slots.
+        val cap = if (!zone.specific && zone.commonPriority and normalFlag != 0) capacity else 0
+        header(center, area, radius, cap, zone.count, local.epoch)
         val count = npcs.invokeExact(zone.input, local.output, local.membership, npcMode) as Int
         check(count == zone.count)
+        if (local.result[8] > 0) local.overflows++
         local.npcs++
         return zone
     }
