@@ -9,7 +9,8 @@ if hashlib.sha256(source.read_bytes()).hexdigest() != "f9146e87c4c207281af2beb1f
     raise SystemExit("Unexpected RSProt sources")
 out = Path("target/overlay")
 out.mkdir(exist_ok=True)
-shutil.copy("bridge/Batch.kt", out)
+for path in ("bridge/Batch.kt", "bridge/Bits.kt", "bridge/Zones.kt", "jvm/ViewerWorker.kt"):
+    shutil.copy(path, out)
 jar = zipfile.ZipFile(source)
 
 
@@ -21,6 +22,8 @@ def patch(name, changes):
             raise SystemExit(f"Unexpected {name} source at {before}")
         code = code.replace(before, after)
     if name == "PlayerInfo":
+        code = code.replace("buffer: BitBuf,", "buffer: bench.Bits,")
+        code = code.replace("bitBuf.use {", "bitBuf.pass(buffer) {")
         start = code.index("        for (i in 1 until PROTOCOL_CAPACITY)", code.index("internal fun postUpdate()"))
         end = code.index("        observerExtendedInfoFlags.reset()", start)
         code = code[:start] + """        highResolutionCount = bench.Batch.rebuild(stationary, highResolutionPlayers,
@@ -30,7 +33,7 @@ def patch(name, changes):
     if name == "NpcInfo":
         start = code.index("        val topKArray =", code.index("private fun isSelected("))
         end = code.index("    }\n", code.index("return topKArray.contains", start))
-        code = code[:start] + "        return bench.Batch.contains(avatar.details.index)\n" + code[end:]
+        code = code[:start] + "        return bench.Batch.scratch.contains(avatar.details.index)\n" + code[end:]
     (out / (name + ".kt")).write_text(code)
 
 
@@ -89,10 +92,13 @@ patch("PlayerInfoProtocol", [
 ])
 patch("PlayerInfo", [
     allocation,
-    ("        val bitBuf = buffer.toBitBuf()", """        val bitBuf = buffer.toBitBuf()
+    # 32 visibility words, 32 priority words, 11 view/tick fields.
+    ("    private val stationary = ByteArray(PROTOCOL_CAPACITY)", """    private val stationary = ByteArray(PROTOCOL_CAPACITY)
+    private val visibilityState = LongArray(2 * (PROTOCOL_CAPACITY ushr 6) + 11)"""),
+    ("        val bitBuf = buffer.toBitBuf()", """        val bitBuf = bench.Batch.scratch.bits
         if (bench.Batch.rootOnly) {
             bench.Batch.plan(this, worldEntityInfo.rootBuildArea, lowResolutionIndices, lowResolutionCount,
-                stationary, highPriorityPlayers)
+                stationary, highPriorityPlayers, visibilityState)
         }"""),
     # Login/reallocation, hidden and self checks above this point still apply.
     ("        if (other.avatar.allocateCycle == PlayerInfoProtocol.cycleCount) {\n            return false\n        }",
@@ -100,8 +106,7 @@ patch("PlayerInfo", [
             return false
         }
         if (bench.Batch.rootOnly) return bench.Batch.visible(other.localIndex)"""),
-    # Combine the update bit, mask bit and precomputed movement. Large
-    # teleports can exceed an Int and keep the separate movement write.
+    # Queue a movement descriptor. The writer batches long passes in NativeAOT.
     ("""        buffer.pBits(1, 1)
         if (extendedInfo) {
             extendedInfoIndices[extendedInfoCount++] = index.toShort()
@@ -114,26 +119,14 @@ patch("PlayerInfo", [
         } else {
             buffer.pBits(2, 0)
         }""", """        if (extendedInfo) extendedInfoIndices[extendedInfoCount++] = index.toShort()
-        val prefix = if (extendedInfo) 3 else 2
-        if (highResBuf == null) {
-            buffer.pBits(4, prefix shl 2)
-        } else {
-            val width = highResBuf.readableBits()
-            if (width <= 29) {
-                val bits = highResBuf.gBitsLong(highResBuf.readerIndex(), width).toInt()
-                buffer.pBits(width + 2, (prefix shl width) or bits)
-            } else {
-                buffer.pBits(2, prefix)
-                buffer.pBits(highResBuf)
-            }
-        }"""),
+        buffer.movement(if (extendedInfo) 3 else 2, highResBuf)"""),
     ("        bitBuf.use { processLowResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, it, skipStationary = false) }",
      """        if (bench.Batch.rootOnly) {
             for (pass in 0..1) {
                 bitBuf.use { output ->
                     var cursor = bench.Batch.HEADER + pass * bench.Batch.SLOTS
                     while (true) {
-                        val event = bench.Batch.result[cursor++]
+                        val event = bench.Batch.scratch.result[cursor++]
                         val run = event ushr 12
                         if (run > 0) pStationary(output, run - 1)
                         val index = event and 2047
@@ -153,18 +146,23 @@ patch("PlayerInfo", [
         }
         bitBuf.use { processLowResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, it, skipStationary = false) }"""),
 ])
+patch("NpcInfoProtocol", [
+    ("        prepareBitcodes()\n        putBitcodes()", """        prepareBitcodes()
+        bench.Zones.begin()
+        putBitcodes()"""),
+])
 patch("NpcInfo", [
     allocation,
     # Previous, selected and retained sets are queried in three distinct phases.
-    ("        search(details, renderDistance, zoneSearchRadius)", """        bench.Batch.startSet()
+    ("        search(details, renderDistance, zoneSearchRadius)", """        bench.Batch.scratch.startSet()
         for (k in 0..<details.highResolutionNpcIndexCount) {
-            bench.Batch.mark(details.highResolutionNpcIndices[k].toInt())
+            bench.Batch.scratch.mark(details.highResolutionNpcIndices[k].toInt())
         }
         search(details, renderDistance, zoneSearchRadius)
-        bench.Batch.startSet()
-        for (k in 0..<normalPriorityTopKArray.size) bench.Batch.mark(normalPriorityTopKArray.indices[k])
-        for (k in 0..<lowPriorityTopKArray.size) bench.Batch.mark(lowPriorityTopKArray.indices[k])"""),
-    ("            rebuildPriorities(details)", """            bench.Batch.startSet()
+        bench.Batch.scratch.startSet()
+        for (k in 0..<normalPriorityTopKArray.size) bench.Batch.scratch.mark(normalPriorityTopKArray.indices[k])
+        for (k in 0..<lowPriorityTopKArray.size) bench.Batch.scratch.mark(lowPriorityTopKArray.indices[k])"""),
+    ("            rebuildPriorities(details)", """            bench.Batch.scratch.startSet()
             rebuildPriorities(details)"""),
     ("""        details.clearPriorities()
         for (i in 0..<details.highResolutionNpcIndexCount) {
@@ -172,10 +170,10 @@ patch("NpcInfo", [
      """        details.clearPriorities()
         for (i in 0..<details.highResolutionNpcIndexCount) {
             val index = details.highResolutionNpcIndices[i].toInt()
-            bench.Batch.mark(index)"""),
-    ("            if (isHighResolution(details, index)) {", "            if (bench.Batch.contains(index)) {"),
+            bench.Batch.scratch.mark(index)"""),
+    ("            if (isHighResolution(details, index)) {", "            if (bench.Batch.scratch.contains(index)) {"),
     ("            details.highResolutionNpcIndices[i] = index.toUShort()", """            details.highResolutionNpcIndices[i] = index.toUShort()
-            bench.Batch.mark(index)"""),
+            bench.Batch.scratch.mark(index)"""),
     # The longest revision 243 NPC movement is 11 bits. Limit each write to 31.
     ("        for (i in 0..<processedCount) {", """        var chunk = 0
         var used = 0
@@ -199,8 +197,8 @@ patch("NpcInfo", [
                     bench.Batch.zone(center, worldEntityInfo.rootBuildArea, renderDistance, npcs, repository)
                 }
                 for (k in 0..<npcs.size) {
-                    if (batch && npcs[k].toInt() != -1 && bench.Batch.result[bench.Batch.HEADER + k] == 0) continue"""),
+                    if (batch && npcs[k].toInt() != -1 && bench.Batch.scratch.result[bench.Batch.HEADER + k] == 0) continue"""),
     ("                    if (checkDistance &&", "                    if (!batch && checkDistance &&"),
     ("} else if (isHighResolution(details, index)) {",
-     "} else if (if (batch) bench.Batch.result[bench.Batch.HEADER + k] == 2 else isHighResolution(details, index)) {"),
+     "} else if (if (batch) bench.Batch.scratch.result[bench.Batch.HEADER + k] == 2 else isHighResolution(details, index)) {"),
 ])

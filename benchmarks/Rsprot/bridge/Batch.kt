@@ -11,13 +11,43 @@ import net.rsprot.protocol.game.outgoing.info.util.BuildArea
 import net.rsprot.protocol.game.outgoing.info.npcinfo.NpcAvatarRepository
 import net.rsprot.protocol.internal.game.outgoing.info.CoordGrid
 
-// Single synchronous protocol worker. Each JVM holds one simulation.
+// The protocol thread publishes one player snapshot, then workers own disjoint viewers.
 internal object Batch {
     const val SLOTS = 2048
     const val HEADER = 11
-    val result = IntArray(HEADER + 3 * SLOTS)
+    private const val WORDS = SLOTS / 64
+    private val changes = LongArray(1 + 3 * WORDS)
+    private val changeInput = MemorySegment.ofArray(changes)
+    // One scratch area per shard. A phase barrier separates all writers
+    // from the protocol thread that recycles buffers and reads statistics.
+    class Scratch {
+        val result = IntArray(HEADER + 2 * SLOTS)
+        val output = MemorySegment.ofArray(result)
+        val bits = Bits()
+        val seen = IntArray(65536)
+        val membership = MemorySegment.ofArray(seen)
+        var epoch = 0
+        var visibility = LongArray(0)
+        var players = 0L
+        var npcs = 0L
+        var buffers = 0L
+        var masks = 0L
+        var passes = 0L
+        val free = ArrayDeque<ByteBuf>()
+
+        fun startSet() {
+            if (epoch == Int.MAX_VALUE) {
+                seen.fill(0)
+                epoch = 0
+            }
+            epoch++
+        }
+        fun mark(id: Int) { seen[id] = epoch }
+        fun contains(id: Int) = seen[id] == epoch
+    }
+    private val shards = Array(ViewerWorker.count) { Scratch() }
+    val scratch get() = shards[ViewerWorker.index]
     private val playerData = IntArray(5 * SLOTS)
-    private val npcData = IntArray(5 * SLOTS)
     private val lib = SymbolLookup.libraryLookup(Path.of("target/aot/Visibility.so").toAbsolutePath(), Arena.global())
     private val linker = Linker.nativeLinker()
     private val mode = when (System.getProperty("engine")) {
@@ -28,19 +58,19 @@ internal object Batch {
     // The optional control trial holds player SIMD on while varying only NPCs.
     private val npcMode = if (java.lang.Boolean.getBoolean("scalarNpcs")) 0 else mode
     // Flat primitive arrays are pinned only for the duration of each call.
-    private val players = linker.downcallHandle(lib.find("players").orElseThrow(),
-        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT),
+    private val players = linker.downcallHandle(lib.find("plan_players").orElseThrow(),
+        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT),
         Linker.Option.critical(true))
     private val rebuild = linker.downcallHandle(lib.find("rebuild").orElseThrow(),
         FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT), Linker.Option.critical(true))
     private val npcs = linker.downcallHandle(lib.find("npcs").orElseThrow(),
         FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT), Linker.Option.critical(true))
-    private val output = MemorySegment.ofArray(result)
+    private val packer = linker.downcallHandle(lib.find("pack").orElseThrow(),
+        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT), Linker.Option.critical(true))
     private val playerInput = MemorySegment.ofArray(playerData)
-    private val npcInput = MemorySegment.ofArray(npcData)
     var rootOnly = true
-    var playerCalls = 0L
-    var npcCalls = 0L
+    val playerCalls get() = shards.sumOf { it.players }
+    val npcCalls get() = shards.sumOf { it.npcs }
 
     init {
         val lanes = linker.downcallHandle(lib.find("lanes").orElseThrow(), FunctionDescriptor.of(JAVA_INT))
@@ -51,65 +81,80 @@ internal object Batch {
 
     // Only the recycler can transfer its last reference. The benchmark
     // consumes packets synchronously but the previous tick may still be live.
-    private val free = ArrayDeque<ByteBuf>()
-    var bufferReuses = 0L
-    var maskReuses = 0L
-
+    private var nextShard = 0
     fun recycle(buffer: ByteBuf): Boolean {
-        if (free.size >= SLOTS || buffer.refCnt() != 1) return false
+        val free = shards[nextShard].free
+        nextShard = (nextShard + 1) % shards.size
+        if (free.size >= SLOTS / shards.size || buffer.refCnt() != 1) return false
         free.addLast(buffer)
         return true
     }
 
     fun acquire(allocator: ByteBufAllocator, size: Int): ByteBuf {
-        val buffer = free.removeLastOrNull() ?: return allocator.buffer(size, size)
+        val local = scratch
+        val buffer = local.free.removeLastOrNull() ?: return allocator.buffer(size, size)
         if (buffer.alloc() !== allocator || buffer.capacity() != size || buffer.maxCapacity() != size) {
             buffer.release()
             return allocator.buffer(size, size)
         }
-        bufferReuses++
+        local.buffers++
         return buffer.clear()
     }
 
     fun drain() {
-        while (free.isNotEmpty()) free.removeLast().release()
-        check(bufferReuses > 0 && maskReuses > 0)
-        System.err.println("Reused buffers=$bufferReuses masks=$maskReuses")
-    }
-
-    // One generation per set across all viewers. An NPC index is unsigned.
-    private val seen = IntArray(65536)
-    private val membership = MemorySegment.ofArray(seen)
-    private var epoch = 0
-
-    fun startSet() {
-        if (epoch == Int.MAX_VALUE) {
-            seen.fill(0)
-            epoch = 0
+        for (local in shards) while (local.free.isNotEmpty()) local.free.removeLast().release()
+        val buffers = shards.sumOf { it.buffers }
+        val masks = shards.sumOf { it.masks }
+        val passes = shards.sumOf { it.passes }
+        check(buffers > 0 && masks > 0)
+        if (playerCalls != 0L) {
+            check(shards.all { it.players > 0 && it.npcs > 0 })
+            check(Zones.built in 1..npcCalls)
         }
-        epoch++
+        System.err.println("Workers=${shards.size} buffers=$buffers masks=$masks native passes=$passes " +
+            "zone snapshots=${Zones.built}")
     }
 
-    fun mark(id: Int) { seen[id] = epoch }
-    fun contains(id: Int) = seen[id] == epoch
+    fun pack(input: MemorySegment, output: MemorySegment, count: Int): Int {
+        val bytes = packer.invokeExact(input, output, count, mode) as Int
+        check(bytes >= 0)
+        scratch.passes++
+        return bytes
+    }
 
     fun beginPlayers() {
         rootOnly = true
         playerData[4 * SLOTS] = 0
+        changes[0]++
+        changes.fill(0, 1, 1 + WORDS)
+        changes.fill(Long.MAX_VALUE, 1 + WORDS, 1 + 2 * WORDS)
+        changes.fill(Long.MIN_VALUE, 1 + 2 * WORDS)
     }
 
     fun snapshot(i: Int, info: PlayerInfo?, world: Int, moved: Boolean) {
         val avatar = info?.avatar
         if (world != 0) rootOnly = false
-        playerData[i] = avatar?.currentCoord?.x ?: 0
-        playerData[SLOTS + i] = avatar?.currentCoord?.z ?: 0
-        playerData[2 * SLOTS + i] = if (avatar == null || avatar.hidden) -1 else avatar.currentCoord.level
-        playerData[3 * SLOTS + i] = if (avatar?.priority == AvatarPriority.NORMAL) 1 else 0
+        val x = avatar?.currentCoord?.x ?: 0
+        val z = avatar?.currentCoord?.z ?: 0
+        val level = if (avatar == null || avatar.hidden) -1 else avatar.currentCoord.level
+        val priority = if (avatar?.priority == AvatarPriority.NORMAL) 1 else 0
+        if (x != playerData[i] || z != playerData[SLOTS + i] ||
+            level != playerData[2 * SLOTS + i] || priority != playerData[3 * SLOTS + i]) {
+            val word = 1 + (i ushr 6)
+            changes[word] = changes[word] or (1L shl (i and 63))
+            changes[word + WORDS] = minOf(changes[word + WORDS], x.toLong())
+            changes[word + 2 * WORDS] = maxOf(changes[word + 2 * WORDS], x.toLong())
+        }
+        playerData[i] = x
+        playerData[SLOTS + i] = z
+        playerData[2 * SLOTS + i] = level
+        playerData[3 * SLOTS + i] = priority
         if (moved) playerData[4 * SLOTS]++
         playerData[4 * SLOTS + i] = if (moved) 1 else 0
     }
 
     private fun header(center: CoordGrid, area: BuildArea, radius: Int, extra: Int, count: Int, id: Int) {
+        val result = scratch.result
         result[0] = center.x
         result[1] = center.z
         result[2] = center.level
@@ -123,16 +168,19 @@ internal object Batch {
         result[10] = id
     }
 
-    fun plan(info: PlayerInfo, area: BuildArea, order: ShortArray, count: Int, stationary: ByteArray, priority: LongArray) {
+    fun plan(info: PlayerInfo, area: BuildArea, order: ShortArray, count: Int, stationary: ByteArray, priority: LongArray, state: LongArray) {
         val a = info.avatar
         header(a.currentCoord, area, a.resizeRange, a.preferredResizeRange, count, info.localIndex)
-        val n = players.invokeExact(playerInput, output, MemorySegment.ofArray(order),
-            MemorySegment.ofArray(stationary), MemorySegment.ofArray(priority), mode) as Int
+        val local = scratch
+        local.visibility = state
+        val n = players.invokeExact(playerInput, local.output, MemorySegment.ofArray(order),
+            MemorySegment.ofArray(stationary), MemorySegment.ofArray(priority), MemorySegment.ofArray(state),
+            changeInput, mode) as Int
         check(n == count)
-        playerCalls++
+        local.players++
     }
 
-    fun visible(index: Int) = result[HEADER + 2 * SLOTS + index] != 0
+    fun visible(index: Int) = scratch.visibility[index ushr 6] and (1L shl (index and 63)) != 0L
 
     fun rebuild(flags: ByteArray, members: LongArray, low: ShortArray, high: ShortArray): Int =
         rebuild.invokeExact(MemorySegment.ofArray(flags), MemorySegment.ofArray(members),
@@ -140,29 +188,25 @@ internal object Batch {
 
     fun zone(center: CoordGrid, area: BuildArea, radius: Int, ids: ShortArray,
              repository: NpcAvatarRepository) {
-        var n = 0
-        while (n < ids.size) {
-            val index = ids[n].toInt() and 0xffff
-            if (index == 0xffff) break
-            val npc = repository.getOrNull(index)
-            val d = npc?.details
-            npcData[n] = d?.currentCoord?.x ?: 0
-            npcData[SLOTS + n] = d?.currentCoord?.z ?: 0
-            npcData[2 * SLOTS + n] = if (d == null || d.inaccessible) -1 else d.currentCoord.level
-            npcData[3 * SLOTS + n] = d?.renderDistance ?: 0
-            npcData[4 * SLOTS + n] = index
-            n++
-        }
-        header(center, area, radius, 0, n, epoch)
-        val count = npcs.invokeExact(npcInput, output, membership, npcMode) as Int
-        check(count == n)
-        npcCalls++
+        val local = scratch
+        val zone = Zones.snapshot(ids, repository)
+        header(center, area, radius, 0, zone.count, local.epoch)
+        val count = npcs.invokeExact(zone.input, local.output, local.membership, npcMode) as Int
+        check(count == zone.count)
+        local.npcs++
     }
 }
 
-// One per avatar. Cache only complete, observer-independent desktop masks
-// after RSProt has filtered this observer and applied its tracking updates.
+// Each shard may independently encode the same avatar. Post-update runs
+// after all writers have finished and invalidates every shard's copy.
 internal class MaskCache {
+    private val entries = Array(ViewerWorker.count) { MaskEntry() }
+    fun reset() { for (entry in entries) entry.reset() }
+    fun copyTo(out: ByteBuf, flag: Int) = entries[ViewerWorker.index].copyTo(out, flag)
+    fun remember(out: ByteBuf, start: Int, flag: Int) = entries[ViewerWorker.index].remember(out, start, flag)
+}
+
+private class MaskEntry {
     private var bytes = ByteArray(0)
     private var size = 0
     private var key = -1
@@ -172,7 +216,7 @@ internal class MaskCache {
     fun copyTo(out: ByteBuf, flag: Int): Boolean {
         if (key != flag) return false
         out.writeBytes(bytes, 0, size)
-        Batch.maskReuses++
+        Batch.scratch.masks++
         return true
     }
 

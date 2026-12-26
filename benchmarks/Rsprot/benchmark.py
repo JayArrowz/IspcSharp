@@ -1,0 +1,102 @@
+"""Run the same protocol worker and CPU assignments for every engine."""
+import argparse
+import csv
+import filecmp
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent
+ENGINES = ["RSProt", "Scalar", "IspcSharp"]
+CASES = [(256, "packed"), (400, "resize"), (16, "mixed"), (25, "churn")]
+
+
+def trial(folder, cpus, engine, group, scenario, warm, ticks):
+    cp = ["target/classes", (ROOT / "target/cp").read_text().strip()]
+    if engine != "RSProt":
+        cp.insert(0, "target/patched")
+    folder.mkdir(parents=True, exist_ok=True)
+    # A missing capture must fail the comparison even after a prior run.
+    for suffix in (".bin", "-end.bin"):
+        (folder / f"{group}-{scenario}{suffix}").unlink(missing_ok=True)
+    cmd = ["taskset", "-c", ",".join(map(str, cpus)), "java", "--enable-native-access=ALL-UNNAMED",
+           "-Xms1g", "-Xmx2g", f"-XX:ActiveProcessorCount={len(cpus)}", f"-Dworkers={len(cpus)}",
+           f"-Dengine={engine}", "-cp", os.pathsep.join(cp), "BenchKt", str(group), scenario,
+           str(folder), str(warm), str(ticks)]
+    lines = subprocess.check_output(cmd, cwd=ROOT, text=True).splitlines()
+    rows = [r for r in csv.reader(lines) if r and r[0] == engine]
+    if [int(r[3]) for r in rows] != list(range(warm, warm + ticks)):
+        raise ValueError("Missing or unordered timed samples")
+    if any(len(r) != 8 or r[1:3] != [str(group), scenario] for r in rows):
+        raise ValueError("Wrong scenario or malformed sample")
+    density = [r[1:] for r in csv.reader(lines) if r and r[0] == "density"]
+    if len(density) != (16 if scenario in ("packed", "resize") else 0):
+        raise ValueError("Missing or unexpected density captures")
+    return rows, density
+
+
+def run(args):
+    dest = ROOT / "target" / "benchmark"
+    dest.mkdir(parents=True, exist_ok=True)
+    cases = CASES[:2] if args.crowds else CASES
+    with open(dest / "results.csv", "w") as times, open(dest / "density.csv", "w") as counts:
+        samples = csv.writer(times, lineterminator="\n")
+        density = csv.writer(counts, lineterminator="\n")
+        samples.writerow("engine group scenario tick player_ns npc_ns player_bytes npc_bytes fork workers".split())
+        density.writerow("scenario fork capture min_others total_others max_others min_radius max_radius".split())
+        for fork in range(1, args.runs + 1):
+            for group, scenario in cases:
+                warm = args.warm if args.warm is not None else (96 if scenario == "mixed" else 32)
+                # Even forks reverse the full order, including worker counts.
+                order = [(n, engine) for n in args.workers for engine in ENGINES]
+                if fork % 2 == 0:
+                    order.reverse()
+                results = {}
+                for n, engine in order:
+                    print(f"Fork {fork} {scenario} workers={n} {engine}", flush=True)
+                    folder = dest / str(n) / engine
+                    rows, stats = trial(folder, args.cpus[:n], engine, group, scenario, warm, args.ticks)
+                    results[n, engine] = (folder, rows, stats)
+                stock, reference, stats = results[min(args.workers), "RSProt"]
+                for (n, engine), (folder, rows, observed) in results.items():
+                    if observed != stats or [r[6:] for r in rows] != [r[6:] for r in reference]:
+                        raise ValueError(f"Size or density mismatch for {n} {engine} in {scenario}")
+                    for suffix in (".bin", "-end.bin"):
+                        path = f"{group}-{scenario}{suffix}"
+                        if not filecmp.cmp(stock / path, folder / path, shallow=False):
+                            raise ValueError(f"Capture mismatch for {n} {engine} in {path}")
+                    samples.writerows([*r, fork, n] for r in rows)
+                for i, row in enumerate(stats):
+                    density.writerow([scenario, fork, i, *row])
+                times.flush()
+                counts.flush()
+                print("Packets, lists, radii and timed sizes match", flush=True)
+    subprocess.run([sys.executable, str(ROOT / "summarize.py"), str(dest / "results.csv"),
+                    str(args.runs), str(args.ticks), "--workers", *map(str, args.workers)], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    # Preserve the single-CPU invocation supported by the original scripts.
+    parser.add_argument("--cpus", type=lambda s: [int(v) for v in s.split(",")],
+                        default=os.environ.get("CPU", sorted(os.sched_getaffinity(0))))
+    parser.add_argument("--workers", type=int, nargs="+")
+    parser.add_argument("--warm", type=int, default=os.getenv("WARM"))
+    parser.add_argument("--ticks", type=int, default=int(os.getenv("TICKS", 48)))
+    parser.add_argument("--runs", type=int, default=int(os.getenv("RUNS", 2)))
+    parser.add_argument("--crowds", action="store_true")
+    args = parser.parse_args()
+    if args.workers is None:
+        args.workers = [1, 4] if len(args.cpus) >= 4 else [1]
+    if args.ticks < 1 or args.runs < 1 or (args.warm is not None and args.warm < 0):
+        parser.error("Invalid run length")
+    if (len(set(args.workers)) != len(args.workers) or min(args.workers) < 1 or
+            max(args.workers) > min(64, len(args.cpus)) or len(set(args.cpus)) != len(args.cpus)
+            or not set(args.cpus).issubset(os.sched_getaffinity(0))):
+        parser.error("Choose distinct worker counts and enough distinct available logical CPUs")
+    run(args)
+
+
+if __name__ == "__main__":
+    main()

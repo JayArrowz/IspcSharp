@@ -1,8 +1,54 @@
-# RSProt player and NPC updates in crowds
+# RSProt player and NPC updates
 
-This benchmark runs **2,000 player sessions and 10,000 NPCs** through RSProt revision 243 on one synchronous worker. It measures player and NPC time separately. The accelerated builds use IspcSharp and .NET NativeAOT alongside the actual RSProt state, priority rules, filters, desktop codecs, Netty buffers and packet lifecycle.
+**2,000 player sessions and 10,000 NPCs** on one Ryzen 9 5900X. Each comparison uses the same number of protocol workers, the same scheduler and the same CPU affinity for every engine. All variants run the RSProt revision 243 desktop codecs, filters, priority rules and packet lifecycle.
 
-**RSProt** is the unmodified library. **Scalar** and **IspcSharp** share the same Kotlin integration and C# kernels. Only IspcSharp enables the vector paths. Compare those two to isolate the SIMD gain.
+- **RSProt** uses the unmodified published library.
+- **Scalar** uses the Kotlin overlay with scalar C# loops.
+- **IspcSharp** enables SIMD in the same overlay and NativeAOT library.
+
+Times are milliseconds per world tick across all viewers. Players, NPCs and combined times are medians. The combined median and nearest-rank p95 use the sum within each tick. Speedups use the stock median in the same workload and worker configuration.
+
+## Single thread
+
+| Workload | Engine | Players | NPCs | Combined | Combined p95 | vs stock |
+|---|---|---:|---:|---:|---:|---:|
+| Packed | RSProt | 74.543 | 30.626 | 105.485 | 134.695 | — |
+| Packed | Scalar | 39.397 | 17.435 | 56.594 | 65.245 | 1.86× |
+| Packed | IspcSharp | 26.296 | 16.092 | 42.602 | 51.180 | 2.48× |
+| Resize | RSProt | 106.775 | 34.322 | 141.335 | 170.224 | — |
+| Resize | Scalar | 57.180 | 22.141 | 79.774 | 89.462 | 1.77× |
+| Resize | IspcSharp | 41.844 | 20.798 | 62.570 | 71.030 | 2.26× |
+| Mixed | RSProt | 46.696 | 22.400 | 68.823 | 82.905 | — |
+| Mixed | Scalar | 21.211 | 14.903 | 36.304 | 42.099 | 1.90× |
+| Mixed | IspcSharp | 8.364 | 14.557 | 23.144 | 35.161 | 2.97× |
+| Churn | RSProt | 68.281 | 42.537 | 110.985 | 134.587 | — |
+| Churn | Scalar | 39.302 | 37.157 | 77.549 | 90.785 | 1.43× |
+| Churn | IspcSharp | 25.674 | 37.803 | 64.218 | 78.515 | 1.73× |
+
+## Parallel (4 workers)
+
+| Workload | Engine | Players | NPCs | Combined | Combined p95 | vs stock |
+|---|---|---:|---:|---:|---:|---:|
+| Packed | RSProt | 29.709 | 10.833 | 40.356 | 50.609 | — |
+| Packed | Scalar | 15.085 | 8.981 | 24.305 | 31.671 | 1.66× |
+| Packed | IspcSharp | 10.971 | 9.034 | 20.599 | 24.503 | 1.96× |
+| Resize | RSProt | 35.688 | 12.780 | 48.800 | 57.061 | — |
+| Resize | Scalar | 19.860 | 10.954 | 31.393 | 39.041 | 1.55× |
+| Resize | IspcSharp | 16.030 | 11.242 | 28.256 | 34.023 | 1.73× |
+| Mixed | RSProt | 19.955 | 8.447 | 28.333 | 34.721 | — |
+| Mixed | Scalar | 7.936 | 8.741 | 17.177 | 21.806 | 1.65× |
+| Mixed | IspcSharp | 4.062 | 8.654 | 12.692 | 16.695 | 2.23× |
+| Churn | RSProt | 25.403 | 16.795 | 42.986 | 53.762 | — |
+| Churn | Scalar | 13.908 | 17.959 | 31.837 | 40.026 | 1.35× |
+| Churn | IspcSharp | 9.570 | 16.519 | 26.823 | 35.777 | 1.60× |
+
+## Interpretation
+
+With **255 neighbours in each full packed room**, IspcSharp reduced the combined median by 59.6% on one worker and 49.0% on four, each against stock at the matching worker count. Under automatic resizing those reductions were 55.7% and 42.1%.
+
+Switching from one to four workers made IspcSharp **2.07× faster in packed rooms** and **2.21× faster with resizing**. Stock also benefits from parallelism. The speedups in the tables always compare within the same worker count.
+
+To estimate the contribution from vectorisation, compare Scalar to IspcSharp. In packed rooms, SIMD reduced combined time by 24.7% on one worker and 15.2% on four. With resizing it reduced time by 21.6% and 10.0%. The rest of the difference from stock includes snapshots, caching, buffer reuse, the bit writer, foreign calls and the changed Kotlin code. These runs do not isolate the individual cost of each change.
 
 ## How many players can a viewer see?
 
@@ -24,74 +70,41 @@ These workloads produced **9.31–9.34 MB** of player payload per timed tick in 
 
 Both tests include walking, running, animation changes on half the players, appearance changes on a quarter, overhead speech on an eighth and observer-dependent hits on another eighth. The 10,000 NPCs stay active in groups of 125 spread across 80 zones. Only the groups near players contribute local NPC payloads. The churn case below separately exercises the 149-NPC local limit.
 
-## Crowded results
-
-Times are milliseconds per world tick. Players, NPCs and combined times are medians. Combined median and nearest-rank p95 use the sum within each tick.
-
-| Players per room / NPCs | Activity | Engine | Players | NPCs | Combined | Combined p95 |
-|---|---|---|---:|---:|---:|---:|
-| 256 / 125 | packed | RSProt | 80.276 | 30.793 | 111.254 | 137.407 |
-| 256 / 125 | packed | Scalar | 43.693 | 18.655 | 61.729 | 70.939 |
-| 256 / 125 | packed | IspcSharp | 28.415 | 16.137 | 44.924 | 58.815 |
-| 400 / 125 | resize | RSProt | 98.977 | 34.333 | 133.452 | 175.215 |
-| 400 / 125 | resize | Scalar | 68.208 | 20.242 | 89.248 | 95.251 |
-| 400 / 125 | resize | IspcSharp | 49.931 | 19.704 | 69.967 | 80.040 |
-
-IspcSharp was **2.48× faster than stock in packed rooms** and **1.91× faster with resizing**. Enabling SIMD reduced combined time by 27.2% and 21.6% respectively relative to scalar. Most of that gain came from player updates. With resizing, NPC time differed by only 0.54 ms.
+**Mixed** has 15 other players and 80 NPCs nearby, with walking and overhead text. **Churn** starts at 24 other players and 125 NPCs. It adds teleports across regions and planes, hidden avatars, appearance changes, hits, animations and NPC group transfers. The busiest NPC zones reach 157 candidates for 149 slots.
 
 ## Implementation
 
-| Area | Implementation |
-|---|---|
-| Resized views | [Visibility.cs](native/Visibility.cs) expands the observer's priority bits, combines them with global priority and selects each lane's radius. It checks plane, Chebyshev distance and build-area bounds in the same loop. The equal-range fast path remains available. |
-| Nearby players | The native planner runs before the two high-resolution passes. They reuse its visibility decisions after RSProt's self, hidden, logout and reallocation checks. The planner preserves both low-resolution skip passes and wire order. |
-| Movement | [The Kotlin overlay](bridge/attach.py) combines the update bit, extended-info bit and ordinary high-resolution player movement into one write. Large teleports use a separate movement write. |
-| Masks | [MaskCache](bridge/Batch.kt) copies a complete desktop mask from the first real encoding of an avatar that tick. It checks the effective flags after filtering, appearance bookkeeping and chat tracking. It only accepts combinations of player SAY, sequence, appearance, move speed and face flags, or NPC SAY and sequence. Observer-specific hits, health bars and tinting use RSProt's writer. The key expires in post-update. |
-| Packet buffers | The recycler transfers its last reference to a bounded queue. Acquisition checks the allocator and capacity and clears the indices. The original timeout path remains for outstanding references. The benchmark drains the spare queue at shutdown. |
-
-The single-worker queue holds at most 2,048 spare 40,000-byte buffers, about 78 MiB of logical capacity, plus allocator overhead. This exchanges memory for fewer allocations. The shared scratch arrays, queue and mask caches require the synchronous worker used here. Multiple concurrent protocol workers would require separate scratch storage and coordination of mask publication and buffer ownership.
-
-## Mixed and churn workloads
-
-**Mixed** has 15 other players and 80 NPCs nearby, with walking and overhead text. **Churn** starts at 24 other players and 125 NPCs. It adds teleports across regions and planes, hidden avatars, appearance changes, hits, animations and NPC group transfers. The busiest NPC zones reach 157 candidates for 149 slots.
-
-| Initial neighbours / NPCs | Activity | Engine | Players | NPCs | Combined | Combined p95 |
-|---|---|---|---:|---:|---:|---:|
-| 15 / 80 | mixed | RSProt | 50.135 | 21.846 | 72.031 | 78.308 |
-| 15 / 80 | mixed | Scalar | 24.047 | 14.431 | 38.597 | 41.986 |
-| 15 / 80 | mixed | IspcSharp | 7.211 | 14.855 | 22.044 | 24.924 |
-| 24 / 125 | churn | RSProt | 73.049 | 48.989 | 122.521 | 139.315 |
-| 24 / 125 | churn | Scalar | 52.337 | 36.366 | 88.849 | 104.627 |
-| 24 / 125 | churn | IspcSharp | 33.360 | 32.233 | 65.829 | 74.624 |
-
-The mixed rows use [96 warm-up ticks](results/mixed-long.csv) because the JVM was still warming up after 32 ticks. In the [shorter run](results/updated.csv), the combined SIMD median was 42.72 ms, above scalar's 39.21 ms. The other three workloads used 32 warm-up ticks.
+- **Viewer scheduling.** [ViewerWorker.kt](jvm/ViewerWorker.kt) implements RSProt's protocol worker interface. One worker runs inline. Four workers split the same ordered task list into four contiguous ranges in a fixed pool. All jobs finish before the next phase starts. Avatar setup, some NPC preparation, packet consumption and recycling stay on the protocol thread. There is no nested worker pool in the native kernels.
+- **Incremental visibility.** [Batch.kt](bridge/Batch.kt) records which players changed position, plane, hidden state or priority. [Visibility.cs](native/Visibility.cs) caches visibility and priority in words of 64 players per viewer. Unchanged words can be reused. Sparse changes update individual bits and dense changes use SIMD. A viewer position, plane, build area or radius change, a different viewer ID, or a skipped tick invalidates the cached view. The high-resolution checks and both ordered low-resolution passes share these decisions.
+- **Buffered movement encoding.** [Bits.kt](bridge/Bits.kt) collects each player pass in worker-local arrays. RSProt supplies the per-avatar movement codes. [Movement.cs](native/Movement.cs) adds the update and mask bits, combines adjacent fields in SIMD lanes when the pairs fit, and writes big-endian 32-bit words from a 64-bit accumulator. Wider pairs stay separate and the end of each pass is byte-aligned. Passes below 32 fields use a JVM accumulator to avoid a native call.
+- **Shared NPC snapshots.** [Zones.kt](bridge/Zones.kt) builds immutable coordinate, plane, distance and index columns once per queried zone array per tick. Workers share the published snapshot. Each viewer still gets independent filtering, prior membership, priority selection and local ordering. The NPC membership table, packet scratch arrays and movement writer belong to a worker partition. Over 109 ticks including setup and verification, each packed trial with the overlay built 872 snapshots for 218,000 zone queries.
+- **Masks and buffers.** [The overlay](bridge/attach.py) caches complete observer-independent desktop masks per avatar and partition after filtering and tracking. Observer-dependent hits, health bars and tinting use the original writer. The phase barrier protects cache invalidation. Only buffers with the recycler's last reference enter a spare queue. Across partitions, the queues retain at most 2,048 buffers of 40,000 bytes, about 78 MiB of logical capacity. There is additional memory per worker for mask entries and scratch arrays. The overlay assumes one world simulation per JVM, with no zone mutation during a protocol phase.
 
 ## Validation and timing
 
 [Bench.kt](jvm/Bench.kt) drives a deterministic eight-tick input sequence. The adaptive range is stateful and can vary across repeats. Before warm-up and after timing, each JVM captures eight consecutive ticks of length-prefixed payloads and ordered high-resolution lists for every viewer. Crowd captures also store the individual view radii. The runners require byte-for-byte equality with stock, check timed player and NPC byte totals for every tick and check that the native calls actually ran.
 
-[Native checks](bridge/test_native.py) cover visibility, priority exceptions, skip planning, list rebuilding, range boundaries, stale NPC membership, unsigned IDs and vector tails. [CacheTest.java](bridge/CacheTest.java) holds a packet across a recycle cycle, verifies its bytes, releases it and checks reuse. It also tests buffer capacity changes, forced expiry, mask keys, copying and invalidation.
+[Native checks](bridge/test_native.py) cover visibility, priority exceptions, skip planning, list rebuilding, range boundaries, stale NPC membership, unsigned IDs and vector tails. [CacheTest.java](bridge/CacheTest.java) holds a packet across a recycle cycle, verifies its bytes, releases it and checks reuse. It also tests buffer capacity changes, forced expiry, mask keys, copying, invalidation and the 32-field transition between JVM and native bit packing.
 
-Both suites used a Ryzen 9 5900X pinned to logical CPU 4, eight AVX2 lanes, JBR 25.0.3, a 1–2 GiB heap, Maven 3.9.11, .NET SDK 11.0.100 and NativeAOT 10.0.10. Each case ran in two fresh JVMs per engine in opposite orders. Packed, resize and churn pool 48 timed ticks per JVM for 96 samples per row. Mixed pools 96 timed ticks per JVM for 192 samples per row. Two forks give limited evidence about variation on other machines.
+[WorkerTest.java](bridge/WorkerTest.java) exercises concurrent mask writes and NPC membership checks on four partitions, then verifies that an uneven task list visits each viewer exactly once. The native tests compare incremental results with fresh full scans, and compare packed bytes with an independent bit-string writer including vector tails and wide fields.
 
-All captures matched across engines and both forks. The timers include movement and mask submission, batch preparation, foreign calls, protocol work, packet consumption and release. They exclude login, captures, game logic, network framing and transport, and a separate world-entity tick. Exact capture parity covers these traces. Other clients, layouts, masks and multi-world behaviour need separate verification.
+- Single-thread trials ran on logical CPU 4. Parallel trials ran on CPUs 4, 1, 2 and 3, all distinct physical cores. Each process had the matching JVM active processor count. Trials ran sequentially, with the worker and engine order reversed in the second fork.
+- Each row pools 48 measured ticks in each of two fresh JVMs. Warm-up used 96 ticks for mixed and 32 for the other workloads. The input repeats every eight ticks, so the samples describe these synthetic workloads. Two forks give limited evidence about other machines or longer sessions.
+- The host used eight AVX2 lanes, JBR 25.0.3, a 1–2 GiB heap, Maven 3.9.11, .NET SDK 11.0.100 and NativeAOT 10.0.10.
+- The timers include movement and mask submission, snapshots, native calls, scheduling, protocol processing, packet consumption and release. Login, verification, game logic, network framing, sockets and separate world-entity updates are excluded.
+
+All 48 JVM trials passed. Against single-threaded stock, the other five configurations matched **2,560,000 captured packet payloads** in total, plus their ordered lists and the crowd radii. The 2,304 timed samples also matched in aggregate byte counts per tick. The captures cover the tested traces. Other clients, world types, masks and thread schedules need additional validation.
 
 ## Reproduce
 
-Use Linux x64, JDK 25, Maven 3.9, Python 3, curl, the .NET 11 SDK and .NET 10 NativeAOT prerequisites. The initial build needs Maven Central and NuGet. Choose an available logical CPU for pinning.
+Use Linux x64, JDK 25, Maven 3.9, Python 3, curl, taskset, the .NET 11 SDK and .NET 10 NativeAOT prerequisites. The initial build needs Maven Central and NuGet. From this directory choose four available logical CPUs on different physical cores. The first CPU is used for the single-thread case.
 
 ```sh
-# From benchmarks/Rsprot
-./build.sh
-CPU=4 WARM=32 TICKS=48 RUNS=2 ./compare.sh --no-build
-CPU=4 python3 crowds.py
-CPU=4 MIXED_ONLY=1 WARM=96 TICKS=96 RUNS=2 RESULT_SUFFIX=-long ./compare.sh --no-build
+./compare.sh --cpus 4,1,2,3 --workers 1 4
 ```
 
-The [crowd runner](crowds.py) and [mixed and churn runner](compare.sh) accept `WARM`, `TICKS` and `RUNS`. To check the [crowded samples](results/crowds.csv), [mixed and churn samples](results/updated.csv) and [longer mixed samples](results/mixed-long.csv) with Python alone, run the following commands.
+Use `--no-build` as the first argument to reuse a current build. The [runner](benchmark.py) accepts `--crowds`, `--warm`, `--runs`, `--ticks` and individual worker counts. Generated samples and captures go to `target/benchmark/`. Regenerate the tables from the [committed timings](results/benchmark.csv) with Python alone.
 
 ```sh
-python3 summarize.py results/crowds.csv 2 48
-python3 summarize.py results/updated.csv 2 48
-python3 summarize.py results/mixed-long.csv 2 96 --mixed-only
+python3 summarize.py results/benchmark.csv 2 48 --workers 1 4
 ```

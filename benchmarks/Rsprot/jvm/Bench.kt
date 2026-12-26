@@ -14,13 +14,12 @@ import net.rsprot.protocol.game.outgoing.info.InfoProtocols
 import net.rsprot.protocol.game.outgoing.info.filter.DefaultExtendedInfoFilter
 import net.rsprot.protocol.game.outgoing.info.npcinfo.*
 import net.rsprot.protocol.game.outgoing.info.playerinfo.*
-import net.rsprot.protocol.game.outgoing.info.worker.DefaultProtocolWorker
+import bench.ViewerWorker
 import net.rsprot.protocol.game.outgoing.info.worldentityinfo.*
 import net.rsprot.protocol.internal.client.ClientTypeMap
 import net.rsprot.protocol.internal.game.outgoing.info.util.ZoneIndexStorage
 import java.io.DataOutputStream
 import java.io.File
-import java.util.concurrent.ForkJoinPool
 
 // The desktop codecs require a Huffman provider. SAY uses null-terminated ASCII here.
 private class World(val size: Int, scenario: String, pooled: Boolean) {
@@ -33,7 +32,7 @@ private class World(val size: Int, scenario: String, pooled: Boolean) {
     val factory: NpcAvatarFactory
     init {
         val alloc = if (pooled) PooledByteBufAllocator.DEFAULT else UnpooledByteBufAllocator.DEFAULT
-        val worker = DefaultProtocolWorker(Int.MAX_VALUE, ForkJoinPool.commonPool())
+        val worker = ViewerWorker
         val huffman = DefaultHuffmanCodecProvider(HuffmanCodec.create(Unpooled.wrappedBuffer(ByteArray(256) { 8 })))
         val storage = ZoneIndexStorage(ZoneIndexStorage.NPC_CAPACITY)
         val supplier = DeferredNpcInfoProtocolSupplier()
@@ -271,5 +270,6 @@ fun main(args: Array<String>) {
             System.err.println("$engine player calls=$calls NPC zones=$zones")
         }
     }
+    ViewerWorker.close()
     print(rows)
 }

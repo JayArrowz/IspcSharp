@@ -12,62 +12,112 @@ internal static unsafe class Visibility
     [UnmanagedCallersOnly(EntryPoint = "lanes")]
     public static int Lanes() => VInt.LaneCount;
 
-    [UnmanagedCallersOnly(EntryPoint = "players")]
-    public static int Players(int* columns, int* view, ushort* order, byte* stationary, ulong* priority, int simd)
+    // Layout shared with Batch.kt. One visibility mask and priority word per
+    // 64 players, followed by the last view key and tick. The change set is
+    // shared read-only across all viewers during a tick.
+    private const int Words = Slots / 64;
+    private const int Key = 2 * Words;
+
+    private static void Classify(ReadOnlySpan<int> data, int* view, ulong* priority,
+        ulong* state, long* changes, bool simd)
+    {
+        int x = view[0], z = view[1], plane = view[2], radius = view[7], preferred = view[8];
+        bool reuse = state[Key + 10] != 0 && state[Key + 10] + 1 == (ulong)changes[0];
+        for (int k = 0; k < 9; k++)
+        {
+            reuse &= state[Key + k] == (uint)view[k];
+            state[Key + k] = (uint)view[k];
+        }
+
+        reuse &= state[Key + 9] == (uint)view[10];
+        state[Key + 9] = (uint)view[10];
+        state[Key + 10] = (ulong)changes[0];
+
+        int maxRange = Math.Max(radius, preferred);
+        bool bounded = (uint)radius <= 16384 && (uint)preferred <= 16384;
+        VInt lanes = VInt.ShiftLeftVariable(VInt.One, VInt.ProgramIndex);
+        for (int w = 0; w < Words; w++)
+        {
+            ulong important = priority[w];
+            ulong overrides = important ^ state[Words + w];
+            state[Words + w] = important;
+            ulong dirty = reuse ? (ulong)changes[1 + w] | overrides : ulong.MaxValue;
+            if (dirty == 0)
+                continue;
+
+            // If no changed player was visible, and none can enter the
+            // horizontal range, the whole word remains correct.
+            if (reuse && bounded && overrides == 0 && (state[w] & dirty) == 0 &&
+                (changes[1 + Words + w] > x + maxRange || changes[1 + 2 * Words + w] < x - maxRange))
+            {
+                continue;
+            }
+
+            int start = w * 64;
+            ulong hits = state[w] & ~dirty;
+            if (simd && bounded && System.Numerics.BitOperations.PopCount(dirty) >= VInt.LaneCount)
+            {
+                // Dense changes are cheaper as a full vector sweep of this word.
+                hits = 0;
+                for (int j = 0; j < 64; j += VInt.LaneCount)
+                {
+                    int i = start + j;
+                    VInt range = radius;
+                    if (radius != preferred)
+                    {
+                        VInt flags = (lanes & (int)(important >> j)) | VInt.Load(data, 3 * Slots + i);
+                        range = VInt.Select(VInt.Eq(flags, VInt.Zero), radius, preferred);
+                    }
+
+                    VInt tx = VInt.Load(data, i), tz = VInt.Load(data, Slots + i);
+                    VInt distance = VectorMath.Max(VectorMath.Abs(tx - x), VectorMath.Abs(tz - z));
+                    var hit = (distance <= range) & VInt.Eq(VInt.Load(data, 2 * Slots + i), plane)
+                        & (tx >= view[3]) & (tx <= view[5]) & (tz >= view[4]) & (tz <= view[6]);
+                    hits |= hit.ToBitmask() << j;
+                }
+            }
+            else
+            {
+                while (dirty != 0)
+                {
+                    int j = System.Numerics.BitOperations.TrailingZeroCount(dirty);
+                    dirty &= dirty - 1;
+                    int i = start + j;
+                    int tx = data[i], tz = data[Slots + i], level = data[2 * Slots + i];
+                    int range = data[3 * Slots + i] != 0 || (important & (1UL << j)) != 0 ? preferred : radius;
+                    if (level >= 0 && (range == int.MaxValue ||
+                        (level == plane && Math.Abs(tx - x) <= range && Math.Abs(tz - z) <= range &&
+                         tx >= view[3] && tx <= view[5] && tz >= view[4] && tz <= view[6])))
+                    {
+                        hits |= 1UL << j;
+                    }
+                }
+            }
+
+            state[w] = hits;
+        }
+
+        state[view[10] >> 6] &= ~(1UL << (view[10] & 63));
+    }
+
+    private static bool Quiet(ulong* state, int start)
+    {
+        int shift = start & 63;
+        ulong bits = state[start >> 6] >> shift;
+        if (shift + VInt.LaneCount > 64)
+            bits |= state[(start >> 6) + 1] << (64 - shift);
+        return (bits & ((1UL << VInt.LaneCount) - 1)) == 0;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "plan_players")]
+    public static int Players(int* columns, int* view, ushort* order, byte* stationary, ulong* priority, ulong* state, long* changes, int simd)
     {
         int count = view[9];
         if ((uint)count >= Slots)
             return -1;
 
-        int x = view[0], z = view[1], plane = view[2], radius = view[7], preferred = view[8];
         var data = new ReadOnlySpan<int>(columns, Slots * 5);
-        // The high-resolution pass consumes the same decisions on the JVM.
-        var visible = new Span<int>(view + Header + 2 * Slots, Slots);
-        int i = 0;
-        // Use scalar deltas beyond the coordinate domain to avoid overflowing x + radius.
-        if (simd != 0 && radius == preferred && (uint)radius <= 16384)
-        {
-            VInt left = Math.Max(x - radius, view[3]), right = Math.Min(x + radius, view[5]);
-            VInt bottom = Math.Max(z - radius, view[4]), top = Math.Min(z + radius, view[6]);
-            for (; i <= Slots - VInt.LaneCount; i += VInt.LaneCount)
-            {
-                VInt tx = VInt.Load(data, i), tz = VInt.Load(data, Slots + i);
-                var hit = (tx >= left) & (tx <= right) & (tz >= bottom) & (tz <= top)
-                    & VInt.Eq(VInt.Load(data, Slots * 2 + i), plane);
-                new VInt(hit.Bits).Store(visible, i);
-            }
-        }
-        else if (simd != 0 && (uint)radius <= 16384 && (uint)preferred <= 16384)
-        {
-            // A priority bit in the viewer's table OR the target's global
-            // priority selects the preferred range even during crowd resizing.
-            VInt lanes = VInt.ShiftLeftVariable(VInt.One, VInt.ProgramIndex);
-            for (; i <= Slots - VInt.LaneCount; i += VInt.LaneCount)
-            {
-                int word = (int)(priority[i >> 6] >> (i & 63));
-                VInt global = VInt.Load(data, 3 * Slots + i);
-                var regular = VInt.Eq((lanes & word) | global, VInt.Zero);
-                VInt range = VInt.Select(regular, radius, preferred);
-                VInt tx = VInt.Load(data, i), tz = VInt.Load(data, Slots + i);
-                VInt distance = VectorMath.Max(VectorMath.Abs(tx - x), VectorMath.Abs(tz - z));
-                var hit = (distance <= range) & VInt.Eq(VInt.Load(data, 2 * Slots + i), plane)
-                    & (tx >= view[3]) & (tx <= view[5]) & (tz >= view[4]) & (tz <= view[6]);
-                new VInt(hit.Bits).Store(visible, i);
-            }
-        }
-
-        for (; i < Slots; i++)
-        {
-            int tx = data[i], tz = data[Slots + i], level = data[Slots * 2 + i];
-            bool important = data[Slots * 3 + i] != 0 || (priority[i >> 6] & (1UL << (i & 63))) != 0;
-            int range = important ? preferred : radius;
-            bool hit = level >= 0 && (range == int.MaxValue ||
-                (level == plane && Math.Abs(tx - x) <= range && Math.Abs(tz - z) <= range &&
-                 tx >= view[3] && tx <= view[5] && tz >= view[4] && tz <= view[6]));
-            visible[i] = hit ? -1 : 0;
-        }
-
-        visible[view[10]] = 0;
+        Classify(data, view, priority, state, changes, simd != 0);
         // Each pass is a sequence of (skip length, wire index, promotion bit)
         // ending in a final skip with index zero. Preserve order within passes.
         Span<int> runs = stackalloc int[2];
@@ -78,7 +128,7 @@ internal static unsafe class Visibility
         // Slot zero of the movement column holds the tick's change count.
         // With frequent changes, checking whole groups seldom pays off.
         bool groupQuiet = simd != 0 && data[4 * Slots] < Slots / VInt.LaneCount;
-        for (i = 0; i < count;)
+        for (int i = 0; i < count;)
         {
             int end = groupQuiet ? Math.Min(i + VInt.LaneCount, count) : count;
             if (groupQuiet && end - i == VInt.LaneCount)
@@ -89,7 +139,7 @@ internal static unsafe class Visibility
                 VInt entries = VInt.LoadSignExtend(packed, i);
                 if (start <= Slots - VInt.LaneCount &&
                     VInt.Eq(entries & 0x7fff, VInt.ProgramIndex + start).AllActive() &&
-                    VInt.Eq(VInt.Load(visible, start) | VInt.Load(data, 4 * Slots + start), VInt.Zero).AllActive())
+                    Quiet(state, start) && VInt.Eq(VInt.Load(data, 4 * Slots + start), VInt.Zero).AllActive())
                 {
                     int first = (entries < VInt.Zero).CountActive();
                     runs[0] += first;
@@ -104,7 +154,7 @@ internal static unsafe class Visibility
             {
                 int entry = order[i], id = entry & 0x7fff;
                 int pass = 1 - (entry >> 15);
-                bool promote = visible[id] != 0;
+                bool promote = (state[id >> 6] & (1UL << (id & 63))) != 0;
                 if (!promote && data[Slots * 4 + id] == 0)
                 {
                     runs[pass]++;

@@ -1,4 +1,6 @@
 import bench.Batch;
+import bench.Bits;
+import kotlin.Unit;
 import bench.MaskCache;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
@@ -11,7 +13,39 @@ class CacheTest {
         if (!condition) throw new AssertionError();
     }
 
+    static void checkPassBoundary() {
+        // The same writer crosses the native threshold and must start
+        // each pass on a fresh byte, including after a partial last byte.
+        Bits writer = new Bits();
+        ByteBuf packet = PooledByteBufAllocator.DEFAULT.buffer();
+        try {
+            for (int count : new int[]{31, 32, 33, 1, 0, 97}) {
+                int start = packet.writerIndex();
+                writer.pass(packet, bits -> {
+                    for (int i = 0; i < count; i++) {
+                        if (i % 3 == 0) bits.movement(3, null);
+                        else bits.pBits(5, i);
+                    }
+                    return Unit.INSTANCE;
+                });
+                StringBuilder expected = new StringBuilder();
+                for (int i = 0; i < count; i++) {
+                    if (i % 3 == 0) expected.append("1100");
+                    else expected.append(Integer.toBinaryString(32 | (i & 31)).substring(1));
+                }
+                while (expected.length() % 8 != 0) expected.append('0');
+                check(packet.writerIndex() == start + expected.length() / 8);
+                for (int i = 0; i < expected.length(); i += 8) {
+                    check(packet.getUnsignedByte(start + i / 8) == Integer.parseInt(expected.substring(i, i + 8), 2));
+                }
+            }
+        } finally {
+            packet.release();
+        }
+    }
+
     public static void main(String[] args) {
+        checkPassBoundary();
         var allocator = PooledByteBufAllocator.DEFAULT;
         var recycler = new ByteBufRecycler(50);
         var batch = Batch.INSTANCE;
