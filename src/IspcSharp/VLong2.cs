@@ -42,6 +42,18 @@ public readonly struct VLong2 : IEquatable<VLong2>
         return new VLong2(new VLong(lo), new VLong(hi));
     }
 
+    /// <summary>Zero-extend the unsigned bit pattern of every 32-bit lane.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VLong2 FromUInt(VInt value)
+    {
+        Vector.Widen(Vector.AsVectorUInt32(value.V), out var lo, out var hi);
+        return new(new VLong(Vector.AsVectorInt64(lo)), new VLong(Vector.AsVectorInt64(hi)));
+    }
+
+    /// <summary>Keep the low 32 bits of each lane as an unsigned integer.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Vector<uint> ToUInt() => Vector.AsVectorUInt32(ToInt().V);
+
     /// <summary>
     /// Widen a full float gang to 64-bit integers, truncating toward zero.
     /// </summary>
@@ -89,6 +101,31 @@ public readonly struct VLong2 : IEquatable<VLong2>
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VLong2 operator <<(VLong2 a, int count) => new(a.Lower << count, a.Upper << count);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VLong2 operator >>(VLong2 a, int count) => new(a.Lower >> count, a.Upper >> count);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VLong2 ShiftRightLogical(VLong2 a, int count) => new(VLong.ShiftRightLogical(a.Lower, count), VLong.ShiftRightLogical(a.Upper, count));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VLong2 ShiftLeftVariable(VLong2 value, VInt counts)
+    {
+        var n = FromInt(counts);
+        return new(VLong.ShiftLeftVariable(value.Lower, n.Lower),
+            VLong.ShiftLeftVariable(value.Upper, n.Upper));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VLong2 ShiftRightLogicalVariable(VLong2 value, VInt counts)
+    {
+        var n = FromInt(counts);
+        return new(VLong.ShiftRightLogicalVariable(value.Lower, n.Lower),
+            VLong.ShiftRightLogicalVariable(value.Upper, n.Upper));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VLong2 ShiftRightArithmeticVariable(VLong2 value, VInt counts)
+    {
+        var n = FromInt(counts);
+        return new(VLong.ShiftRightArithmeticVariable(value.Lower, n.Lower),
+            VLong.ShiftRightArithmeticVariable(value.Upper, n.Upper));
+    }
+
     public static VLong2 operator /(VLong2 a, VLong2 b) => Divide(a, b);
     public static VLong2 operator %(VLong2 a, VLong2 b) => Remainder(a, b);
     public static VLong2 Divide(VLong2 a, VLong2 b) => new(VLong.Divide(a.Lower, b.Lower), VLong.Divide(a.Upper, b.Upper));

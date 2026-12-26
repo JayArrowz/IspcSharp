@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -348,6 +349,44 @@ public static partial class Lanes
 
     public static VInt ExclusiveScanAdd(VInt value)
     {
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        {
+            // Scan each 128-bit half, then carry lane 3 into the upper half.
+            var x = value.V.AsVector256();
+            var sums = x + Avx2.ShiftLeftLogical128BitLane(x.AsByte(), 4).AsInt32();
+            sums += Avx2.ShiftLeftLogical128BitLane(sums.AsByte(), 8).AsInt32();
+            var carry = Avx2.Permute2x128(sums, sums, 0x08);
+            return new VInt((sums - x + Avx2.Shuffle(carry, 0xff)).AsVector());
+        }
+
+        if (Avx512F.IsSupported && VInt.LaneCount == 16)
+        {
+            var v = value.V.AsVector512();
+            var zero = Vector512<int>.Zero;
+            var sums = v + Avx512F.AlignRight32(v, zero, 15);
+            sums += Avx512F.AlignRight32(sums, zero, 14);
+            sums += Avx512F.AlignRight32(sums, zero, 12);
+            sums += Avx512F.AlignRight32(sums, zero, 8);
+            return new VInt((sums - v).AsVector());
+        }
+
+        if (VInt.LaneCount == 4 && Sse2.IsSupported)
+        {
+            var v = value.V.AsVector128();
+            var sums = v + Sse2.ShiftLeftLogical128BitLane(v.AsByte(), 4).AsInt32();
+            sums += Sse2.ShiftLeftLogical128BitLane(sums.AsByte(), 8).AsInt32();
+            return new VInt((sums - v).AsVector());
+        }
+
+        if (VInt.LaneCount == 4 && AdvSimd.IsSupported)
+        {
+            var v = value.V.AsVector128();
+            var zero = Vector128<int>.Zero;
+            var sums = v + AdvSimd.ExtractVector128(zero, v, 3);
+            sums += AdvSimd.ExtractVector128(zero, sums, 2);
+            return new VInt((sums - v).AsVector());
+        }
+
         for (int step = 1; step < VInt.LaneCount; step *= 2)
             value += ShiftLanes(value, -step);
         return ShiftLanes(value, -1);

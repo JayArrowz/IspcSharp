@@ -1,5 +1,44 @@
 # SIMD feature benchmarks
 
+## Bit packing and lane operations
+
+[LaneFeatureBench](IspcSharp.Benchmarks/LaneFeatureBench.cs) compares each kernel with a scalar implementation on the same 4,096 inputs. Setup verifies matching output before timing. Times are BenchmarkDotNet means in microseconds per batch on a Ryzen 9 5900X, Linux x64, .NET 10.0.10 and AVX2. Each run used one pinned logical CPU, three warm-ups and seven requested measurement iterations of 100 ms in process, with tiered compilation disabled. Speedup divides scalar time by library time. Sub-percent differences are too small to interpret.
+
+| Operation | Scalar µs | Library µs | Speedup |
+|---|---:|---:|---:|
+| First minimum and maximum indices | 3.968 | 1.280 | 3.10× |
+| Pack 64-bit values, all widths 64 | 6.583 | 0.845 | 7.79× |
+| Shift 64-bit lanes by one | 1.647 | 1.019 | 1.62× |
+| Truncate to unsigned 32 bits | 1.984 | 0.661 | 3.00× |
+| Pack 32-bit values, widths 18/17/13 | 6.830 | 3.345 | 2.04× |
+| Pack 64-bit values, mixed widths 1–64 | 7.303 | 7.555 | 0.97× |
+| Rotate 64-bit lanes by one | 1.753 | 0.988 | 1.77× |
+| Exclusive integer prefix sums | 2.469 | 1.727 | 1.43× |
+| Generated variable left and arithmetic right shifts | 3.399 | 0.782 | 4.35× |
+| Swap neighbouring 64-bit lanes | 2.193 | 1.075 | 2.04× |
+| Pack 64-bit values, widths 18/17/13 | 6.894 | 3.660 | 1.88× |
+| Top eight indices, descending | 3.286 | 0.872 | 3.77× |
+| Zero-extend 32 bits to 64 bits | 1.966 | 0.740 | 2.66× |
+
+The packing baselines use the same validation and scalar bit writer with SIMD disabled. The 18/17/13 trace includes pairs wider than 32 bits. The library merges those in 64-bit lanes. For 64-bit inputs the automatic path uses a bulk copy or byte swap for full widths, paired packing when all widths fit 32 bits and the scalar writer for wider mixed fields. Scans and index reductions operate independently on each group of eight integers. Top-K selects from the whole input, with ties resolved by input order.
+
+Run from the repository root with an available CPU number.
+
+```sh
+dotnet build benchmarks/IspcSharp.Benchmarks -c Release
+DOTNET_TieredCompilation=0 taskset -c 4 dotnet benchmarks/IspcSharp.Benchmarks/bin/Release/net10.0/IspcSharp.Benchmarks.dll --filter '*LaneFeatureBench*' --inProcess --warmupCount 3 --iterationCount 7 --iterationTime 100
+```
+
+A separate regression check compared existing operations with `10eca46` on the same CPU. The table shows median µs per 4,096 inputs over 60 alternating trials per build at the same executable path, swapping only the runtime DLL, each timing 30,000 calls after 3,000 warm-ups with tiered compilation disabled.
+
+| Operation | Baseline µs | Updated µs |
+|---|---:|---:|
+| Integer exclusive prefix scan | 2.860 | 1.433 |
+| 32-bit variable left shift | 0.810 | 0.805 |
+| 64-bit uniform right shift | 1.561 | 1.553 |
+
+The two shift loops produced identical JIT instructions apart from addresses. An initial run launching from different paths showed 3.5% and 8.5% higher shift times. The difference disappeared when both builds used the same launch command. The new mixed-width 64-bit packing path took about 3% longer than forcing scalar in this run. It checks the widths before falling back. These checks cover one AVX2 machine. Other CPUs and workloads can differ.
+
 ## Long countdowns
 
 A follow-up to `0216486` computes the shortest and longest countdowns once per gang for strips with long loops. Lanes that finish early retain their last active value. On a Ryzen 9 5900X, the following medians compare the updated kernels with `ab8ce9e` using 11 alternating samples, seed 42, .NET 10.0.10 and a single pinned CPU. Each probe checked the results against horizontal traversal. Both columns use x64 hardware. The four-lane run disabled AVX2.

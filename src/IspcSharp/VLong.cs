@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -163,6 +165,48 @@ public readonly struct VLong : IEquatable<VLong>
         for (int l = 0; l < LaneCount; l++) tmp[l] = (long)((ulong)a.V[l] >> count);
         return new VLong(new Vector<long>(tmp));
 #endif
+    }
+
+    /// <summary>Shift each lane left by its own count, modulo 64.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VLong ShiftLeftVariable(VLong value, VLong counts)
+        => LogicalShift(value, counts, true);
+
+    /// <summary>Zero-filling right shift with independent counts, modulo 64.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VLong ShiftRightLogicalVariable(VLong value, VLong counts)
+        => LogicalShift(value, counts, false);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static VLong LogicalShift(VLong value, VLong counts, bool left)
+    {
+        return new(Vector.AsVectorInt64(UnsignedLanes.Shift(
+            Vector.AsVectorUInt64(value.V), Vector.AsVectorUInt64(counts.V), left)));
+    }
+
+    /// <summary>Sign-filling right shift with independent counts, modulo 64.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VLong ShiftRightArithmeticVariable(VLong value, VLong counts)
+    {
+        if (Avx512F.IsSupported && LaneCount == 8)
+        {
+            return new(Avx512F.ShiftRightArithmeticVariable(value.V.AsVector512(),
+                (counts & 63).V.AsVector512().AsUInt64()).AsVector());
+        }
+
+        if (Avx512F.VL.IsSupported && LaneCount == 4)
+        {
+            return new(Avx512F.VL.ShiftRightArithmeticVariable(value.V.AsVector256(),
+                (counts & 63).V.AsVector256().AsUInt64()).AsVector());
+        }
+
+        if (AdvSimd.Arm64.IsSupported && LaneCount == 2)
+            return new(AdvSimd.ShiftArithmetic(value.V.AsVector128(), -(counts & 63).V.AsVector128()).AsVector());
+
+        // Negative values become positive before the logical shift. Complement
+        // them again afterwards to restore the replicated sign bits.
+        var sign = new VLong(Vector.LessThan(value.V, Vector<long>.Zero));
+        return ShiftRightLogicalVariable(value ^ sign, counts) ^ sign;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VLong Min(VLong a, VLong b) => new(Vector.Min(a.V, b.V));
