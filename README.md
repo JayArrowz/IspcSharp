@@ -51,7 +51,7 @@ Across 24 single-threaded AVX2 cases on a Ryzen 9 5900X, IspcSharp delivered **1
 
 The [latest CI benchmark report] compares generated kernels with scalar C# and earlier revisions on Linux, Windows, Intel macOS and Apple Silicon. See [how to read the results](https://github.com/JayArrowz/IspcSharp/wiki/Benchmark-results).
 
-[latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/52000021258/attempts/1#summary-160794860154
+[latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/52002912191/attempts/1#summary-160804375674
 
 ## Explore the wiki
 
