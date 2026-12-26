@@ -43,7 +43,15 @@ BASELINES = {
 
 
 def baseline(key) -> str:
-    return BASELINES.get(key[0], "Scalar")
+    bench, params = key
+    if bench == "LaneFeature":
+        # LaneFeatureBench groups each <operation>Scalar / Simd (or Auto)
+        # pair by BenchmarkCategory. Keep the original method names for history.
+        category = dict(params).get("Categories")
+        if not category:
+            raise ValueError(f"Missing LaneFeature category for {key}")
+        return f"{category}Scalar"
+    return BASELINES.get(bench, "Scalar")
 
 
 # Method name -> (section title, one-line description). Anything else lands in "Hand-written".
@@ -501,8 +509,9 @@ def build(runners: list[Runner]) -> str:
         if not rows:
             continue
         rows.sort(key=lambda t: -t[0])
-        drift = geomean([on.results[k]["Scalar"].mean / off.results[k]["Scalar"].mean
-                         for k in keys if "Scalar" in on.results.get(k, {}) and "Scalar" in off.results.get(k, {})])
+        drift = geomean([on.results[k][base].mean / off.results[k][base].mean
+                         for k in keys if (base := baseline(k)).endswith("Scalar")
+                         and base in on.results.get(k, {}) and base in off.results.get(k, {})])
         overall = geomean([t[0] for t in rows])
         out += [f"## AVX-512 on vs off ({on.label})", ""]
         out += [

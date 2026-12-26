@@ -45,6 +45,35 @@ class BenchmarkReportTests(unittest.TestCase):
             self.assertNotIn("Hand-written", text)
             self.assertNotIn("| – |", text)
 
+    def test_lane_features_use_the_scalar_method_in_each_category(self):
+        name = "IspcSharp.Benchmarks.LaneFeatureBench-report-github.md"
+        table = ("| Method | Categories | Mean | Error | StdDev |\n"
+                 "|---|---|---:|---:|---:|\n"
+                 "| **ArgMinMaxScalar** | ArgMinMax | 4 us | 1 ns | 1 ns |\n"
+                 "| ArgMinMaxSimd | ArgMinMax | 1 us | 1 ns | 1 ns |\n"
+                 "| | | | | |\n"
+                 "| Pack64Scalar | Pack64 | 6 us | 1 ns | 1 ns |\n"
+                 "| Pack64Auto | Pack64 | 8 us | 1 ns | 1 ns |\n")
+        (self.runner / name).write_text(table)
+        off = self.root / "benchmark-results-test-no-avx512"
+        off.mkdir()
+        (off / name).write_text(table.replace("4 us", "2 us").replace("6 us", "3 us"))
+        text = report.build(report.load(self.root))
+        self.assertRegex(text, r"ArgMinMaxSimd.*\*\*4.00×\*\*.*\*\*2.00×\*\*")
+        self.assertRegex(text, r"Pack64Auto.*\*\*0.75×\*\*.*\*\*0.38×\*\*")
+        self.assertIn("scalar baseline ratio is **2.00×**", text)
+        for operation in ("ArgMinMax", "Pack64"):
+            self.assertIn(f"| **{operation}Scalar** | Categories={operation}", text)
+            self.assertNotIn(f"`{operation}Scalar`", text)
+
+    def test_lane_features_reject_incomplete_and_mislabelled_baselines(self):
+        path = self.runner / "LaneFeatureBench-report-github.md"
+        for rows in ("| ArgMinMaxScalar | ArgMinMax | 4 us |\n",
+                     "| Pack64Scalar | ArgMinMax | 4 us |\n| ArgMinMaxSimd | ArgMinMax | 1 us |\n"):
+            path.write_text("| Method | Categories | Mean |\n|---|---|---:|\n" + rows)
+            with self.assertRaisesRegex(ValueError, "expected ArgMinMaxScalar and a candidate"):
+                report.load(self.root)
+
     def test_packed_has_two_references_and_duplicate_jobs_count_once(self):
         self.write("PackedFilter",
                    "| Scalar | Short | 3 | 2 | 4 ms | 0 ns |\n"
