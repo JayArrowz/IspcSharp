@@ -6,11 +6,16 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <Optimize>true</Optimize>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
+    <PackageReference Include="System.Numerics.Tensors" Version="10.0.10" />
+    <PackageReference Include="Friflo.Vectorization.Attributes" Version="0.4.1" />
+    <PackageReference Include="Friflo.Vectorization.Generators" Version="0.4.1" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>

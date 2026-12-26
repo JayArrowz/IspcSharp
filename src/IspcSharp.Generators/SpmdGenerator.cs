@@ -1143,7 +1143,34 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 ? $"Memory.{method}({a}, {b}, {dst}, __i, __end)" : null;
 
         if (Strip(store.Right) is BinaryExpressionSyntax { OperatorToken.Text: "+" } add)
-            return Call(add, Kind.F, "AddStreaming");
+        {
+            if (Call(add, Kind.F, "AddBlocks") is { } sum)
+                return sum;
+
+            // Match only an indexed float times a uniform float. Keep the usual
+            // emitter for mixed precision, indirect indexing and in-place updates.
+            string? ScaledSum(ExpressionSyntax term, ExpressionSyntax addend)
+            {
+                if (Strip(term) is not BinaryExpressionSyntax { OperatorToken.Text: "*" } product ||
+                    Buffer(addend, Kind.F) is not { } y || Buffer(store.Left, Kind.F) is not { } dst || dst == y)
+                {
+                    return null;
+                }
+
+                var (input, scale) = Buffer(product.Left, Kind.F) is { } left
+                    ? (left, Strip(product.Right)) : (Buffer(product.Right, Kind.F), Strip(product.Left));
+                if (input == null || input == dst || scale is not IdentifierNameSyntax factor ||
+                    !parameters.Any(p => p.Name == factor.Identifier.Text && p.PKind == ParamKind.UniformFloat))
+                {
+                    return null;
+                }
+
+                return $"Memory.MultiplyAddBlocks({input}, {factor}, {y}, {dst}, __i, __end)";
+            }
+
+            return ScaledSum(add.Left, add.Right) ?? ScaledSum(add.Right, add.Left);
+        }
+
         if (Strip(store.Right) is CastExpressionSyntax cast && cast.Type.ToString() == "short" &&
             Strip(cast.Expression) is BinaryExpressionSyntax { OperatorToken.Text: ">>" } shift &&
             Strip(shift.Right) is LiteralExpressionSyntax { Token.Value: 16 } &&
