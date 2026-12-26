@@ -2,6 +2,8 @@
 
 **2,000 player sessions and 10,000 NPCs** on one Ryzen 9 5900X. Each comparison uses the same number of protocol workers, the same scheduler and the same CPU affinity for every engine. The baseline is RSProt revision 243 desktop. The accelerated builds reuse its movement decisions, mask writers, priority rules and packet lifecycle. They implement the desktop NPC addition bit layout in a buffered writer.
 
+**For RSProt maintainers** — [Implementation map and porting order](#rsprot-maintainer-guide) · [Player updates](#what-changed-for-players) · [NPCs, masks and buffers](#scheduling-npcs-and-masks) · [Correctness checks](#validation-and-timing)
+
 - **RSProt** uses the unmodified published library.
 - **Scalar** uses the Kotlin overlay with scalar C# loops.
 - **IspcSharp** enables SIMD in the same overlay and NativeAOT library.
@@ -52,6 +54,53 @@ Both charts use the same scale. The dashed line marks stock RSProt at 1× for th
 | Churn | Scalar | 9.896 | 11.415 | 2.51× | 8.025 | 10.461 | 1.87× | 18.036 | 21.337 | 2.21× |
 | Churn | IspcSharp | 6.794 | 9.944 | 3.66× | 8.127 | 11.118 | 1.85× | 14.859 | 20.635 | 2.68× |
 
+## RSProt maintainer guide
+
+The benchmark builds a Kotlin overlay against `osrs-243-model:1.0.0-ALPHA-20261211`. [build.sh](build.sh) downloads the source JAR. [attach.py](bridge/attach.py) checks its SHA-256, writes the modified Kotlin files to `target/overlay/` and copies in the helpers. Stock trials load the published JAR. The other trials put the compiled overlay first on the classpath. The [standalone C# experiment](Standalone.md) exercises a smaller protocol subset and is excluded from these results.
+
+### Where to start
+
+| RSProt code | Change to review | Implementation |
+|---|---|---|
+| `PlayerInfoProtocol.update`, `WorldEntityInfo` | Publish player columns and change masks after preparation. Expose the root build area to the planner. | [Kotlin changes](bridge/attach.py#L117-L144) · [Batch.snapshot](bridge/Batch.kt) |
+| `PlayerInfo.prepareBitcodes`, `pBitcodes`, `postUpdate` | Reuse movement values, plan low-resolution events, batch both high-resolution passes and rebuild ordered lists. | [Kotlin changes](bridge/attach.py#L129-L198) · [List rebuild hook](bridge/attach.py#L25-L34) · [Visibility](native/Visibility.cs) |
+| `NpcInfoProtocol.update`, `NpcInfo` world lifecycle | Visit allocated worlds in order and publish zone data once per tick on demand. | [World loops](bridge/attach.py#L35-L45) · [World tracking](bridge/attach.py#L199-L223) · [Zones](bridge/Zones.kt) |
+| `NpcInfo.compute`, `searchZones`, `isSelected` | Replace repeated membership scans, batch spatial tests, handle small priority overflows and reuse unchanged movement streams. | [Membership](bridge/attach.py#L224-L264) · [Search](bridge/attach.py#L283) · [RetainedNpcs](bridge/RetainedNpcs.kt) |
+| `NpcInfo.processHighResolution` and additions | Combine movement codes and removals, then write revision-specific addition fields. | [Movement chunks](bridge/attach.py#L265-L282) · [NpcBits](bridge/NpcBits.kt) |
+| `PlayerAvatarExtendedInfo`, `NpcAvatarExtendedInfo` | Reuse eligible encoded blocks and cache NPC promotion flags. | [Eligibility checks](bridge/attach.py#L65-L115) · [MaskCache](bridge/Batch.kt) |
+| `ByteBufRecycler.cycle`, player and NPC allocation | Transfer exclusively owned buffers to bounded queues. | [Recycler hook](bridge/attach.py#L53-L63) · [Batch.recycle and acquire](bridge/Batch.kt) |
+
+**Suggested porting order.** Start in Kotlin with active-world iteration, NPC membership stamps and per-avatar movement values. Then try shared zone snapshots and the buffered writer. Review observer-dependent caches and buffer ownership separately. Run the [differential checks](#validation-and-timing) after each change and measure it in isolation. The benchmark measures these changes together and gives no individual speedup for most of them.
+
+**Native boundary.** Both Scalar and IspcSharp call the same four NativeAOT entry points via the Java Foreign Function & Memory API. [Batch.kt](bridge/Batch.kt) passes primitive arrays for the duration of each call. A JVM-only port can implement these contracts in Kotlin first. The Scalar measurements still include native execution and cannot predict the speed of that port.
+
+| Entry point | Inputs and result | SIMD work |
+|---|---|---|
+| [`plan_players`](native/Visibility.cs) | Shared player columns and per-viewer state → visibility bits, stationary flags and two ordered event streams | Dense range comparisons and extraction of prior stationary bits. Sparse events use bit operations. |
+| [`rebuild`](native/Visibility.cs) | Stationary flags and membership words → packed high and low lists | Widen flags, shift, narrow, then use contiguous stores or prefix sums and masked scatter. |
+| [`npcs`](native/Visibility.cs) | Zone columns, viewer bounds and previous membership → candidate scores or preselected slots | Distance and build-area checks, indexed membership reads and stable Top-K for eligible overflow. |
+| [`pack`](native/Movement.cs) | Values, widths and optional pass boundary → bytes in wire order | [BitPacking.Pack](../../src/IspcSharp/BitPacking.cs) merges adjacent 32-bit fields in 64-bit lanes with variable shifts. The writer drains lanes in order and handles leftover fields with a scalar loop. |
+
+### Inspect the upstream diff
+
+After running `./build.sh` from this directory, this command prints the changes to the eight upstream Kotlin files. The new helpers live in [bridge](bridge/) and [jvm/ViewerWorker.kt](jvm/ViewerWorker.kt). Edit the overlay generator or the helpers here because rebuilding replaces generated sources.
+
+```sh
+python3 - <<'PYTHON'
+from difflib import unified_diff
+from pathlib import Path
+from zipfile import ZipFile
+
+with ZipFile("target/model-sources.jar") as jar:
+    for name in sorted(jar.namelist()):
+        path = Path("target/overlay") / Path(name).name
+        if name.endswith(".kt") and path.is_file():
+            before = jar.read(name).decode().replace("\r\n", "\n")
+            print("".join(unified_diff(before.splitlines(True), path.read_text().splitlines(True),
+                                       "a/" + name, "b/" + name)), end="")
+PYTHON
+```
+
 ## What changed for players
 
 The scalar and SIMD overlays use the same world snapshots, masks, buffers and wire order of two high-resolution passes followed by two low-resolution passes. Enabling SIMD on top of the scalar overlay gave 1.29–2.60× player speedups on one worker and 1.18–1.82× on four workers.
@@ -59,8 +108,16 @@ The scalar and SIMD overlays use the same world snapshots, masks, buffers and wi
 1. **Skip quiet groups of 64.** Before high-resolution processing changes the membership list, [Visibility.cs](native/Visibility.cs) intersects the low-resolution membership mask with the visible and moved masks. For a word with no events, two population counts extend the skip runs for the two passes. Runs continue across word boundaries, and the reserved player index zero stays excluded.
 2. **Prune visibility and plan sparse events.** [Batch.kt](bridge/Batch.kt) builds horizontal and vertical bounds once per group per tick. A group outside both priority ranges can be cleared even when the viewer moved. Unchanged words reuse cached visibility. Sparse changes update individual bits and dense changes use vector comparisons. Set-bit iteration emits promotions and movements in ascending order within each stationary pass.
 3. **Compact both resolution lists.** Uniform groups use contiguous vector stores. In mixed groups, an exclusive prefix sum gives the high-resolution output position. Subtracting that offset from the lane index gives the low-resolution position. Masked stores preserve order in both lists. The scalar control appends in index order.
-4. **Pack low-resolution updates directly.** The JVM reads each coarse movement once per tick and stores the prefixed code and its final width. [Bits.kt](bridge/Bits.kt) supplies byte widths and 32-bit values to [the native packer](native/Movement.cs). There is no per-viewer tag scan, prefix conversion or scratch copy of the input fields.
+4. **Pack low-resolution updates directly.** For movement-only events the JVM snapshots the prefixed code and width once per tick. Promotions still call RSProt’s `pLowResToHighRes` to handle coordinates and observer-specific flags. [Bits.kt](bridge/Bits.kt) supplies byte widths and 32-bit values to [the native packer](native/Movement.cs). There is no per-viewer tag scan, prefix conversion or scratch copy of the input fields.
 5. **Batch high-resolution movement.** [The Kotlin overlay](bridge/attach.py) reads each avatar's movement bits once during preparation. Observer-specific mask prefixes stay local. For batches of at least 32 fields, the two stationary passes share one native call and one packet copy while retaining separate byte padding. Batches below 32 fields use a JVM accumulator. The desktop NPC path also uses the direct-width writer.
+
+### Player correctness rules
+
+- **Root-world guard.** If any player resolves to a non-root world, the tick uses RSProt’s world-aware visibility checks and low-resolution traversal. The batched writer and list rebuild still run. High-resolution retention always checks logout, self, hidden state and same-cycle slot reallocation before using cached visibility.
+- **Invalidation.** Reuse requires consecutive ticks and the same viewer ID, position, plane, build-area bounds and both radii. Changes in avatar position, visibility or priority dirty its bit. XOR the old and new per-viewer priority words to include observer overrides. Unbounded ranges use the scalar visibility rules.
+- **Ordering.** Plan from membership before removals. Each event carries the skip count in bits 12 and above, a promotion flag in bit 11 and an 11-bit index. Index zero ends a pass and carries its final run. Encode a nonempty run as `count - 1`. Keep previous and next stationary bits distinct until post-update shifts the flags and stores the next pass bit in bit 15 of each packed index. Never combine padding across passes.
+
+### Player results
 
 The biggest player speedup was in mixed rooms. On four workers, the median went from 20.463 ms in stock to 3.699 ms in Scalar and 2.032 ms in IspcSharp. Mixed keeps its small movement packets in the JVM. Its player SIMD work is confined to planning and rebuilding the lists. In packed rooms, 1,792 viewers each see 255 other players. The instrumented run spent a median 18.954 ms per tick outside the three native player stages, including mask and packet handling.
 
@@ -146,11 +203,28 @@ Packed and resize include walking, running, animation changes on half the player
 
 - **Viewer scheduling.** [ViewerWorker.kt](jvm/ViewerWorker.kt) implements RSProt's protocol worker interface. One worker runs inline. Four workers split the same ordered task list into four contiguous ranges in a fixed pool. All jobs finish before the next phase starts. Avatar setup, some NPC preparation, packet consumption and recycling stay on the protocol thread. There is no nested worker pool in the native kernels.
 - **Active worlds.** [The overlay](bridge/attach.py) maintains a sorted list on world allocation, destruction and reconnect. The compute, observer registration, mask and cleanup phases visit allocated worlds in the same order as the indexed array. Registration still follows all removals.
+- **Membership stamps.** [Batch.Scratch](bridge/Batch.kt) keeps a 65,536-entry integer array per partition (256 KiB). A new stamp identifies each successive set in `NpcInfo.compute` — previous IDs for search, selected IDs for retention, then retained IDs plus additions for duplicate checks. Membership is one indexed comparison. Clear the table only on counter rollover. Read unsigned IDs and stop zone traversal at `0xffff`.
+- **Movement chunks.** `NpcInfo.processHighResolution` appends each existing NPC movement or three-bit removal to a Kotlin integer. Flush before the next code when more than 20 bits are in use. Revision 243 uses at most 11 bits per movement, so a chunk fits in 31 bits. Flush the final chunk without padding before additions.
 - **NPC bitstream.** [NpcBits.kt](bridge/NpcBits.kt) packs the count, movement chunks, additions and optional terminator as a single pass through the same writer used by players. The desktop path combines type, jump, mask, direction, coordinate and optional spawn-clock fields. For 12-bit types with small offsets and no spawn clock, the 48-bit addition becomes a 16-bit index followed by a 32-bit word. Two leading zero type bits and a zero clock flag keep the layout identical even when the addition starts mid-byte. Larger types, extended offsets and spawn clocks use the general layout. A different encoder receives the original bit buffer.
-- **Retained NPCs.** [RetainedNpcs.kt](bridge/RetainedNpcs.kt) saves the last unchanged root-world movement stream and ordered mask requests per worker for the current tick. Reuse requires an identical ordered prior list, identical current membership, valid viewer movement, no custom NPC filter and the default zero normal-priority soft cap. Additions and removals cannot seed the cache. Every observer still gets separate mask processing and a separate packet buffer.
-- **Shared NPC snapshots.** [Zones.kt](bridge/Zones.kt) builds immutable coordinate, plane, distance, priority and index columns once per queried zone array per tick. Workers share the published snapshot and remember the last zone lookup for the tick. With no specific-only NPCs, custom filter or closest-first policy, the priority selector reads the snapshot directly. Each viewer still gets independent filtering, prior membership, priority selection and local ordering. The NPC membership table, packet scratch arrays and movement writer belong to a worker partition. Over 285 ticks including setup and verification, each packed trial with the overlay built 2,280 snapshots for 570,000 zone queries.
-- **NPC priority.** When an empty normal-priority selector receives a zone with up to 16 excess candidates and the first slots are all visible, [Visibility.cs](native/Visibility.cs) identifies the earliest replaceable slots. SIMD uses [`Reduce.TopK`](../../src/IspcSharp/Selection.cs) on the replacement scores. Scalar scans for those slots directly. Retained candidates replace newcomers in RSProt order. This ran 262,360 times across 534,405 zone calls per churn trial, including setup and verification. Mixed priorities, observer filters, specific-only NPCs, closest-first ordering and other ineligible cases keep the general selector.
-- **Masks and buffers.** The overlay caches observer-independent desktop masks per avatar and partition after filtering and tracking. It computes persistent flags needed on NPC additions once on demand per tick, allowing concurrent first reads. NPC hit masks can share the common variant for non-source observers. Any player who dealt one of the hits uses the original writer, as do health bars and tinting. The phase barrier protects cache invalidation. Only buffers with the recycler's last reference enter a spare queue. Across partitions, the queues retain at most 2,048 buffers of 40,000 bytes, about 78 MiB of logical capacity. There is additional memory per worker for mask entries and scratch arrays. The overlay assumes one world simulation per JVM, with no zone mutation during a protocol phase.
+- **Retained NPCs.** [RetainedNpcs.kt](bridge/RetainedNpcs.kt) saves the last unchanged root-world movement stream and ordered mask requests per worker for the current tick. Reuse requires an identical ordered prior list, identical current membership, valid viewer movement, no custom NPC filter and the default zero normal-priority soft cap. Additions and removals cannot seed the cache. Search still runs for each viewer. Require a nonempty prior list, `lowPriorityCount == prior`, an equal selected count, no pending masks and a nonnegative search radius. Verify the ordered previous IDs and every selected membership before copying. Only root-world NPCs can seed the cache. Every observer still gets separate mask processing and a separate packet buffer.
+- **Shared NPC snapshots.** [Zones.kt](bridge/Zones.kt) builds immutable coordinate, plane, distance, priority and index columns once per queried zone array per tick. Workers share the published snapshot and remember the last zone lookup for the tick. The key is the identity of the zone ID array. A synchronised refresh publishes the tick after writing all columns. At tick start, clear the map if it has grown beyond 256 arrays. With no specific-only NPCs, custom filter or closest-first policy, the priority selector reads the snapshot directly. Each viewer still gets independent filtering, prior membership, priority selection and local ordering. The NPC membership table, packet scratch arrays and movement writer belong to a worker partition. Over 285 ticks including setup and verification, each packed trial with the overlay built 2,280 snapshots for 570,000 zone queries.
+- **Spatial filtering.** Batch zones only when distance checks apply and the ID array has at most 2,048 slots. Test plane, build bounds and the larger of viewer and NPC render distances on both axes. Return 0 for excluded, 1 for new and 2 for retained candidates. With observer exceptions, keep RSProt’s specific-NPC, custom filter and closest-first checks after spatial filtering. The ordinary path offers eligible entries in zone order.
+- **NPC priority.** The fast path requires an empty normal-priority selector, only normal-priority candidates, a cap of 1–149 and 1–16 excess candidates. All entries up to the cap must be visible. [Visibility.cs](native/Visibility.cs) identifies the earliest replaceable slots. SIMD uses [`Reduce.TopK`](../../src/IspcSharp/Selection.cs) on the replacement scores. Scalar scans for those slots directly. Retained candidates replace newcomers in RSProt order. This ran 262,360 times across 534,405 zone calls per churn trial, including setup and verification. Mixed priorities, observer filters, specific-only NPCs, closest-first ordering and other ineligible cases keep the general selector.
+
+### Mask and buffer ownership
+
+Run filtering and chat or appearance tracking before looking up encoded bytes. [MaskCache](bridge/Batch.kt) holds the last eligible flag combination per avatar and worker partition. On a miss, the original writer produces the bytes. Copy them only for the same final flags in the same tick. Invalidate every partition at post-update after all writers finish.
+
+| Desktop block | Allowed combinations | Guard |
+|---|---|---|
+| Player | Subsets of `SAY`, `SEQUENCE`, `APPEARANCE`, `MOVE_SPEED`, `FACE` | Any other bit sends the whole block through the original writer. |
+| NPC | Subsets of `SAY`, `SEQUENCE`, `HITMARKS` | For hits require the desktop writer and check every hit source. If the viewer dealt any hit, encode separately. Health bars and tinting also bypass reuse. |
+
+NPC promotion flags have a separate per-tick cache. Concurrent first readers may compute the same flags from immutable blocks. The flag cache never replaces per-observer filtering. Other client types bypass the encoded mask cache.
+
+All three engines use Netty’s pooled allocator. The overlay additionally transfers a buffer to a partition queue only when the recycler owns the last reference. Preserve the original expiry handling for outstanding owners. On acquisition, check allocator identity, capacity and maximum capacity, releasing mismatches. Clear indices before reuse and drain queues on shutdown. The queues can retain up to 2,048 buffers of 40,000 bytes, about 78 MiB of logical capacity, plus separate mask storage and worker scratch space.
+
+**Before deploying.** The benchmark uses one simulation per JVM, immutable inputs during each protocol phase and synchronous packet consumption. Scope shared state per simulation in a multi-world host. Verify delayed Netty writes, disconnects, custom writers, different client revisions and world transitions against stock. Repeat the packet and list comparisons under the target server’s scheduler. Recheck movement widths and mask eligibility when changing revision.
 
 ## Validation and timing
 
