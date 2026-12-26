@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="547" viewBox="0 0 1000 547" role="img" aria-labelledby="title description">
+<title id="title">IspcSharp vs scalar  ·  4,096 inputs</title>
+<desc id="description">Scalar equals 1×. Values below 1× are slower.</desc>
+<rect width="100%" height="100%" rx="12" fill="#f6f9fc"/>
+<g font-family="Arial, Liberation Sans, sans-serif">
+<text x="24.0" y="37" fill="#142b45" font-size="23" font-weight="700" text-anchor="start">IspcSharp vs scalar  ·  4,096 inputs</text>
+<text x="970.0" y="36" fill="#475f76" font-size="16" font-weight="400" text-anchor="end">Scalar = 1×</text>
+<path d="M450.00 75V531" stroke="#d3dee8" fill="none"/>
+<text x="450.0" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">0×</text>
+<path d="M505.62 75V531" stroke="#495d72" stroke-dasharray="4 4" fill="none"/>
+<text x="505.6" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">1×</text>
+<path d="M561.25 75V531" stroke="#d3dee8" fill="none"/>
+<text x="561.2" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">2×</text>
+<path d="M616.88 75V531" stroke="#d3dee8" fill="none"/>
+<text x="616.9" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">3×</text>
+<path d="M672.50 75V531" stroke="#d3dee8" fill="none"/>
+<text x="672.5" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">4×</text>
+<path d="M728.12 75V531" stroke="#d3dee8" fill="none"/>
+<text x="728.1" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">5×</text>
+<path d="M783.75 75V531" stroke="#d3dee8" fill="none"/>
+<text x="783.8" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">6×</text>
+<path d="M839.38 75V531" stroke="#d3dee8" fill="none"/>
+<text x="839.4" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">7×</text>
+<path d="M895.00 75V531" stroke="#d3dee8" fill="none"/>
+<text x="895.0" y="66" fill="#475f76" font-size="14" font-weight="400" text-anchor="middle">8×</text>
+<text x="24.0" y="100" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Pack 64-bit values, all widths 64</text>
+<rect x="450" y="85.5" width="433.32" height="17" rx="3" fill="#007e73"/>
+<text x="893.3" y="100" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">7.79×</text>
+<text x="24.0" y="135" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Generated variable left and arithmetic right shifts</text>
+<rect x="450" y="120.5" width="241.97" height="17" rx="3" fill="#007e73"/>
+<text x="702.0" y="135" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">4.35×</text>
+<text x="24.0" y="170" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Top eight indices, descending</text>
+<rect x="450" y="155.5" width="209.71" height="17" rx="3" fill="#007e73"/>
+<text x="669.7" y="170" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">3.77×</text>
+<text x="24.0" y="205" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">First minimum and maximum indices</text>
+<rect x="450" y="190.5" width="172.44" height="17" rx="3" fill="#007e73"/>
+<text x="632.4" y="205" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">3.10×</text>
+<text x="24.0" y="240" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Truncate to unsigned 32 bits</text>
+<rect x="450" y="225.5" width="166.88" height="17" rx="3" fill="#007e73"/>
+<text x="626.9" y="240" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">3.00×</text>
+<text x="24.0" y="275" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Zero-extend 32 bits to 64 bits</text>
+<rect x="450" y="260.5" width="147.96" height="17" rx="3" fill="#007e73"/>
+<text x="608.0" y="275" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">2.66×</text>
+<text x="24.0" y="310" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Pack 32-bit values, widths 18/17/13</text>
+<rect x="450" y="295.5" width="113.48" height="17" rx="3" fill="#007e73"/>
+<text x="573.5" y="310" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">2.04×</text>
+<text x="24.0" y="345" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Swap neighbouring 64-bit lanes</text>
+<rect x="450" y="330.5" width="113.48" height="17" rx="3" fill="#007e73"/>
+<text x="573.5" y="345" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">2.04×</text>
+<text x="24.0" y="380" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Pack 64-bit values, widths 18/17/13</text>
+<rect x="450" y="365.5" width="104.57" height="17" rx="3" fill="#007e73"/>
+<text x="564.6" y="380" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">1.88×</text>
+<text x="24.0" y="415" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Rotate 64-bit lanes by one</text>
+<rect x="450" y="400.5" width="98.46" height="17" rx="3" fill="#007e73"/>
+<text x="558.5" y="415" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">1.77×</text>
+<text x="24.0" y="450" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Shift 64-bit lanes by one</text>
+<rect x="450" y="435.5" width="90.11" height="17" rx="3" fill="#007e73"/>
+<text x="550.1" y="450" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">1.62×</text>
+<text x="24.0" y="485" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Exclusive integer prefix sums</text>
+<rect x="450" y="470.5" width="79.54" height="17" rx="3" fill="#007e73"/>
+<text x="539.5" y="485" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">1.43×</text>
+<text x="24.0" y="520" fill="#142b45" font-size="17" font-weight="400" text-anchor="start">Pack 64-bit values, mixed widths 1–64</text>
+<rect x="450" y="505.5" width="53.96" height="17" rx="3" fill="#ad510a"/>
+<text x="514.0" y="520" fill="#ad510a" font-size="17" font-weight="700" text-anchor="start">0.97×</text>
+</g>
+</svg>

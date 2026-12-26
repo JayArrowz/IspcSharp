@@ -10,6 +10,12 @@ The [main comparison](../README.md) runs stock RSProt, Scalar and IspcSharp in s
 | 3 | SIMD | SIMD | SIMD |
 | 4 | SIMD | Scalar | SIMD |
 
+## Native player packing
+
+![SIMD player packing speedup over scalar on one worker. Packed 1.68×, churn 1.64× and resize 1.41×.](packing-speedup.svg)
+
+The chart divides the [scalar packing median by the SIMD packing median](../README.md#native-stage-profile) for modes 4 and 3. It covers just the native packing calls. Mixed kept all measured player packets in the JVM.
+
 ## Reproduce
 
 Run the full comparison first so the reference captures and timings are available. From `benchmarks/Rsprot`, use Linux with a C compiler and readable procfs thread scheduling statistics. Choose an available logical CPU for `--cpu`, which defaults to 4. Run sequentially.

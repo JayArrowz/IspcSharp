@@ -4,6 +4,8 @@
 
 [LaneFeatureBench](IspcSharp.Benchmarks/LaneFeatureBench.cs) compares each kernel with a scalar implementation on the same 4,096 inputs. Setup verifies matching output before timing. Times are BenchmarkDotNet means in microseconds per batch on a Ryzen 9 5900X, Linux x64, .NET 10.0.10 and AVX2. Each run used one pinned logical CPU, three warm-ups and seven requested measurement iterations of 100 ms in process, with tiered compilation disabled. Speedup divides scalar time by library time. Sub-percent differences are too small to interpret.
 
+![Speedups over scalar for 13 operations. Full-width 64-bit packing leads at 7.79×. Mixed-width 64-bit packing trails scalar at 0.97×.](lane-speedup.svg)
+
 | Operation | Scalar µs | Library µs | Speedup |
 |---|---:|---:|---:|
 | First minimum and maximum indices | 3.968 | 1.280 | 3.10× |
@@ -22,7 +24,7 @@
 
 The packing baselines use the same validation and scalar bit writer with SIMD disabled. The 18/17/13 trace includes pairs wider than 32 bits. The library merges those in 64-bit lanes. For 64-bit inputs the automatic path uses a bulk copy or byte swap for full widths, paired packing when all widths fit 32 bits and the scalar writer for wider mixed fields. Scans and index reductions operate independently on each group of eight integers. Top-K selects from the whole input, with ties resolved by input order.
 
-Run from the repository root with an available CPU number.
+Run from the repository root with an available CPU number. After updating the table, run `python3 benchmarks/charts.py` with Python 3.10 or later to regenerate the chart.
 
 ```sh
 dotnet build benchmarks/IspcSharp.Benchmarks -c Release

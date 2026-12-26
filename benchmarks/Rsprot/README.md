@@ -6,13 +6,17 @@
 - **Scalar** uses the Kotlin overlay with scalar C# loops.
 - **IspcSharp** enables SIMD in the same overlay and NativeAOT library.
 
-The native kernels reference [IspcSharp `3f18eca`](https://github.com/JayArrowz/IspcSharp/commit/3f18eca0321b41044ad86f6811bffb7d3527a0c3). See the [13 scalar comparisons](https://github.com/JayArrowz/IspcSharp/blob/3f18eca/benchmarks/FeatureResults.md#bit-packing-and-lane-operations) for individual library operations. The tables below measure the protocol pipeline, including work shared by the two accelerated engines.
+The native kernels reference [IspcSharp `3f18eca`](https://github.com/JayArrowz/IspcSharp/commit/3f18eca0321b41044ad86f6811bffb7d3527a0c3). See the [13 scalar comparisons](../FeatureResults.md#bit-packing-and-lane-operations) for individual library operations. The tables below measure the protocol pipeline, including work shared by the two accelerated engines.
 
 **Player speedups over stock were 3.07–9.59× on one worker and 2.81–10.07× on four workers.** The combined speedups were 3.60–8.47× and 2.68–6.10× respectively. The comparison includes all overlay changes. To estimate the effect of enabling SIMD, compare the Scalar and IspcSharp rows within each workload.
 
 Times are milliseconds per world tick across all viewers. Players, NPCs and Combined are medians. The combined measurement adds player and NPC time within the same tick. Each p95 is the 122nd observation in ascending order (nearest rank), and each speedup divides the corresponding stock median by the row's median for that stage and worker count. Each row pools 128 observations from two fresh JVMs. [Raw timings](results/benchmark.csv) and [compilation counters](results/compilation.csv) are available.
 
+Both charts use the same scale. The dashed line marks stock RSProt at 1× for the same worker count. Each pair shows Scalar above IspcSharp. Longer bars mean faster updates.
+
 ## Single thread
+
+![One worker. IspcSharp combined speedups over RSProt are 4.11× packed, 3.60× resize, 8.47× mixed and 4.65× churn.](results/speedup-1.svg)
 
 | Workload | Engine | Players | Player p95 | Player speedup | NPCs | NPC p95 | NPC speedup | Combined | Combined p95 | Combined speedup |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -30,6 +34,8 @@ Times are milliseconds per world tick across all viewers. Players, NPCs and Comb
 | Churn | IspcSharp | 14.494 | 16.034 | 4.94× | 11.064 | 12.111 | 4.33× | 25.644 | 28.003 | 4.65× |
 
 ## Parallel (4 workers)
+
+![Four workers. IspcSharp combined speedups over RSProt are 2.91× packed, 2.89× resize, 6.10× mixed and 2.68× churn.](results/speedup-4.svg)
 
 | Workload | Engine | Players | Player p95 | Player speedup | NPCs | NPC p95 | NPC speedup | Combined | Combined p95 | Combined speedup |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -177,6 +183,8 @@ Use `--no-build` as the first argument to reuse a current build. The [runner](be
 ```sh
 python3 summarize.py results/benchmark.csv 2 64 --workers 1 4
 ```
+
+After updating the tables, run `python3 ../charts.py` from this directory to redraw the charts from the published values. The script uses the Python 3.10+ standard library.
 
 To record NPC profiles separately after building, run the following command. [profile.sh](profile.sh) writes the JFR files, stacks and sample counts to `target/profile-1/`. Use a CPU available on the host.
 
