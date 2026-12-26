@@ -27,7 +27,7 @@ with open(dest / "results.csv", "w") as output:
     output.write("npc_engine,group,scenario,tick,player_ns,npc_ns,player_bytes,npc_bytes,fork,workers\n")
     for fork, order in enumerate([("Scalar", "IspcSharp"), ("IspcSharp", "Scalar")], 1):
         for engine in order:
-            cmd = ["java", f"-XX:ActiveProcessorCount={workers}", f"-Dworkers={workers}",
+            cmd = ["java", "-Xbatch", f"-XX:ActiveProcessorCount={workers}", f"-Dworkers={workers}",
                    "--enable-native-access=ALL-UNNAMED", "-Xms1g", "-Xmx2g",
                    "-Dengine=IspcSharp", "-DscalarNpcs=" + str(engine == "Scalar").lower(),
                    "-cp", classpath, "BenchKt", "25", "churn", str(dest), str(warm), str(ticks)]

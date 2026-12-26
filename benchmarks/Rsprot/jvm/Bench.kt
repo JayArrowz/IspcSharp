@@ -241,7 +241,20 @@ fun main(args: Array<String>) {
     }
     if (!churn && scenario != "resize") w.checkLists()
     val rows = StringBuilder()
-    repeat(warm.toInt() + ticks.toInt()) { i ->
+    // Observe compilation outside the per-stage timers. Keep the same
+    // warm-up length for all engines because resize has state across ticks.
+    val compiler = java.lang.management.ManagementFactory.getCompilationMXBean()
+        ?.takeIf { it.isCompilationTimeMonitoringSupported }
+    val warmCount = warm.toInt()
+    var sampleStart = 0L
+    var compileStart = 0L
+    var compileTail = 0L
+    repeat(warmCount + ticks.toInt()) { i ->
+        if (i == maxOf(0, warmCount - 32)) compileTail = compiler?.totalCompilationTime ?: 0L
+        if (i == warmCount) {
+            compileStart = compiler?.totalCompilationTime ?: 0L
+            sampleStart = System.nanoTime()
+        }
         val t = phase(i)
         val start = System.nanoTime()
         val p = w.players(t, null)
@@ -249,6 +262,11 @@ fun main(args: Array<String>) {
         val n = w.npcs(t, null)
         val end = System.nanoTime()
         if (i >= warm.toInt()) rows.appendLine("$engine,$group,$scenario,$i,${mid-start},${end-mid},$p,$n")
+    }
+    val elapsedMs = (System.nanoTime() - sampleStart) / 1_000_000
+    if (compiler != null) {
+        val measuredMs = compiler.totalCompilationTime - compileStart
+        println("compilation,$warmCount,${compileStart - compileTail},$measuredMs,$elapsedMs")
     }
     if (fair) {
         DataOutputStream(File(dir, "$group-$scenario-end.bin").outputStream().buffered()).use { out ->

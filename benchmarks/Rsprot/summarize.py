@@ -60,20 +60,17 @@ if args.forks is not None:
 for count in counts:
     title = "Single thread" if count == 1 else f"Parallel ({count} workers)"
     print(f"## {title}\n")
-    print("| Workload | Engine | Players | NPCs | NPC p95 | NPC speedup | Combined | Combined p95 | Combined speedup |")
-    print("|---|---|---:|---:|---:|---:|---:|---:|---:|")
+    print("| Workload | Engine | Players | Player p95 | Player speedup | NPCs | NPC p95 | NPC speedup | Combined | Combined p95 | Combined speedup |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for case in cases:
-        stock = statistics.median(row[2] for row in samples[case, count, "RSProt"])
-        stock_npc = statistics.median(row[1] for row in samples[case, count, "RSProt"])
+        stock = list(map(statistics.median, zip(*samples[case, count, "RSProt"])))
         label = case[1].capitalize() if integrated else f"{case[1]} ({case[0] - 1} neighbours)"
         for engine in engines:
-            players, npcs, total = zip(*samples[case, count, engine])
-            rank = math.ceil(.95 * len(total)) - 1
-            p95 = sorted(total)[rank]
-            npc95 = sorted(npcs)[rank]
-            p, n, t = map(statistics.median, (players, npcs, total))
-            speedup = "—" if engine == "RSProt" else f"{stock / t:.2f}×"
-            npc_speedup = "—" if engine == "RSProt" else f"{stock_npc / n:.2f}×"
-            print(f"| {label} | {engine} | {p:.3f} | {n:.3f} | {npc95:.3f} | {npc_speedup} | "
-                  f"{t:.3f} | {p95:.3f} | {speedup} |")
+            cells = [label, engine]
+            for baseline, stage in zip(stock, zip(*samples[case, count, engine])):
+                median = statistics.median(stage)
+                rank = math.ceil(.95 * len(stage)) - 1
+                speedup = "—" if engine == "RSProt" else f"{baseline / median:.2f}×"
+                cells.extend((f"{median:.3f}", f"{sorted(stage)[rank]:.3f}", speedup))
+            print("| " + " | ".join(cells) + " |")
     print()

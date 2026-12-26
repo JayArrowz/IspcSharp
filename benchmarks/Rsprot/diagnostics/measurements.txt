@@ -1,0 +1,40 @@
+updated-mixed
+ticks  median wall  thread CPU  C1/tick  C2/tick  player wall  NPC wall
+  0- 47    7.674    7.623    0.051    0.026    4.416    3.296
+ 48- 63    7.726    7.637    0.041    0.093    4.309    3.252
+mode ticks players plan rebuild player_pack remaining_players npcs search overflow npc_pack native_npcs remaining_npcs
+2 32 4.409 0.958 1.653 0.000 1.775 3.465 0.521 0.000 0.000 0.521 2.938
+Paired player passes 0 of 0 native player calls
+3 32 4.397 0.954 1.648 0.000 1.755 3.098 0.162 0.000 0.000 0.162 2.933
+Paired player passes 0 of 0 native player calls
+Median counts {'plan_calls': 2000.0, 'plan_items': 4062000.0, 'rebuild_calls': 2000.0, 'rebuild_items': 32000.0, 'player_pack_calls': 0.0, 'player_pack_items': 0.0, 'search_calls': 2000.0, 'search_items': 160000.0, 'overflow_calls': 0.0, 'overflow_items': 0.0, 'npc_pack_calls': 0.0, 'npc_pack_items': 0.0}
+updated-churn
+ticks  median wall  thread CPU  C1/tick  C2/tick  player wall  NPC wall
+  0- 47   26.610   26.501    0.060    0.110   15.166   11.432
+ 48- 63   26.418   26.323    0.098    0.019   14.998   11.331
+mode ticks players plan rebuild player_pack remaining_players npcs search overflow npc_pack native_npcs remaining_npcs
+3 32 14.629 3.451 1.873 1.453 7.832 11.512 0.120 0.391 0.313 0.823 10.691
+Paired player passes 14740 of 142740 native player calls
+4 32 15.380 3.447 1.867 2.376 7.702 11.322 0.120 0.388 0.313 0.822 10.495
+Paired player passes 14740 of 142740 native player calls
+Median counts {'plan_calls': 2000.0, 'plan_items': 4050690.0, 'rebuild_calls': 2000.0, 'rebuild_items': 43310.0, 'player_pack_calls': 4462.5, 'player_pack_items': 1096251.5, 'search_calls': 935.5, 'search_items': 87001.5, 'overflow_calls': 937.0, 'overflow_items': 147109.0, 'npc_pack_calls': 1873.0, 'npc_pack_items': 203530.0}
+updated-packed
+ticks  median wall  thread CPU  C1/tick  C2/tick  player wall  NPC wall
+  0- 47   25.979   25.795    0.056    0.126   22.428    3.377
+ 48- 63   26.624   26.524    0.048    0.004   23.099    3.390
+mode ticks players plan rebuild player_pack remaining_players npcs search overflow npc_pack native_npcs remaining_npcs
+3 32 22.647 1.242 1.878 0.619 18.954 3.401 0.266 0.000 0.000 0.266 3.134
+Paired player passes 32000 of 64000 native player calls
+4 32 22.830 1.249 1.874 1.039 18.609 3.373 0.266 0.000 0.000 0.266 3.105
+Paired player passes 32000 of 64000 native player calls
+Median counts {'plan_calls': 2000.0, 'plan_items': 3591984.0, 'rebuild_calls': 2000.0, 'rebuild_items': 502016.0, 'player_pack_calls': 2000.0, 'player_pack_items': 502016.0, 'search_calls': 2000.0, 'search_items': 250000.0, 'overflow_calls': 0.0, 'overflow_items': 0.0, 'npc_pack_calls': 0.0, 'npc_pack_items': 0.0}
+updated-resize
+ticks  median wall  thread CPU  C1/tick  C2/tick  player wall  NPC wall
+  0- 47   38.298   38.168    0.055    0.002   33.710    4.547
+ 48- 63   38.678   38.563    0.047    0.004   33.634    4.590
+mode ticks players plan rebuild player_pack remaining_players npcs search overflow npc_pack native_npcs remaining_npcs
+3 32 33.705 2.513 3.585 1.947 25.694 4.572 0.362 0.000 0.076 0.440 4.139
+Paired player passes 63392 of 173719 native player calls
+4 32 33.657 2.506 3.569 2.737 24.934 4.553 0.363 0.000 0.077 0.440 4.113
+Paired player passes 63423 of 173456 native player calls
+Median counts {'plan_calls': 2000.0, 'plan_items': 3644715.0, 'rebuild_calls': 2000.0, 'rebuild_items': 449285.0, 'player_pack_calls': 5428.5, 'player_pack_items': 1176021.0, 'search_calls': 2875.0, 'search_items': 359375.0, 'overflow_calls': 0.0, 'overflow_items': 0.0, 'npc_pack_calls': 250.0, 'npc_pack_items': 63000.0}

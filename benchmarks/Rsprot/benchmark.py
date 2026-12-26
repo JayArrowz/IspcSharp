@@ -12,7 +12,7 @@ ENGINES = ["RSProt", "Scalar", "IspcSharp"]
 CASES = [(256, "packed"), (400, "resize"), (16, "mixed"), (25, "churn")]
 
 
-def trial(folder, cpus, engine, group, scenario, warm, ticks):
+def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None):
     cp = ["target/classes", (ROOT / "target/cp").read_text().strip()]
     if engine != "RSProt":
         cp.insert(0, "target/patched")
@@ -20,11 +20,17 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks):
     # A missing capture must fail the comparison even after a prior run.
     for suffix in (".bin", "-end.bin"):
         (folder / f"{group}-{scenario}{suffix}").unlink(missing_ok=True)
-    cmd = ["taskset", "-c", ",".join(map(str, cpus)), "java", "--enable-native-access=ALL-UNNAMED",
+    cmd = ["taskset", "-c", ",".join(map(str, cpus)), "java", "-Xbatch", "--enable-native-access=ALL-UNNAMED",
            "-Xms1g", "-Xmx2g", f"-XX:ActiveProcessorCount={len(cpus)}", f"-Dworkers={len(cpus)}",
            f"-Dengine={engine}", "-cp", os.pathsep.join(cp), "BenchKt", str(group), scenario,
            str(folder), str(warm), str(ticks)]
     lines = subprocess.check_output(cmd, cwd=ROOT, text=True).splitlines()
+    if telemetry is not None:
+        record, = [r for r in csv.reader(lines) if r and r[0] == "compilation"]
+        if int(record[1]) != warm or len(record) != 5:
+            raise ValueError("Missing JVM compilation counters")
+        telemetry.writerow([scenario, len(cpus), engine, *record[1:]])
+        print(f"Compiler ms: warm tail={record[2]}, measured={record[3]}, elapsed={record[4]}", flush=True)
     rows = [r for r in csv.reader(lines) if r and r[0] == engine]
     if [int(r[3]) for r in rows] != list(range(warm, warm + ticks)):
         raise ValueError("Missing or unordered timed samples")
@@ -40,14 +46,18 @@ def run(args):
     dest = ROOT / "target" / "benchmark"
     dest.mkdir(parents=True, exist_ok=True)
     cases = CASES[:2] if args.crowds else CASES
-    with open(dest / "results.csv", "w") as times, open(dest / "density.csv", "w") as counts:
+    with (open(dest / "results.csv", "w") as times,
+          open(dest / "density.csv", "w") as counts,
+          open(dest / "compilation.csv", "w") as compilers):
+        telemetry = csv.writer(compilers, lineterminator="\n")
+        telemetry.writerow("scenario workers engine warm_ticks warm_tail_compile_ms measured_compile_ms measured_wall_ms".split())
         samples = csv.writer(times, lineterminator="\n")
         density = csv.writer(counts, lineterminator="\n")
         samples.writerow("engine group scenario tick player_ns npc_ns player_bytes npc_bytes fork workers".split())
         density.writerow("scenario fork capture min_others total_others max_others min_radius max_radius".split())
         for fork in range(1, args.runs + 1):
             for group, scenario in cases:
-                warm = args.warm if args.warm is not None else (96 if scenario == "mixed" else 32)
+                warm = args.warm
                 # Even forks reverse the full order, including worker counts.
                 order = [(n, engine) for n in args.workers for engine in ENGINES]
                 if fork % 2 == 0:
@@ -56,7 +66,8 @@ def run(args):
                 for n, engine in order:
                     print(f"Fork {fork} {scenario} workers={n} {engine}", flush=True)
                     folder = dest / str(n) / engine
-                    rows, stats = trial(folder, args.cpus[:n], engine, group, scenario, warm, args.ticks)
+                    rows, stats = trial(folder, args.cpus[:n], engine, group, scenario, warm, args.ticks, telemetry)
+                    compilers.flush()
                     results[n, engine] = (folder, rows, stats)
                 stock, reference, stats = results[min(args.workers), "RSProt"]
                 for (n, engine), (folder, rows, observed) in results.items():
@@ -82,8 +93,8 @@ def main():
     parser.add_argument("--cpus", type=lambda s: [int(v) for v in s.split(",")],
                         default=os.environ.get("CPU", sorted(os.sched_getaffinity(0))))
     parser.add_argument("--workers", type=int, nargs="+")
-    parser.add_argument("--warm", type=int, default=os.getenv("WARM"))
-    parser.add_argument("--ticks", type=int, default=int(os.getenv("TICKS", 48)))
+    parser.add_argument("--warm", type=int, default=int(os.getenv("WARM", 192)))
+    parser.add_argument("--ticks", type=int, default=int(os.getenv("TICKS", 64)))
     parser.add_argument("--runs", type=int, default=int(os.getenv("RUNS", 2)))
     parser.add_argument("--crowds", action="store_true")
     args = parser.parse_args()

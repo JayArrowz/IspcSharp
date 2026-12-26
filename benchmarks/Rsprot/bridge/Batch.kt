@@ -1,6 +1,7 @@
 package bench
 
 import io.netty.buffer.ByteBuf
+import net.rsprot.buffer.bitbuffer.UnsafeLongBackedBitBuf
 import io.netty.buffer.ByteBufAllocator
 import java.lang.foreign.*
 import java.lang.foreign.ValueLayout.*
@@ -16,7 +17,7 @@ internal object Batch {
     const val SLOTS = 2048
     const val HEADER = 11
     private const val WORDS = SLOTS / 64
-    private val changes = LongArray(1 + 3 * WORDS)
+    private val changes = LongArray(1 + 8 * WORDS)
     private val changeInput = MemorySegment.ofArray(changes)
     // One scratch area per shard. A phase barrier separates all writers
     // from the protocol thread that recycles buffers and reads statistics.
@@ -52,7 +53,9 @@ internal object Batch {
     }
     private val shards = Array(ViewerWorker.count) { Scratch() }
     val scratch get() = shards[ViewerWorker.index]
-    private val playerData = IntArray(5 * SLOTS)
+    private val playerData = IntArray(4 * SLOTS)
+    private val lowWidths = ByteArray(SLOTS)
+    private val lowCodes = IntArray(SLOTS)
     private val lib = SymbolLookup.libraryLookup(Path.of("target/aot/Visibility.so").toAbsolutePath(), Arena.global())
     private val linker = Linker.nativeLinker()
     private val mode = when (System.getProperty("engine")) {
@@ -71,7 +74,7 @@ internal object Batch {
     private val npcs = linker.downcallHandle(lib.find("npcs").orElseThrow(),
         FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT), Linker.Option.critical(true))
     private val packer = linker.downcallHandle(lib.find("pack").orElseThrow(),
-        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT), Linker.Option.critical(true))
+        FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT), Linker.Option.critical(true))
     private val playerInput = MemorySegment.ofArray(playerData)
     var rootOnly = true
     val playerCalls get() = shards.sumOf { it.players }
@@ -120,8 +123,9 @@ internal object Batch {
             "overflows=${shards.sumOf { it.overflows }} retained=${shards.sumOf { it.retained.hits }} zone snapshots=${Zones.built}")
     }
 
-    fun pack(input: MemorySegment, output: MemorySegment, count: Int, npc: Boolean): Int {
-        val bytes = packer.invokeExact(input, output, count, if (npc) (npcMode or 2) else mode) as Int
+    fun pack(input: MemorySegment, lengths: MemorySegment, output: MemorySegment,
+             count: Int, boundary: Int, npc: Boolean): Int {
+        val bytes = packer.invokeExact(input, lengths, output, count, boundary, if (npc) (npcMode or 2) else mode) as Int
         check(bytes >= 0)
         scratch.passes++
         return bytes
@@ -129,14 +133,18 @@ internal object Batch {
 
     fun beginPlayers() {
         rootOnly = true
-        playerData[4 * SLOTS] = 0
         changes[0]++
         changes.fill(0, 1, 1 + WORDS)
         changes.fill(Long.MAX_VALUE, 1 + WORDS, 1 + 2 * WORDS)
-        changes.fill(Long.MIN_VALUE, 1 + 2 * WORDS)
+        changes.fill(Long.MIN_VALUE, 1 + 2 * WORDS, 1 + 3 * WORDS)
+        changes.fill(0L, 1 + 3 * WORDS, 1 + 4 * WORDS)
+        for (axis in 4..6 step 2) {
+            changes.fill(Long.MAX_VALUE, 1 + axis * WORDS, 1 + (axis + 1) * WORDS)
+            changes.fill(Long.MIN_VALUE, 1 + (axis + 1) * WORDS, 1 + (axis + 2) * WORDS)
+        }
     }
 
-    fun snapshot(i: Int, info: PlayerInfo?, world: Int, moved: Boolean) {
+    fun snapshot(i: Int, info: PlayerInfo?, world: Int, movement: UnsafeLongBackedBitBuf?) {
         val avatar = info?.avatar
         if (world != 0) rootOnly = false
         val x = avatar?.currentCoord?.x ?: 0
@@ -154,8 +162,22 @@ internal object Batch {
         playerData[SLOTS + i] = z
         playerData[2 * SLOTS + i] = level
         playerData[3 * SLOTS + i] = priority
-        if (moved) playerData[4 * SLOTS]++
-        playerData[4 * SLOTS + i] = if (moved) 1 else 0
+        val word = 1 + (i ushr 6)
+        changes[word + 4 * WORDS] = minOf(changes[word + 4 * WORDS], x.toLong())
+        changes[word + 5 * WORDS] = maxOf(changes[word + 5 * WORDS], x.toLong())
+        changes[word + 6 * WORDS] = minOf(changes[word + 6 * WORDS], z.toLong())
+        changes[word + 7 * WORDS] = maxOf(changes[word + 7 * WORDS], z.toLong())
+        if (movement != null) {
+            changes[word + 3 * WORDS] = changes[word + 3 * WORDS] or (1L shl (i and 63))
+            val width = movement.readableBits()
+            check(width in 1..31)
+            lowWidths[i] = (width + 1).toByte()
+            lowCodes[i] = (1 shl width) or movement.gBitsLong(movement.readerIndex(), width).toInt()
+        }
+    }
+
+    fun lowMovement(output: Bits, index: Int) {
+        output.pBits(lowWidths[index].toInt(), lowCodes[index])
     }
 
     private fun header(center: CoordGrid, area: BuildArea, radius: Int, extra: Int, count: Int, id: Int) {
@@ -173,12 +195,12 @@ internal object Batch {
         result[10] = id
     }
 
-    fun plan(info: PlayerInfo, area: BuildArea, order: ShortArray, count: Int, stationary: ByteArray, priority: LongArray, state: LongArray) {
+    fun plan(info: PlayerInfo, area: BuildArea, members: LongArray, count: Int, stationary: ByteArray, priority: LongArray, state: LongArray) {
         val a = info.avatar
         header(a.currentCoord, area, a.resizeRange, a.preferredResizeRange, count, info.localIndex)
         val local = scratch
         local.visibility = state
-        val n = players.invokeExact(playerInput, local.output, MemorySegment.ofArray(order),
+        val n = players.invokeExact(playerInput, local.output, MemorySegment.ofArray(members),
             MemorySegment.ofArray(stationary), MemorySegment.ofArray(priority), MemorySegment.ofArray(state),
             changeInput, mode) as Int
         check(n == count)

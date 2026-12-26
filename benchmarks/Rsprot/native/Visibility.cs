@@ -1,4 +1,6 @@
 using System;
+using System.Numerics;
+using System.Runtime.Intrinsics;
 using System.Runtime.InteropServices;
 using IspcSharp;
 
@@ -44,6 +46,17 @@ internal static unsafe class Visibility
             ulong dirty = reuse ? (ulong)changes[1 + w] | overrides : ulong.MaxValue;
             if (dirty == 0)
                 continue;
+
+            // Full-word bounds are shared by all viewers. This also works on
+            // a cold cache or after a viewer moves. Include both priority ranges.
+            if (bounded && (changes[1 + 4 * Words + w] > x + maxRange ||
+                            changes[1 + 5 * Words + w] < x - maxRange ||
+                            changes[1 + 6 * Words + w] > z + maxRange ||
+                            changes[1 + 7 * Words + w] < z - maxRange))
+            {
+                state[w] = 0;
+                continue;
+            }
 
             // If no changed player was visible, and none can enter the
             // horizontal range, the whole word remains correct.
@@ -100,75 +113,112 @@ internal static unsafe class Visibility
         state[view[10] >> 6] &= ~(1UL << (view[10] & 63));
     }
 
-    private static bool Quiet(ulong* state, int start)
+    // A byte of the skip mask expands to eight IS_STATIONARY flags.
+    private static readonly ulong[] SkipFlags = MakeSkipFlags();
+
+    private static ulong[] MakeSkipFlags()
     {
-        int shift = start & 63;
-        ulong bits = state[start >> 6] >> shift;
-        if (shift + VInt.LaneCount > 64)
-            bits |= state[(start >> 6) + 1] << (64 - shift);
-        return (bits & ((1UL << VInt.LaneCount) - 1)) == 0;
+        var table = new ulong[256];
+        for (int mask = 0; mask < table.Length; mask++)
+        {
+            for (int lane = 0; lane < 8; lane++)
+                table[mask] |= (ulong)((mask >> lane) & 1) << (8 * lane + 1);
+        }
+
+        return table;
+    }
+
+    // Read last tick's pass bits and mark this tick's skips. All 64 slots
+    // participate in the read, including holes that the caller masks out.
+    private static ulong MarkSkips(byte* flags, ulong skipped, bool simd)
+    {
+        ulong prior = 0;
+        if (simd && Vector256.IsHardwareAccelerated)
+        {
+            var a = Vector256.Load(flags);
+            var b = Vector256.Load(flags + 32);
+            prior = (a.AsUInt64() << 7).AsByte().ExtractMostSignificantBits() |
+                ((ulong)(b.AsUInt64() << 7).AsByte().ExtractMostSignificantBits() << 32);
+            if (skipped == ulong.MaxValue)
+            {
+                (a | Vector256.Create((byte)2)).Store(flags);
+                (b | Vector256.Create((byte)2)).Store(flags + 32);
+                return prior;
+            }
+        }
+        else
+        {
+            for (int j = 0; j < 64; j++)
+                prior |= (ulong)(flags[j] & 1) << j;
+        }
+
+        if (BitConverter.IsLittleEndian)
+        {
+            var words = new Span<ulong>(flags, 8);
+            for (int i = 0; i < 8; i++, skipped >>= 8)
+                words[i] |= SkipFlags[(byte)skipped];
+        }
+        else
+        {
+            for (int j = 0; j < 64; j++)
+                flags[j] |= (byte)(((skipped >> j) & 1) << 1);
+        }
+
+        return prior;
+    }
+
+    private static void Emit(int* view, int start, ulong pass, ulong events, ulong visible,
+        ref int cursor, ref int run)
+    {
+        // Only events need individual output. Count the skipped members of
+        // this pass up to each event, carrying the final run into the next word.
+        ulong pending = events & pass;
+        while (pending != 0)
+        {
+            ulong bit = pending & (0UL - pending);
+            run += BitOperations.PopCount(pass & (bit - 1));
+            int id = start + BitOperations.TrailingZeroCount(bit);
+            view[cursor++] = (run << 12) | ((visible & bit) != 0 ? 2048 : 0) | id;
+            run = 0;
+            pass &= ~(bit | (bit - 1));
+            pending &= pending - 1;
+        }
+
+        run += BitOperations.PopCount(pass);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "plan_players")]
-    public static int Players(int* columns, int* view, ushort* order, byte* stationary, ulong* priority, ulong* state, long* changes, int simd)
+    public static int Players(int* columns, int* view, ulong* members, byte* stationary, ulong* priority,
+        ulong* state, long* changes, int simd)
     {
-        int count = view[9];
-        if ((uint)count >= Slots)
+        if ((uint)view[9] >= Slots || (uint)view[10] >= Slots)
             return -1;
-
-        var data = new ReadOnlySpan<int>(columns, Slots * 5);
-        Classify(data, view, priority, state, changes, simd != 0);
-        // Each pass is a sequence of (skip length, wire index, promotion bit)
-        // ending in a final skip with index zero. Preserve order within passes.
-        Span<int> runs = stackalloc int[2];
-        runs.Clear();
-        Span<int> cursors = stackalloc int[2] { Header, Header + Slots };
-        var packed = new ReadOnlySpan<short>(order, count);
-        var flags = new Span<byte>(stationary, Slots);
-        // Slot zero of the movement column holds the tick's change count.
-        // With frequent changes, checking whole groups seldom pays off.
-        bool groupQuiet = simd != 0 && data[4 * Slots] < Slots / VInt.LaneCount;
-        for (int i = 0; i < count;)
+        Classify(new ReadOnlySpan<int>(columns, Slots * 4), view, priority, state, changes, simd != 0);
+        // Read membership before either high-resolution pass mutates it.
+        int first = Header, second = Header + Slots, run0 = 0, run1 = 0, count = 0;
+        for (int w = 0; w < Words; w++)
         {
-            int end = groupQuiet ? Math.Min(i + VInt.LaneCount, count) : count;
-            if (groupQuiet && end - i == VInt.LaneCount)
+            ulong low = ~members[w];
+            if (w == 0)
+                low &= ~1UL;
+            if (low == 0)
+                continue;
+            count += BitOperations.PopCount(low);
+            ulong events = low & (state[w] | (ulong)changes[1 + 3 * Words + w]);
+            ulong prior = MarkSkips(stationary + w * 64, low & ~events, simd != 0);
+            if (events == 0)
             {
-                // Consecutive, entirely quiet groups need two counts and a single
-                // flag write. Gaps, movement and promotions keep wire order below.
-                int start = order[i] & 0x7fff;
-                VInt entries = VInt.LoadSignExtend(packed, i);
-                if (start <= Slots - VInt.LaneCount &&
-                    VInt.Eq(entries & 0x7fff, VInt.ProgramIndex + start).AllActive() &&
-                    Quiet(state, start) && VInt.Eq(VInt.Load(data, 4 * Slots + start), VInt.Zero).AllActive())
-                {
-                    int first = (entries < VInt.Zero).CountActive();
-                    runs[0] += first;
-                    runs[1] += VInt.LaneCount - first;
-                    (VInt.LoadZeroExtend(flags, start) | 2).StoreNarrow(flags, start);
-                    i = end;
-                    continue;
-                }
+                run0 += BitOperations.PopCount(low & prior);
+                run1 += BitOperations.PopCount(low & ~prior);
+                continue;
             }
 
-            for (; i < end; i++)
-            {
-                int entry = order[i], id = entry & 0x7fff;
-                int pass = 1 - (entry >> 15);
-                bool promote = (state[id >> 6] & (1UL << (id & 63))) != 0;
-                if (!promote && data[Slots * 4 + id] == 0)
-                {
-                    runs[pass]++;
-                    stationary[id] |= 2;
-                    continue;
-                }
-
-                view[cursors[pass]++] = (runs[pass] << 12) | (promote ? 2048 : 0) | id;
-                runs[pass] = 0;
-            }
+            Emit(view, w * 64, low & prior, events, state[w], ref first, ref run0);
+            Emit(view, w * 64, low & ~prior, events, state[w], ref second, ref run1);
         }
 
-        view[cursors[0]] = runs[0] << 12;
-        view[cursors[1]] = runs[1] << 12;
+        view[first] = run0 << 12;
+        view[second] = run1 << 12;
         return count;
     }
 
@@ -181,13 +231,14 @@ internal static unsafe class Visibility
         var locals = new Span<short>(high, Slots);
         var others = new Span<short>(low, Slots);
         int n = 0, m = 0;
+        VInt lanes = VInt.ShiftLeftVariable(VInt.One, VInt.ProgramIndex);
         for (int i = 0; i < Slots; i += VInt.LaneCount)
         {
             const int wordBits = 64;
             ulong mask = (1UL << VInt.LaneCount) - 1;
             ulong group = (members[i / wordBits] >> (i % wordBits)) & mask;
             // Index zero is reserved. Most groups are entirely low resolution.
-            if (simd != 0 && i != 0 && (group == 0 || group == mask))
+            if (simd != 0 && i != 0)
             {
                 VInt state = VInt.LoadZeroExtend(flags, i) >> 1;
                 state.StoreNarrow(flags, i);
@@ -197,10 +248,22 @@ internal static unsafe class Visibility
                     ids.StoreNarrow(others, m);
                     m += VInt.LaneCount;
                 }
-                else
+                else if (group == mask)
                 {
                     ids.StoreNarrow(locals, n);
                     n += VInt.LaneCount;
+                }
+                else
+                {
+                    // The exclusive high rank and its complement give stable
+                    // offsets into both resolution lists, even across holes.
+                    var highMask = ~VInt.Eq(lanes & (int)group, VInt.Zero);
+                    VInt rank = IspcSharp.Lanes.ExclusiveScanAdd(VInt.Select(highMask, 1, 0));
+                    Memory.Scatter(locals, rank + n, ids, highMask);
+                    Memory.Scatter(others, VInt.ProgramIndex - rank + m, ids, ~highMask);
+                    int add = BitOperations.PopCount(group);
+                    n += add;
+                    m += VInt.LaneCount - add;
                 }
 
                 continue;

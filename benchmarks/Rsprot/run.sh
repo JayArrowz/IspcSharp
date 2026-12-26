@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-warm=${WARM:-96}
+warm=${WARM:-192}
 ticks=${TICKS:-160}
 runs=${RUNS:-2}
 (( warm >= 0 && ticks > 0 && runs > 0 ))
@@ -16,7 +16,8 @@ for ((run=1;run<=runs;run++)); do
         read -r group scenario <<< "$spec"
         echo "Run $run, group $group, $scenario" >&2
         args=("$group" "$scenario" target "$warm" "$ticks")
-        java -Xms1g -Xmx2g -cp "target/classes:$(cat target/cp)" BenchKt "${args[@]}" >> target/results.csv
+        java -Xbatch -Xms1g -Xmx2g -cp "target/classes:$(cat target/cp)" BenchKt "${args[@]}" \
+            | grep '^RSProt,' >> target/results.csv
         DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/Rsprot.dll "${args[@]}" >> target/results.csv
     done
 done

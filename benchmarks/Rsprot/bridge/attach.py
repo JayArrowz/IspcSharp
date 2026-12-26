@@ -122,7 +122,7 @@ patch("PlayerInfoProtocol", [
         bench.Batch.beginPlayers()
         for (i in 1 until PROTOCOL_CAPACITY) {
             bench.Batch.snapshot(i, getPlayerInfo(i), worldEntityIndices[i],
-                lowResolutionPositionRepository.getBuffer(i) != null)
+                lowResolutionPositionRepository.getBuffer(i))
         }
         putBitcodes()"""),
 ])
@@ -133,7 +133,7 @@ patch("PlayerInfo", [
     private val visibilityState = LongArray(2 * (PROTOCOL_CAPACITY ushr 6) + 11)"""),
     ("        val bitBuf = buffer.toBitBuf()", """        val bitBuf = bench.Batch.scratch.bits
         if (bench.Batch.rootOnly) {
-            bench.Batch.plan(this, worldEntityInfo.rootBuildArea, lowResolutionIndices, lowResolutionCount,
+            bench.Batch.plan(this, worldEntityInfo.rootBuildArea, highResolutionPlayers, lowResolutionCount,
                 stationary, highPriorityPlayers, visibilityState)
         }"""),
     # Login/reallocation, hidden and self checks above this point still apply.
@@ -142,7 +142,24 @@ patch("PlayerInfo", [
             return false
         }
         if (bench.Batch.rootOnly) return bench.Batch.visible(other.localIndex)"""),
-    # Queue a movement descriptor. The writer batches long passes in NativeAOT.
+    # Snapshot raw movement once before worker tasks read it. Only the
+    # observer-specific prefix is added while building a viewer's stream.
+    ("    private var highResMovementBuffer: UnsafeLongBackedBitBuf? = null", """
+    private var highResMovementBuffer: UnsafeLongBackedBitBuf? = null
+    private var movementWidth = 2
+    private var movementCode = 0L"""),
+    ("        this.highResMovementBuffer = prepareHighResMovement()", """        val movement = prepareHighResMovement()
+        this.highResMovementBuffer = movement
+        movementWidth = movement?.readableBits() ?: 2
+        movementCode = movement?.gBitsLong(movement.readerIndex(), movementWidth) ?: 0L"""),
+    ("""        bitBuf.use { processHighResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, it, skipStationary = true) }
+        bitBuf.use { processHighResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, it, skipStationary = false) }""",
+     """        bitBuf.high(buffer) { output, skip ->
+            processHighResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, output, skip)
+        }"""),
+    ("pHighRes(buffer, index, hasExtendedInfoBlock, highResBuf)", "pHighRes(buffer, index, hasExtendedInfoBlock, other)"),
+    ("        highResBuf: UnsafeLongBackedBitBuf?,", "        other: PlayerInfo,"),
+    ("@param highResBuf", "@param other"),
     ("""        buffer.pBits(1, 1)
         if (extendedInfo) {
             extendedInfoIndices[extendedInfoCount++] = index.toShort()
@@ -155,7 +172,7 @@ patch("PlayerInfo", [
         } else {
             buffer.pBits(2, 0)
         }""", """        if (extendedInfo) extendedInfoIndices[extendedInfoCount++] = index.toShort()
-        buffer.movement(if (extendedInfo) 3 else 2, highResBuf)"""),
+        buffer.movement(if (extendedInfo) 3 else 2, other.movementWidth, other.movementCode)"""),
     ("        bitBuf.use { processLowResolution(worldEntityInfo, sourceCoord, sourceWorldIndex, it, skipStationary = false) }",
      """        if (bench.Batch.rootOnly) {
             for (pass in 0..1) {
@@ -170,10 +187,7 @@ patch("PlayerInfo", [
                         if (event and 2048 != 0) {
                             pLowResToHighRes(output, checkNotNull(protocol.getPlayerInfo(index)))
                         } else {
-                            val movement = checkNotNull(globalLowResolutionPositionRepository.getBuffer(index))
-                            val width = movement.readableBits()
-                            val bits = movement.gBitsLong(movement.readerIndex(), width).toInt()
-                            output.pBits(width + 1, (1 shl width) or bits)
+                            bench.Batch.lowMovement(output, index)
                         }
                     }
                 }

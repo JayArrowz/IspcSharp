@@ -22,6 +22,6 @@ Use JDK 25, Maven 3.9, Python 3, the .NET 11 SDK and .NET 10 runtime. The first 
 CPU=4 ./run.sh
 ```
 
-By default the script runs two fresh JVMs and two fresh .NET processes per scenario with 96 warm-up and 160 timed ticks per path. RSProt uses a synchronous protocol worker, the unpooled Netty allocator and a 1–2 GiB Java heap. The .NET run uses Release with tiered compilation disabled. Use `RUNS`, `WARM` and `TICKS` to change the sample counts.
+By default the script runs two fresh JVMs and two fresh .NET processes per scenario with 192 warm-up and 160 timed ticks per path. RSProt runs with `-Xbatch`, a synchronous protocol worker, the unpooled Netty allocator and a 1–2 GiB Java heap. The .NET run uses Release with tiered compilation disabled. Use `RUNS`, `WARM` and `TICKS` to change the sample counts.
 
 The runner writes reference packets and the per-tick CSV to the ignored target directory. Use `python3 summarize.py target/results.csv` to regenerate the table. The benchmark is independent of the main solution and adds no JVM dependencies to the library.

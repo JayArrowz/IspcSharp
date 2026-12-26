@@ -1,0 +1,35 @@
+# Single-worker update diagnostics
+
+The [main comparison](../README.md) runs stock RSProt, Scalar and IspcSharp in separate JVMs. Use this diagnostic to isolate a change inside one warmed JVM. A [native shim](stages.c) in a separate working directory forwards calls to the benchmark's existing NativeAOT build. It selects a mode once per complete eight-tick cycle and times individual native calls. The regular benchmark never loads the shim.
+
+| Mode | Player planning and lists | Player packing | NPCs |
+|---|---|---|---|
+| 0 | Scalar | Scalar | Scalar |
+| 1 | Scalar | Scalar | SIMD |
+| 2 | SIMD | SIMD | Scalar |
+| 3 | SIMD | SIMD | SIMD |
+| 4 | SIMD | Scalar | SIMD |
+
+## Reproduce
+
+Run the full comparison first so the reference captures and timings are available. From `benchmarks/Rsprot`, use Linux with a C compiler and readable procfs thread scheduling statistics. Choose an available logical CPU for `--cpu`, which defaults to 4. Run sequentially.
+
+```sh
+python3 diagnostics/stages.py mixed --label updated --order 23323223
+for s in churn packed resize; do
+    python3 diagnostics/stages.py "$s" --label updated --order 34433443
+done
+python3 diagnostics/analyze.py target/stages/updated-{mixed,churn,packed,resize}
+```
+
+Each process has one protocol worker, uses `-Xbatch`, warms for 192 ticks and measures 64 ticks. The mode sequence balances both paths over complete cycles, with 32 measured ticks per mode. Mixed holds player SIMD on and varies NPC SIMD. The other scenarios hold NPC processing, player planning and list rebuilding constant and vary player packing. [Recorded stage timings](measurements.txt) include medians in milliseconds per world tick.
+
+The runner checks the ordered lists, packets, per-tick payload sizes, available density captures and number of player calls. A different start or run length triggers a matching stock run, since adaptive resizing has state beyond the eight-tick cycle. `--repeat` repeats the mode sequence. The shim overrides the dispatch selected at JVM startup. Read the mode in `ticks.csv` for the actual setting.
+
+## Reading the counters
+
+- `plan` includes player visibility classification, skip planning and marking stationary slots. `rebuild` updates stationary flags and both ordered lists.
+- `player_pack` includes native player bit packing. A paired call contains two nonempty high-resolution passes. Short streams stay in the JVM. Descriptor preparation and packet copies remain in `remaining_players`.
+- `search` counts ordinary NPC visibility calls. `overflow` counts calls that also handled overflow selection. `native_npcs` sums both and `npc_pack` within each tick. Remaining time includes JVM work, transitions, preemption and instrumentation.
+- Wall time and thread CPU time span consecutive first player planning calls. Player and NPC stage times use the original JVM boundaries. C1 and C2 averages use Linux scheduler counters sampled about every 20 ms. Compiler thread counters can be noisy over short windows.
+- Instrumentation adds overhead. Use the full comparison for end-to-end timings. Medians of individual stages need not sum to the combined median.

@@ -20,10 +20,20 @@ class CacheTest {
         ByteBuf packet = PooledByteBufAllocator.DEFAULT.buffer();
         try {
             for (int count : new int[]{31, 32, 33, 1, 0, 97}) {
+                // Independent alignment on either side of the native threshold.
+                packet.clear();
+                writer.high(packet, (bits, first) -> {
+                    if (first) bits.pBits(3, 5);
+                    else for (int i = 0; i < count; i++) bits.pBits(8, i);
+                    return Unit.INSTANCE;
+                });
+                check(packet.readableBytes() == count + 1 && packet.readUnsignedByte() == 0xa0);
+                for (int i = 0; i < count; i++) check(packet.readUnsignedByte() == i);
+
                 int start = packet.writerIndex();
                 writer.pass(packet, bits -> {
                     for (int i = 0; i < count; i++) {
-                        if (i % 3 == 0) bits.movement(3, null);
+                        if (i % 3 == 0) bits.movement(3, 2, 0L);
                         else bits.pBits(5, i);
                     }
                     return Unit.INSTANCE;
@@ -44,8 +54,43 @@ class CacheTest {
         }
     }
 
+    // Recreate the bit string independently, including the 33-bit large
+    // teleport and empty passes on both sides of the native threshold.
+    static void checkHighMovement() {
+        Bits writer = new Bits();
+        ByteBuf packet = PooledByteBufAllocator.DEFAULT.buffer();
+        int[] widths = {2, 5, 6, 15, 30, 31, 32, 33};
+        try {
+            for (int firstCount : new int[]{0, 1, 17, 33, 255}) {
+                for (int secondCount : new int[]{0, 4, 16, 80}) {
+                    StringBuilder expected = new StringBuilder();
+                    writer.high(packet.clear(), (bits, first) -> {
+                        int size = first ? firstCount : secondCount;
+                        for (int i = 0; i < size; i++) {
+                            int prefix = 2 + (i & 1);
+                            int width = widths[i % widths.length];
+                            long code = (0x1fffffffeL - i) & ((1L << width) - 1);
+                            bits.movement(prefix, width, code);
+                            expected.append(Integer.toBinaryString(prefix));
+                            expected.append(Long.toBinaryString((1L << width) | code).substring(1));
+                        }
+                        while (expected.length() % 8 != 0) expected.append('0');
+                        return Unit.INSTANCE;
+                    });
+                    check(packet.readableBytes() * 8 == expected.length());
+                    for (int i = 0; i < expected.length(); i += 8) {
+                        check(packet.readUnsignedByte() == Integer.parseInt(expected.substring(i, i + 8), 2));
+                    }
+                }
+            }
+        } finally {
+            packet.release();
+        }
+    }
+
     public static void main(String[] args) {
         checkPassBoundary();
+        checkHighMovement();
         var allocator = PooledByteBufAllocator.DEFAULT;
         var recycler = new ByteBufRecycler(50);
         var batch = Batch.INSTANCE;

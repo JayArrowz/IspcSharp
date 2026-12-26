@@ -1,4 +1,4 @@
 scenario,npc_samples,selection,existing,additions,stock_bit_writes,mask_phase,cleanup
-churn,1246,203,250,159,0,190,78
-packed,317,137,2,0,0,64,35
-mixed,254,94,7,1,0,34,25
+churn,1923,289,424,259,0,324,103
+packed,554,244,1,0,0,115,65
+mixed,374,147,11,1,0,60,51
