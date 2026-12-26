@@ -16,6 +16,14 @@ public static partial class Reduce
     public static bool Equal(VInt value, out int shared)
     {
         shared = value.V[0];
+        // Broadcast lane zero directly. The equality check and the scalar
+        // table index can then be computed independently.
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        {
+            var keys = value.V.AsVector256();
+            return keys == Avx2.BroadcastScalarToVector256(keys.GetLower());
+        }
+
         return Vector.EqualsAll(value.V, new Vector<int>(shared));
     }
 

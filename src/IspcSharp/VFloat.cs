@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
 
@@ -223,7 +225,9 @@ public readonly struct VFloat : IEquatable<VFloat>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat Select(VMask mask, VFloat ifTrue, VFloat ifFalse)
-        => new(Vector.ConditionalSelect(mask.Bits, ifTrue.V, ifFalse.V));
+        => Avx.IsSupported && LaneCount == 8
+            ? new(Avx.BlendVariable(ifFalse.V.AsVector256(), ifTrue.V.AsVector256(), mask.Bits.AsVector256().AsSingle()).AsVector())
+            : new(Vector.ConditionalSelect(mask.Bits, ifTrue.V, ifFalse.V));
 
     /// <summary>
     /// Masked assignment: returns <c>mask ? newValue : current</c>. Use for writes inside divergent control flow.

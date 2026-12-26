@@ -573,6 +573,10 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             => new(loopVar, paramInfos, uniformPreLocals, preLocals, reductions, doubleMode, longMode,
                 structMap, fnMap, constants, streaming, plan, profile, compact ? rowVar : null, cursor ?? filter?.Cursor);
 
+        ContiguousLoop? NativePlan() => ContiguousLoop.TryCreate(
+            body.SelectMany(st => st.DescendantNodes().OfType<ElementAccessExpressionSyntax>()),
+            loopVar, paramInfos, uniformPreLocals, nativeWidth: true);
+
         var emitter = MakeEmitter();
         LoopBody vectorBody;
         if (halfRange != null)
@@ -588,7 +592,17 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 throw new UnsupportedConstructException("unsigned kernels require same-width buffers and no loop-carried accumulators", location);
             }
 
-            vectorBody = new UnsignedKernel(loopVar, paramInfos, unsigned.UnsignedType).Emit(body, out laneCountExpr);
+            string type = unsigned.UnsignedType;
+            vectorBody = new UnsignedKernel(loopVar, paramInfos, type).Emit(body, out laneCountExpr);
+            // Only native-width gangs may use vector loads directly. Promoted
+            // ushort expressions consume half as many source lanes.
+            if (type != "ushort" && body.Count <= 8 && !streaming &&
+                body.All(st => st is ExpressionStatementSyntax or LocalDeclarationStatementSyntax) &&
+                NativePlan() is { } unsignedPlan)
+            {
+                var fast = new UnsignedKernel(loopVar, paramInfos, type, unsignedPlan).Emit(body, out _);
+                vectorBody = vectorBody with { Contiguous = unsignedPlan, Fast = fast.Checked };
+            }
         }
         else
         {
@@ -603,6 +617,12 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             if (narrow.TryStore(assignment, out string width, out string native))
             {
                 vectorBody = new LoopBody(native);
+                if (!streaming && NativePlan() is { } narrowPlan &&
+                    new NarrowKernel(loopVar, paramInfos, narrowPlan).TryStore(assignment, out _, out string fast))
+                {
+                    vectorBody = new LoopBody(native, narrowPlan, fast, UnrollStores: explicitUnroll == 0);
+                }
+
                 laneCountExpr = width;
             }
             else if (explicitUnroll == 0 && narrow.ByteSum(assignment, reductions) is { } bytes)
@@ -614,7 +634,9 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                  SmallEnoughToDuplicate(body, fnMap))
         {
             string fast = MakeEmitter(plan).EmitStatements(body, maskExpr: null, indent: "            ");
-            vectorBody = new LoopBody(checkedBody, plan, fast);
+            bool unrollClamp = explicitUnroll == 0 && profile == null && reductions.Count == 0 &&
+                body.OfType<IfStatementSyntax>().Any(st => ContiguousLoop.TryClamp(st, out _, out _, out _));
+            vectorBody = new LoopBody(checkedBody, plan, fast, UnrollStores: unrollClamp);
         }
 
         if (profile == null && filter != null && filter.CanWalkSparse(loopVar))
@@ -626,14 +648,16 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             {
                 string fast = MakeEmitter(inputs).EmitStatements(body, null, "            ");
                 string predicate = MakeEmitter(inputs).Mask(filter.Condition);
-                vectorBody = new LoopBody(checkedBody, inputs, fast, Sparse: filter, Predicate: predicate);
+                vectorBody = new LoopBody(checkedBody, inputs, fast, Sparse: filter, Predicate: predicate,
+                    ThresholdArguments: filter.ThresholdArguments(paramInfos));
             }
         }
 
         if (!is2D && !streaming && profile == null && body.Count == 1)
         {
             string? bulk = DirectLookup(body[0], loopVar, paramInfos) ?? DirectArithmetic(body[0], loopVar, paramInfos);
-            vectorBody = vectorBody with { Bulk = bulk };
+            string? extremum = explicitUnroll == 0 ? DirectExtremum(body[0], loopVar, paramInfos, reductions) : null;
+            vectorBody = vectorBody with { Bulk = bulk, Extremum = extremum };
         }
 
         vectorBody = vectorBody with { Profile = profile };
@@ -1054,6 +1078,30 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             $"HalfMath.ApplyRange({a}, {b}, {dst}, __start, __end, HalfOperation.{method});";
     }
 
+    private static string? DirectExtremum(StatementSyntax statement, string index, List<ParamInfo> parameters,
+        List<ReductionInfo> reductions)
+    {
+        if (reductions.Count != 1 || reductions[0] is not { LaneKind: Kind.F, Op: ReduceOp.Max or ReduceOp.Min } reduction ||
+            statement is not ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax assignment } ||
+            assignment.Right is not InvocationExpressionSyntax call || !IsMinMaxSelfCall(call, reduction.Name, out _))
+        {
+            return null;
+        }
+
+        foreach (var arg in call.ArgumentList.Arguments)
+        {
+            if (arg.Expression is ElementAccessExpressionSyntax { Expression: IdentifierNameSyntax name } read &&
+                read.ArgumentList.Arguments.Count == 1 && read.ArgumentList.Arguments[0].Expression.ToString() == index &&
+                parameters.Any(p => p.Name == name.Identifier.Text &&
+                    p.PKind is ParamKind.FloatArray or ParamKind.FloatSpan or ParamKind.FloatReadOnlySpan))
+            {
+                return name.Identifier.Text;
+            }
+        }
+
+        return null;
+    }
+
     private static string? DirectArithmetic(StatementSyntax statement, string index, List<ParamInfo> parameters)
     {
         if (statement is not ExpressionStatementSyntax
@@ -1210,6 +1258,14 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         if (vectorBody.Bulk != null)
             _ = src.AppendLine($"{ind}__i = {vectorBody.Bulk};");
 
+        if (vectorBody.Extremum is { } input)
+        {
+            var r = reductions[0];
+            string maximum = r.Op == ReduceOp.Max ? "true" : "false";
+            string target = redTargetPrefix + r.Name;
+            _ = src.AppendLine($"{ind}__i = Reduce.Extremum({input}, __i, __end, {maximum}, ref {target});");
+        }
+
         if (vectorBody.ByteSum is { } bytes)
         {
             var r = reductions[0];
@@ -1229,6 +1285,12 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 _ = src.AppendLine($"{ind}    {setup}");
             if (vectorBody.Sparse is { } sparse)
             {
+                if (vectorBody.ThresholdArguments != null)
+                {
+                    string cursor = redTargetPrefix + sparse.Cursor;
+                    _ = src.AppendLine($"{ind}        (__i, {cursor}) = Memory.PackGreaterThan({vectorBody.ThresholdArguments}, __i, __end, {cursor});");
+                }
+
                 // Retry sparse processing after a bounded run of packed stores.
                 // A dense burst should only affect the nearby gangs.
                 _ = src.AppendLine($"{ind}    int __denseRun = 4 * __w;");
@@ -1249,7 +1311,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             }
             else
             {
-                EmitVectorLoop(src, ind + "    ", vectorBody.Fast!, reductions, doubleMode, longMode, unroll, redTargetPrefix);
+                EmitVectorLoop(src, ind + "    ", vectorBody.Fast!, reductions, doubleMode, longMode,
+                    unroll, redTargetPrefix, vectorBody.UnrollStores);
             }
 
             _ = src.AppendLine($"{ind}}}");
@@ -1312,10 +1375,12 @@ public sealed class SpmdGenerator : IIncrementalGenerator
     }
 
     private static void EmitVectorLoop(StringBuilder src, string ind, string vectorBody,
-        List<ReductionInfo> reductions, bool doubleMode, bool longMode, int unroll, string redTargetPrefix)
+        List<ReductionInfo> reductions, bool doubleMode, bool longMode, int unroll, string redTargetPrefix, bool unrollStores = false)
     {
         int bodyIndent = ind.Length + 4;
-        if (unroll > 1 && reductions.Count > 0)
+        if (unrollStores)
+            unroll = 4;
+        if (unroll > 1 && (unrollStores || reductions.Count > 0))
         {
             // Multiple-accumulator unroll: 'unroll' independent accumulators per reduction break the
             // FMA/add dependency chain (a single accumulator is latency-bound; independent ones fill

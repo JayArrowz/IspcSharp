@@ -663,9 +663,14 @@ public static partial class Memory
     {
         if (Avx2.IsSupported && VInt.LaneCount == 8)
         {
-            CheckGatherIndices(indices, VMask.All, source.Length);
-            fixed (int* ptr = source)
-                return new VInt(Avx2.GatherVector256(ptr, indices.V.AsVector256(), 4).AsVector());
+            // No inactive lanes. Validate all indices, including negative values,
+            // before pinning. Passing this test also proves the span is nonempty.
+            var index = indices.V.AsVector256().AsUInt32();
+            var bound = Vector256.Create((uint)source.Length);
+            if (Avx2.CompareEqual(Avx2.Max(index, bound), index) != Vector256<uint>.Zero)
+                ThrowGatherIndexOutOfRange();
+            fixed (int* ptr = &MemoryMarshal.GetReference(source))
+                return new VInt(Avx2.GatherVector256(ptr, index.AsInt32(), 4).AsVector());
         }
 
         if (Avx2.IsSupported && VInt.LaneCount == 16)

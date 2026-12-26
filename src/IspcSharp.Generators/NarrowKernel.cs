@@ -10,7 +10,7 @@ namespace IspcSharp.Generators;
 /// Recognize whole, pointwise narrow stores. A leaf fits its lane by construction.
 /// Only the final cast can discard high bits, so never narrow an arbitrary intermediate.
 /// </summary>
-internal sealed class NarrowKernel(string index, List<ParamInfo> parameters)
+internal sealed class NarrowKernel(string index, List<ParamInfo> parameters, ContiguousLoop? plan = null)
 {
     private ParamInfo? Buffer(ExpressionSyntax expr)
     {
@@ -62,7 +62,7 @@ internal sealed class NarrowKernel(string index, List<ParamInfo> parameters)
         e = Strip(e);
         string vt = Type(kind);
         if (Buffer(e) is { } p && p.ElemKind == kind)
-            return $"{vt}.Load({p.Name}, __i)";
+            return plan?.Load(p, vt) ?? $"{vt}.Load({p.Name}, __i)";
         if (e is IdentifierNameSyntax id &&
             parameters.Any(a => a.Name == id.Identifier.Text &&
                 a.PKind == (kind == Kind.B ? ParamKind.UniformByte : ParamKind.UniformShort)))
@@ -171,7 +171,8 @@ internal sealed class NarrowKernel(string index, List<ParamInfo> parameters)
             return false;
 
         width = Type(dest.ElemKind) + ".LaneCount";
-        body = $"            ({value}).Store({dest.Name}, __i);\n";
+        string store = plan?.Store(dest, value) ?? $"({value}).Store({dest.Name}, __i);";
+        body = $"            {store}\n";
         return true;
     }
 

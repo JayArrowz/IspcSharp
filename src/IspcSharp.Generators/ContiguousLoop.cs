@@ -26,6 +26,7 @@ internal sealed class ContiguousLoop
         // A coherent branch can still share a single range check. Its mixed
         // path blends with the old destination just like the checked emitter.
         if (body.Count > 5 || body.Any(st => st is not (ExpressionStatementSyntax or LocalDeclarationStatementSyntax)
+            && !(st is IfStatementSyntax clamp && TryClamp(clamp, out _, out _, out _))
             && !(st is IfStatementSyntax branch && VectorBodyEmitter.TryUnwrapCoherent(branch.Condition, out _) &&
                  branch.Statement is ExpressionStatementSyntax &&
                  (branch.Else == null || branch.Else.Statement is ExpressionStatementSyntax))))
@@ -37,8 +38,40 @@ internal sealed class ContiguousLoop
             index, parameters, uniforms);
     }
 
+    // Only constant ordered bounds and exact assignments can drop the else mask.
+    internal static bool TryClamp(IfStatementSyntax branch, out string local, out string lower, out string upper)
+    {
+        local = lower = upper = "";
+        if (branch.Condition is not BinaryExpressionSyntax { OperatorToken.Text: "<" } first ||
+            first.Left is not IdentifierNameSyntax x ||
+            first.Right is not LiteralExpressionSyntax { Token.Value: float lo } low ||
+            branch.Else?.Statement is not IfStatementSyntax { Else: null } other ||
+            other.Condition is not BinaryExpressionSyntax { OperatorToken.Text: ">" } second ||
+            second.Left is not IdentifierNameSyntax y ||
+            second.Right is not LiteralExpressionSyntax { Token.Value: float hi } high ||
+            lo > hi || x.Identifier.Text != y.Identifier.Text)
+        {
+            return false;
+        }
+
+        static bool Assigns(StatementSyntax statement, string name, string bound)
+        {
+            if (statement is BlockSyntax { Statements.Count: 1 } block)
+                statement = block.Statements[0];
+            return statement is ExpressionStatementSyntax
+            {
+                Expression: AssignmentExpressionSyntax { OperatorToken.Text: "=", Left: IdentifierNameSyntax id, Right: var value }
+            } && id.Identifier.Text == name && value.ToString() == bound;
+        }
+
+        local = x.Identifier.Text;
+        lower = low.ToString();
+        upper = high.ToString();
+        return Assigns(branch.Statement, local, lower) && Assigns(other.Statement, local, upper);
+    }
+
     public static ContiguousLoop? TryCreate(IEnumerable<ElementAccessExpressionSyntax> accesses, string index,
-        List<ParamInfo> parameters, HashSet<string> uniforms)
+        List<ParamInfo> parameters, HashSet<string> uniforms, bool nativeWidth = false)
     {
         var plan = new ContiguousLoop();
         var rows = new Dictionary<string, string>();
@@ -52,8 +85,11 @@ internal sealed class ContiguousLoop
             }
 
             var p = parameters.FirstOrDefault(a => a.Name == id.Identifier.Text);
-            if (p.Name == null || !p.IsBuffer || p.IsHalf || p.IsUnsigned || p.ElemKind is Kind.B or Kind.S || args.Count != (p.Is2D ? 2 : 1))
+            if (p.Name == null || !p.IsBuffer || p.IsHalf ||
+                (!nativeWidth && (p.IsUnsigned || p.ElemKind is Kind.B or Kind.S)) || args.Count != (p.Is2D ? 2 : 1))
+            {
                 return null;
+            }
 
             string row = "";
             if (p.Is2D)
@@ -100,15 +136,19 @@ internal sealed class ContiguousLoop
             reference = p.IsSpan ? $"{Marshal}.GetReference({p.Name})" : $"{Marshal}.GetArrayDataReference({p.Name})";
         }
 
-        Setup.Add($"ref {SpmdGenerator.ElemTypeName(p.ElemKind)} {name} = ref {reference};");
+        string element = p.IsUnsigned ? p.UnsignedType : SpmdGenerator.ElemTypeName(p.ElemKind);
+        Setup.Add($"ref {element} {name} = ref {reference};");
     }
 
     public string ScalarLoad(string buffer, string index)
         => $"global::System.Runtime.CompilerServices.Unsafe.Add(ref {_bases[buffer]}, {index})";
 
-    public string Load(ParamInfo p, string type)
-        => $"new {type}({Vector}.LoadUnsafe(ref {_bases[p.Name]}, (uint)__i))";
+    public string LoadVector(string name) => $"{Vector}.LoadUnsafe(ref {_bases[name]}, (uint)__i)";
 
-    public string Store(ParamInfo p, string value)
-        => $"{Vector}.StoreUnsafe(({value}).V, ref {_bases[p.Name]}, (uint)__i);";
+    public string StoreVector(string name, string value)
+        => $"{Vector}.StoreUnsafe({value}, ref {_bases[name]}, (uint)__i);";
+
+    public string Load(ParamInfo p, string type) => $"new {type}({LoadVector(p.Name)})";
+
+    public string Store(ParamInfo p, string value) => StoreVector(p.Name, $"({value}).V");
 }

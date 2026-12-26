@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
@@ -89,5 +90,65 @@ public static partial class Memory
         }
 
         return i;
+    }
+}
+
+public static partial class Reduce
+{
+    /// <summary>Fold full blocks of a float minimum or maximum. Returns the first unprocessed index.</summary>
+    public static int Extremum(ReadOnlySpan<float> source, int start, int end, bool maximum, ref float result)
+    {
+        if (!Avx.IsSupported || VFloat.LaneCount != 8 || start < 0 || end <= start || end > source.Length || end - start < 128)
+            return start;
+
+        var a = Vector256.Create(maximum ? float.NegativeInfinity : float.PositiveInfinity);
+        var b = a;
+        var c = a;
+        var d = a;
+        var unordered = Vector256<float>.Zero;
+        ref float first = ref MemoryMarshal.GetReference(source);
+        nuint i = (uint)start;
+        for (; i <= (uint)(end - 32); i += 32)
+        {
+            var x = Vector256.LoadUnsafe(ref first, i);
+            var y = Vector256.LoadUnsafe(ref first, i + 8);
+            var z = Vector256.LoadUnsafe(ref first, i + 16);
+            var w = Vector256.LoadUnsafe(ref first, i + 24);
+            unordered |= Avx.CompareUnordered(x, y) | Avx.CompareUnordered(z, w);
+            if (maximum)
+            {
+                a = Avx.Max(a, x);
+                b = Avx.Max(b, y);
+                c = Avx.Max(c, z);
+                d = Avx.Max(d, w);
+            }
+            else
+            {
+                a = Avx.Min(a, x);
+                b = Avx.Min(b, y);
+                c = Avx.Min(c, z);
+                d = Avx.Min(d, w);
+            }
+        }
+
+        // Native min/max can drop NaNs. Leave the ordinary reduction in
+        // charge of propagation if any pair was unordered.
+        if (Avx.MoveMask(unordered) != 0)
+            return start;
+        var lanes = maximum ? Avx.Max(Avx.Max(a, b), Avx.Max(c, d)) : Avx.Min(Avx.Min(a, b), Avx.Min(c, d));
+        var values = new VFloat(lanes.AsVector());
+        float value = maximum ? Max(values) : Min(values);
+        if (value == 0f)
+        {
+            // A zero tie returns the second operand on x86. Resolve the sign
+            // once for the whole prefix using an exact bitwise search.
+            int preferred = maximum ? 0 : int.MinValue;
+            var bits = MemoryMarshal.Cast<float, int>(source[start..(int)i]);
+            if (bits.Contains(preferred))
+                value = BitConverter.Int32BitsToSingle(preferred);
+        }
+
+        result = maximum ? MathF.Max(result, value) : MathF.Min(result, value);
+        return (int)i;
     }
 }

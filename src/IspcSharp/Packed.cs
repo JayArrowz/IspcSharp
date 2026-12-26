@@ -24,7 +24,10 @@ public static partial class Memory
                 int rank = 0;
                 foreach (int lane in new ActiveLanes((ulong)bits))
                 {
-                    table[bits] = expand ? table[bits].WithElement(lane, rank) : table[bits].WithElement(rank, lane);
+                    // VPERMD reads only the low three bits. The sign bit
+                    // doubles as the store mask for each occupied position.
+                    table[bits] = expand ? table[bits].WithElement(lane, rank)
+                        : table[bits].WithElement(rank, int.MinValue | lane);
                     rank++;
                 }
             }
@@ -75,6 +78,98 @@ public static partial class Memory
         }
 
         return count;
+    }
+
+    /// <summary>Append values above a threshold in order. Returns the next input and output indices.
+    /// Unsupported widths and insufficient capacity leave both indices unchanged.</summary>
+    public static unsafe (int Next, int Written) PackGreaterThan(ReadOnlySpan<float> input, Span<float> output,
+        float threshold, int start, int end, int written)
+    {
+        // The caller retains its ordinary exact-store path for short destinations,
+        // other widths and the tail. Even an all-match batch must fit.
+        if (!Avx2.IsSupported || VFloat.LaneCount != 8 || start < 0 || end <= start ||
+            end > input.Length || (uint)written > (uint)output.Length || end - start > output.Length - written)
+        {
+            return (start, written);
+        }
+
+        int i = start;
+        int dst = written;
+        fixed (float* src = input, target = output)
+        {
+            // Preserve the checked loop's gang boundaries for shifted aliases
+            // that can overwrite a future input before it is tested.
+            if (target + dst > src + start && target + dst < src + end)
+                return (start, written);
+
+            int batch = 64;
+            while (i <= end - 8)
+            {
+                // Recheck after each dense batch. A single burst shouldn't
+                // force the rest of a sparse input through masked stores.
+                int probe = i;
+                (i, dst) = WalkSparse(src, target, threshold, i, end, dst);
+                if (i > end - 8)
+                    break;
+                if (probe != i)
+                    batch = 64;
+                int stop = i + Math.Min(batch, end - i);
+                batch = Math.Min(4096, batch * 4);
+                (i, dst) = PackDense(src, target, threshold, i, stop, dst);
+            }
+        }
+
+        return (i, dst);
+    }
+
+    private static unsafe (int, int) WalkSparse(float* src, float* target, float threshold, int i, int end, int dst)
+    {
+        var limit = Vector256.Create(threshold);
+        // Eight gangs fit in a single bit walk. Only visit lanes that passed.
+        static uint Matches(float* p, Vector256<float> limit)
+            => unchecked((uint)(Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p))) |
+                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 8))) << 8) |
+                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 16))) << 16) |
+                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 24))) << 24)));
+
+        for (; i <= end - 64; i += 64)
+        {
+            float* p = src + i;
+            ulong hits = Matches(p, limit) | ((ulong)Matches(p + 32, limit) << 32);
+            if (BitOperations.PopCount(hits) > 16)
+                break;
+
+            while (hits != 0)
+            {
+                target[dst++] = p[BitOperations.TrailingZeroCount(hits)];
+                hits &= hits - 1;
+            }
+        }
+
+        return (i, dst);
+    }
+
+    private static unsafe (int, int) PackDense(float* src, float* target, float threshold, int i, int end, int dst)
+    {
+        var limit = Vector256.Create(threshold);
+        var pack = Permutations.Pack;
+        for (; i <= end - 8; i += 8)
+        {
+            var values = Avx.LoadVector256(src + i);
+            int bits = Avx.MoveMask(Avx.CompareGreaterThan(values, limit));
+            if (bits == 255)
+            {
+                Avx.Store(target + dst, values);
+                dst += 8;
+                continue;
+            }
+
+            var lanes = pack[bits];
+            Avx.MaskStore(target + dst, lanes.AsSingle(), Avx2.PermuteVar8x32(values, lanes));
+            dst += BitOperations.PopCount((uint)bits);
+        }
+
+        return (i, dst);
     }
 
     /// <summary>Read CountActive consecutive values into selected lanes. Inactive lanes are zero.</summary>

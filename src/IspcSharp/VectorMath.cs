@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
 
@@ -45,6 +47,20 @@ public static class VectorMath
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat Clamp(VFloat x, VFloat lo, VFloat hi) => Min(Max(x, lo), hi);
+
+    /// <summary>Clamp with ordered bounds, preserving the input on ties and unordered comparisons.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VFloat ClampOrdered(VFloat x, VFloat lo, VFloat hi)
+    {
+        // MAXPS and MINPS return the second operand for NaNs and signed-zero ties.
+        if (Avx.IsSupported && VFloat.LaneCount == 8)
+        {
+            var lower = Avx.Max(lo.V.AsVector256(), x.V.AsVector256());
+            return new(Avx.Min(hi.V.AsVector256(), lower).AsVector());
+        }
+
+        return VFloat.Select(x < lo, lo, VFloat.Select(x > hi, hi, x));
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VInt Clamp(VInt x, VInt lo, VInt hi) => Min(Max(x, lo), hi);

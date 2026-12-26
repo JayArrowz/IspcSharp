@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace IspcSharp.Generators;
 
 /// <summary>Lower equal-width unsigned kernels without changing the signed emitter's hot paths.</summary>
-internal sealed class UnsignedKernel(string index, List<ParamInfo> parameters, string type)
+internal sealed class UnsignedKernel(string index, List<ParamInfo> parameters, string type, ContiguousLoop? plan = null)
 {
     private const string Ops = "global::System.Numerics.Vector";
     private readonly HashSet<string> _locals = [];
@@ -119,6 +119,12 @@ internal sealed class UnsignedKernel(string index, List<ParamInfo> parameters, s
                 return;
             }
 
+            if (plan != null)
+            {
+                Write(plan.StoreVector(dest, value));
+                return;
+            }
+
             Write(_promote ? $"UnsignedLanes.Store16({dest}, __i, {value});"
                 : $"({value}).CopyTo(((Span<{type}>){dest}).Slice(__i));");
             return;
@@ -206,6 +212,8 @@ internal sealed class UnsignedKernel(string index, List<ParamInfo> parameters, s
                 else if (_fullReads.Contains(name))
                     mask = null;
 
+                if (plan != null)
+                    return plan.LoadVector(name);
                 if (_promote)
                     return mask == null ? $"UnsignedLanes.Load16({name}, __i)" : $"UnsignedLanes.Load16({name}, __i, {mask})";
                 if (mask != null)

@@ -932,6 +932,15 @@ internal sealed class VectorBodyEmitter
             return;
         }
 
+        if (mask == null && _profile == null && !Wide &&
+            ContiguousLoop.TryClamp(ifs, out string local, out string lower, out string upper) &&
+            _locals.TryGetValue(local, out var kind) && kind == Kind.F)
+        {
+            InvalidateAffineAssignedIn(ifs);
+            _ = sb.AppendLine($"{indent}{local} = VectorMath.ClampOrdered({local}, {lower}, {upper});");
+            return;
+        }
+
         // Coherent if, ISPC's 'cif'. Full gangs can take an unmasked arm.
         bool coherent = TryUnwrapCoherent(ifs.Condition, out var condition);
 

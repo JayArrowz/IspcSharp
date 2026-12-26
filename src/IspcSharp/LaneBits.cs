@@ -1,5 +1,7 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -11,8 +13,23 @@ public static class LaneBits
     public static int LeadingZeros(int x) => BitOperations.LeadingZeroCount((uint)x);
     public static int TrailingZeros(int x) => BitOperations.TrailingZeroCount((uint)x);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VInt PopCount(VInt x)
     {
+        if (Avx2.IsSupported && Vector<int>.Count == 8)
+        {
+            var input = x.V.AsVector256().AsByte();
+            // Each half of VPSHUFB needs its own copy of the 4-bit population counts.
+            var counts = Vector128.Create((byte)0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4);
+            var table = Vector256.Create(counts, counts);
+            var nibble = Vector256.Create((byte)15);
+            var cnt = Avx2.Shuffle(table, input & nibble) +
+                      Avx2.Shuffle(table, (input.AsUInt16() >> 4).AsByte() & nibble);
+            // Sum consecutive bytes in pairs, then combine the two pairs in each 32-bit lane.
+            var pairs = Avx2.MultiplyAddAdjacent(cnt, Vector256.Create((sbyte)1));
+            return new(Avx2.MultiplyAddAdjacent(pairs, Vector256.Create((short)1)).AsVector());
+        }
+
         var v = Vector.AsVectorUInt32(x.V);
         v -= (v >> 1) & new Vector<uint>(0x55555555);
         v = (v & new Vector<uint>(0x33333333)) + ((v >> 2) & new Vector<uint>(0x33333333));

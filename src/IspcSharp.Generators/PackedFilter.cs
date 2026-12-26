@@ -44,6 +44,27 @@ internal sealed record PackedFilter(string Cursor, string Output, ExpressionSynt
         return new PackedFilter(name, destination, branch.Condition, value);
     }
 
+    // CanWalkSparse already requires direct, single-index reads. The bulk
+    // helper must store the tested value itself and use a uniform threshold.
+    public string? ThresholdArguments(List<ParamInfo> parameters)
+    {
+        if (Condition is not BinaryExpressionSyntax
+            {
+                Left: ElementAccessExpressionSyntax { Expression: IdentifierNameSyntax input } read,
+                OperatorToken.Text: ">",
+                Right: var threshold
+            } || !Microsoft.CodeAnalysis.CSharp.SyntaxFactory.AreEquivalent(read, Value) ||
+            !parameters.Any(p => p.Name == input.Identifier.Text && p.IsBuffer && p.ElemKind == Kind.F) ||
+            !parameters.Any(p => p.Name == Output && p.ElemKind == Kind.F) ||
+            !(threshold is LiteralExpressionSyntax { Token.Value: float } ||
+              parameters.Any(p => p.Name == threshold.ToString() && p.PKind == ParamKind.UniformFloat)))
+        {
+            return null;
+        }
+
+        return $"{input}, {Output}, {threshold}";
+    }
+
     // Only batch cheap, side-effect-free comparisons of contiguous inputs.
     // More general filters keep the existing masked vector evaluation.
     public bool CanWalkSparse(string index)
