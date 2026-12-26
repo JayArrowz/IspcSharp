@@ -58,10 +58,15 @@ public static partial class Memory
         return (nuint)delta < bytes || (nuint)(-delta) < bytes;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int FloatBlocks<TOp>(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
         Span<float> output, int start, int end, float gain) where TOp : struct, IFloatOperation
     {
         int w = Vector<float>.Count;
+        // For short SSE sums the simple vector loop was faster in testing.
+        // Avoid the extra alias checks and unrolled loop setup.
+        if (Sse.IsSupported && w == 4 && typeof(TOp) == typeof(Sum) && end - start < 2048)
+            return start;
         if (!Vector.IsHardwareAccelerated || start < 0 || end <= start || end - start < 8 * w ||
             end > a.Length || end > b.Length || end > output.Length)
         {
@@ -76,9 +81,17 @@ public static partial class Memory
             return start;
 
         // A parallel worker may own just one chunk of a much larger output.
-        if (output.Length >= 1 << 21 && end - start >= 16384 && (Avx.IsSupported || AdvSimd.Arm64.IsSupported))
+        if (output.Length >= 1 << 21 && end - start >= 16384 && (Sse.IsSupported || AdvSimd.Arm64.IsSupported))
             return StreamBlocks<TOp>(a, b, output, start, end, gain);
 
+        return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CachedBlocks<TOp>(ref float x, ref float y, ref float dst, int start, int end, float gain)
+        where TOp : struct, IFloatOperation
+    {
+        int w = Vector<float>.Count;
         var scale = new Vector<float>(gain);
         x = ref Unsafe.Add(ref x, start);
         y = ref Unsafe.Add(ref y, start);
@@ -120,7 +133,7 @@ public static partial class Memory
     public static int AddStreaming(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
         Span<float> output, int start, int end)
     {
-        if ((!Avx.IsSupported && !AdvSimd.Arm64.IsSupported) || output.Length < 1 << 21 ||
+        if ((!Sse.IsSupported && !AdvSimd.Arm64.IsSupported) || output.Length < 1 << 21 ||
             !CanProcess(a, b, output, start, end, 16384))
         {
             return start;
