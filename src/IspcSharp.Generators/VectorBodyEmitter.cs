@@ -1984,9 +1984,8 @@ internal sealed class VectorBodyEmitter
 
         string op = bin.OperatorToken.Text;
 
-        // Shifts on int lanes. Uniform counts use Vector<T> whole-gang shifts; varying
-        // (per-lane) counts use VInt.Shift*Variable (AVX2 vpsllvd/vpsravd/vpsrlvd, or a
-        // per-lane loop elsewhere). C# semantics: only the low 5 bits of each count matter.
+        // Uniform counts shift the entire gang. Varying counts use the
+        // appropriate carrier for int, long and widened long locals.
         if (op is "<<" or ">>" or ">>>")
         {
             var (code, knd) = Vec(bin.Left);
@@ -2008,19 +2007,14 @@ internal sealed class VectorBodyEmitter
                 };
             }
 
-            if (shKind == Kind.L)
+            string counts = Coerce(Vec(bin.Right), _l ? Kind.L : Kind.I, bin.Right);
+            string method = op switch
             {
-                throw new UnsupportedConstructException(
-                    "varying (per-lane) shift count on long lanes (only uniform shift counts on long)", bin.GetLocation());
-            }
-
-            string counts = Coerce(Vec(bin.Right), Kind.I, bin.Right);
-            return op switch
-            {
-                "<<" => ($"VInt.ShiftLeftVariable({code}, {counts})", Kind.I),
-                ">>" => ($"VInt.ShiftRightArithmeticVariable({code}, {counts})", Kind.I),
-                _ => ($"VInt.ShiftRightLogicalVariable({code}, {counts})", Kind.I),
+                "<<" => "ShiftLeftVariable",
+                ">>" => "ShiftRightArithmeticVariable",
+                _ => "ShiftRightLogicalVariable",
             };
+            return ($"{VType(shKind)}.{method}({code}, {counts})", shKind);
         }
 
         // For '+', an operand that is itself a product keeps its two lowered factors around so

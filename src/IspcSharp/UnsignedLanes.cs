@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -105,6 +106,26 @@ public static class UnsignedLanes
                 var x = value.AsVector256().AsUInt64();
                 var n = amount.AsVector256().AsUInt64() & Vector256.Create(63UL);
                 return Vector.As<ulong, T>((left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector());
+            }
+        }
+
+        if (typeof(T) == typeof(ulong))
+        {
+            if (Avx512F.IsSupported && Vector<ulong>.Count == 8)
+            {
+                var x = value.AsVector512().AsUInt64();
+                var n = amount.AsVector512().AsUInt64() & Vector512.Create(63UL);
+                return Vector.As<ulong, T>((left ? Avx512F.ShiftLeftLogicalVariable(x, n) : Avx512F.ShiftRightLogicalVariable(x, n)).AsVector());
+            }
+
+            if (Vector<ulong>.Count == 2)
+            {
+                var x = value.AsVector128().AsUInt64();
+                var n = amount.AsVector128().AsUInt64() & Vector128.Create(63UL);
+                if (AdvSimd.Arm64.IsSupported)
+                    return Vector.As<ulong, T>(AdvSimd.ShiftLogical(x, left ? n.AsInt64() : -n.AsInt64()).AsVector());
+                if (Avx2.IsSupported)
+                    return Vector.As<ulong, T>((left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector());
             }
         }
 
