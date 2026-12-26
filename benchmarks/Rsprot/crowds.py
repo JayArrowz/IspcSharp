@@ -15,31 +15,26 @@ warm, ticks, runs = (int(os.environ.get(k, default)) for k, default in
 if warm < 0 or ticks < 1 or runs < 1:
     raise ValueError("Invalid run length")
 engines = ["RSProt", "Scalar", "IspcSharp"]
-previous = os.environ.get("PREVIOUS")
-if previous:
-    engines.insert(1, "Previous")
 cases = [(256, "packed"), (400, "resize")]
 
 
 def trial(engine, group, scenario, fork, samples):
-    work = Path(previous).resolve() if engine == "Previous" else root
-    name = "IspcSharp" if engine == "Previous" else engine
     cp = [str(root / "target/classes"), (root / "target/cp").read_text().strip()]
-    if name != "RSProt":
-        cp.insert(0, str(work / "target/patched"))
+    if engine != "RSProt":
+        cp.insert(0, str(root / "target/patched"))
     folder = out / engine
     folder.mkdir(exist_ok=True)
     print(f"Fork {fork} {scenario} {engine}", flush=True)
-    cmd = ["java", "--enable-native-access=ALL-UNNAMED", "-Xms1g", "-Xmx2g", "-Dengine=" + name,
+    cmd = ["java", "--enable-native-access=ALL-UNNAMED", "-Xms1g", "-Xmx2g", "-Dengine=" + engine,
            "-cp", os.pathsep.join(cp), "BenchKt", str(group), scenario, str(folder), str(warm), str(ticks)]
-    lines = subprocess.check_output(cmd, cwd=work, text=True).splitlines()
-    rows = [r for r in csv.reader(lines) if r and r[0] == name]
+    lines = subprocess.check_output(cmd, cwd=root, text=True).splitlines()
+    rows = [r for r in csv.reader(lines) if r and r[0] == engine]
     if [int(r[3]) for r in rows] != list(range(warm, warm + ticks)):
         raise ValueError("Missing or unordered timed samples")
     for row in rows:
         if row[1:3] != [str(group), scenario]:
             raise ValueError(row)
-        samples.writerow([engine, *row[1:], fork])
+        samples.writerow([*row, fork])
     density = [r[1:] for r in csv.reader(lines) if r and r[0] == "density"]
     if len(density) != 16:
         raise ValueError("Missing viewer counts")

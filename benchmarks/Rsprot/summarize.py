@@ -35,8 +35,6 @@ with open(args.csv_path, newline="") as f:
         samples[key + (engine,)].append((p, n, p + n))
 
 crowded = any(key[1] in ("packed", "resize") for key in samples)
-if crowded and any(key[2] == "Previous" for key in samples):
-    engines = ("RSProt", "Previous", "Scalar", "IspcSharp")
 for tick, present in seen.items():
     if present != set(engines):
         raise ValueError(f"Missing or unexpected engines at {tick}: {present}")

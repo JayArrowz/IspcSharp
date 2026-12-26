@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# An optional path allows the same build steps on an archived benchmark.
 set -euo pipefail
-cd "${1:-$(dirname "$0")}"
+cd "$(dirname "$0")"
 mkdir -p target
 if [[ ! -s target/model-sources.jar ]]; then
     curl -fsSL https://repo.maven.apache.org/maven2/net/rsprot/osrs-243-model/1.0.0-ALPHA-20261211/osrs-243-model-1.0.0-ALPHA-20261211-sources.jar -o target/model-sources.jar

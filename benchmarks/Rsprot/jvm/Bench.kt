@@ -267,7 +267,7 @@ fun main(args: Array<String>) {
             val zones = batch.getMethod("getNpcCalls").invoke(instance) as Long
             val expected = 2000L * (29 + warm.toInt() + ticks.toInt())
             check(calls == expected && zones > 0) { "Missing native calls: $calls / $zones" }
-            batch.methods.singleOrNull { it.name == "drain" }?.invoke(instance)
+            batch.getMethod("drain").invoke(instance)
             System.err.println("$engine player calls=$calls NPC zones=$zones")
         }
     }
