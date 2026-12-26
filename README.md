@@ -47,7 +47,7 @@ The result is `-4, 0, 2, 6, 10, 16, 26, 42, 68`. Use `Scale` to debug the scalar
 
 ## Performance
 
-Across 24 single-threaded AVX2 cases on a Ryzen 9 5900X, IspcSharp delivered **9.22× scalar C# throughput** and came **within 1% of native ISPC** with unrolled reductions. **Google Highway was 1.13× as fast as IspcSharp** overall. These geometric means cover the tested implementations on one CPU. The [comparison and benchmark harness](https://github.com/JayArrowz/IspcSharp/wiki/SIMD-library-comparison) show where each implementation led.
+Across 24 single-threaded AVX2 cases on a Ryzen 9 5900X, IspcSharp delivered **1.15× the throughput of Google Highway**, **1.31× that of native ISPC with unrolled reductions** and **11.71× that of scalar C#**. These geometric means cover the tested implementations on one CPU. The [comparison and benchmark harness](https://github.com/JayArrowz/IspcSharp/wiki/SIMD-library-comparison) show where each implementation led.
 
 The [latest CI benchmark report] compares generated kernels with scalar C# and earlier revisions on Linux, Windows, Intel macOS and Apple Silicon. See [how to read the results](https://github.com/JayArrowz/IspcSharp/wiki/Benchmark-results).
 

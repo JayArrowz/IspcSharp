@@ -152,7 +152,29 @@ public static partial class Memory
     private static unsafe (int, int) PackDense(float* src, float* target, float threshold, int i, int end, int dst)
     {
         var limit = Vector256.Create(threshold);
-        var pack = Permutations.Pack;
+        ref var pack = ref MemoryMarshal.GetArrayDataReference(Permutations.Pack);
+        // For almost-full output, the single-gang loop can use regular stores
+        // for each full mask, even when a nearby gang drops a lane.
+        if (i <= end - 32 && BitOperations.PopCount((uint)Avx.MoveMask(
+            Avx.CompareGreaterThan(Avx.LoadVector256(src + i), limit))) < 7)
+        {
+            for (; i <= end - 32; i += 32)
+            {
+                var a = Avx.LoadVector256(src + i);
+                var b = Avx.LoadVector256(src + i + 8);
+                var c = Avx.LoadVector256(src + i + 16);
+                var d = Avx.LoadVector256(src + i + 24);
+                int ma = Avx.MoveMask(Avx.CompareGreaterThan(a, limit));
+                int mb = Avx.MoveMask(Avx.CompareGreaterThan(b, limit));
+                int mc = Avx.MoveMask(Avx.CompareGreaterThan(c, limit));
+                int md = Avx.MoveMask(Avx.CompareGreaterThan(d, limit));
+                dst += StoreMatches(target + dst, a, ma, ref pack);
+                dst += StoreMatches(target + dst, b, mb, ref pack);
+                dst += StoreMatches(target + dst, c, mc, ref pack);
+                dst += StoreMatches(target + dst, d, md, ref pack);
+            }
+        }
+
         for (; i <= end - 8; i += 8)
         {
             var values = Avx.LoadVector256(src + i);
@@ -164,12 +186,19 @@ public static partial class Memory
                 continue;
             }
 
-            var lanes = pack[bits];
-            Avx.MaskStore(target + dst, lanes.AsSingle(), Avx2.PermuteVar8x32(values, lanes));
-            dst += BitOperations.PopCount((uint)bits);
+            dst += StoreMatches(target + dst, values, bits, ref pack);
         }
 
         return (i, dst);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe int StoreMatches(float* dest, Vector256<float> values, int bits, ref Vector256<int> pack)
+    {
+        // MoveMask returns exactly eight bits and the table has 256 entries.
+        var lanes = Unsafe.Add(ref pack, bits);
+        Avx.MaskStore(dest, lanes.AsSingle(), Avx2.PermuteVar8x32(values, lanes));
+        return BitOperations.PopCount((uint)bits);
     }
 
     /// <summary>Read CountActive consecutive values into selected lanes. Inactive lanes are zero.</summary>

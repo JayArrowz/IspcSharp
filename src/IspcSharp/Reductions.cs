@@ -656,6 +656,83 @@ public static partial class Memory
     public static VFloat Gather(ReadOnlySpan<float> source, VInt indices)
         => new(Vector.AsVectorSingle(Gather(MemoryMarshal.Cast<float, int>(source), indices).V));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CheckFullGather(Vector256<uint> index, int length)
+    {
+        var bound = Vector256.Create((uint)length);
+        if (Avx2.CompareEqual(Avx2.Max(index, bound), index) != Vector256<uint>.Zero)
+            ThrowGatherIndexOutOfRange();
+    }
+
+    /// <summary>Repeated lookups into an integer table that stays constant for the duration of a batch.</summary>
+    public readonly ref struct IntLookup
+    {
+        private readonly ReadOnlySpan<int> _source;
+        private readonly bool _log;
+
+        public IntLookup(ReadOnlySpan<int> source, Span<int> output, int count)
+        {
+            _source = source;
+            _log = Avx2.IsSupported && VInt.LaneCount == 8 && source.Length is > 2 and <= (1 << 24) &&
+                count >= source.Length && !source.Overlaps(output) && IsLogTable(source);
+        }
+
+        // Sparse tables commonly map interval lengths to floor(log2(length)).
+        // Verify every entry once per batch, including zero. Never cache the
+        // result across calls: arrays are mutable and arbitrary tables are legal.
+        private static bool IsLogTable(ReadOnlySpan<int> source)
+        {
+            if (source[0] != 0)
+                return false;
+            for (int start = 1, level = 0; start < source.Length; start *= 2, level++)
+            {
+                if (source.Slice(start, Math.Min(start, source.Length - start)).ContainsAnyExcept(level))
+                    return false;
+            }
+
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public VInt Gather(VInt indices)
+        {
+            if (!_log)
+                return Memory.Gather(_source, indices);
+
+            var index = indices.V.AsVector256().AsUInt32();
+            CheckFullGather(index, _source.Length);
+
+            // Conversion is exact below 2^24. Setting bit zero maps zero to one
+            // without changing the highest set bit of any nonzero input.
+            var bits = Avx.ConvertToVector256Single(indices.V.AsVector256() | Vector256.Create(1)).AsInt32();
+            return new VInt(((bits >> 23) - Vector256.Create(127)).AsVector());
+        }
+    }
+
+    /// <summary>Per-lane minimum or maximum of two full gathers from one table.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe VInt GatherExtremum(ReadOnlySpan<int> source, VInt first, VInt second, bool maximum)
+    {
+        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        {
+            var a = first.V.AsVector256();
+            var b = second.V.AsVector256();
+            // The larger unsigned index covers both bounds, including negatives.
+            var largest = Avx2.Max(a.AsUInt32(), b.AsUInt32());
+            CheckFullGather(largest, source.Length);
+            fixed (int* ptr = &MemoryMarshal.GetReference(source))
+            {
+                var x = Avx2.GatherVector256(ptr, a, 4);
+                var y = Avx2.GatherVector256(ptr, b, 4);
+                return new VInt((maximum ? Avx2.Max(x, y) : Avx2.Min(x, y)).AsVector());
+            }
+        }
+
+        var left = Gather(source, first);
+        var right = Gather(source, second);
+        return maximum ? VectorMath.Max(left, right) : VectorMath.Min(left, right);
+    }
+
     // A full gang needs neither a fallback nor per-lane mask checks. Keep
     // this overload small enough to inline for chains of dependent gathers.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -666,9 +743,7 @@ public static partial class Memory
             // No inactive lanes. Validate all indices, including negative values,
             // before pinning. Passing this test also proves the span is nonempty.
             var index = indices.V.AsVector256().AsUInt32();
-            var bound = Vector256.Create((uint)source.Length);
-            if (Avx2.CompareEqual(Avx2.Max(index, bound), index) != Vector256<uint>.Zero)
-                ThrowGatherIndexOutOfRange();
+            CheckFullGather(index, source.Length);
             fixed (int* ptr = &MemoryMarshal.GetReference(source))
                 return new VInt(Avx2.GatherVector256(ptr, index.AsInt32(), 4).AsVector());
         }

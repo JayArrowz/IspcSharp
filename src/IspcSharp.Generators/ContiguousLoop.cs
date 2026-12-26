@@ -25,7 +25,8 @@ internal sealed class ContiguousLoop
     {
         // A coherent branch can still share a single range check. Its mixed
         // path blends with the old destination just like the checked emitter.
-        if (body.Count > 5 || body.Any(st => st is not (ExpressionStatementSyntax or LocalDeclarationStatementSyntax)
+        if (body.Count > 8 || body.Any(st => st is not (ExpressionStatementSyntax or LocalDeclarationStatementSyntax)
+            && !(st is WhileStatementSyntax loop && IsFloatIteration(loop, parameters))
             && !(st is IfStatementSyntax clamp && TryClamp(clamp, out _, out _, out _))
             && !(st is IfStatementSyntax branch && VectorBodyEmitter.TryUnwrapCoherent(branch.Condition, out _) &&
                  branch.Statement is ExpressionStatementSyntax &&
@@ -36,6 +37,106 @@ internal sealed class ContiguousLoop
 
         return TryCreate(body.SelectMany(st => st.DescendantNodes().OfType<ElementAccessExpressionSyntax>()),
             index, parameters, uniforms);
+    }
+
+    private static bool IsFloatIteration(WhileStatementSyntax loop, List<ParamInfo> parameters)
+        => loop.Statement is BlockSyntax block && block.Statements.Count <= 4 &&
+           block.Statements.All(st => st is LocalDeclarationStatementSyntax or ExpressionStatementSyntax) &&
+           parameters.All(p => !p.IsBuffer || p.PKind == ParamKind.FloatArray) &&
+           !loop.DescendantNodes().Any(n => n is ElementAccessExpressionSyntax) &&
+           loop.DescendantNodes().OfType<BinaryExpressionSyntax>().Any(b => b.OperatorToken.Text == "/");
+
+    // A chain of integer lookups can still validate the sequential streams once.
+    // Keep indirect reads checked, including when two buffers alias. Reject any
+    // derived use of the induction variable so an affine offset cannot be mistaken
+    // for an access at the current gang base.
+    public static ContiguousLoop? TryIndexed(SyntaxList<StatementSyntax> body, string index,
+        List<ParamInfo> parameters, HashSet<string> uniforms)
+    {
+        if (body.Count is < 2 or > 8 || body.Take(body.Count - 1).Any(st => st is not LocalDeclarationStatementSyntax) ||
+            body.Last() is not ExpressionStatementSyntax
+            {
+                Expression: AssignmentExpressionSyntax
+                {
+                    OperatorToken.Text: "=", Left: ElementAccessExpressionSyntax { Expression: IdentifierNameSyntax output } store
+                }
+            } || store.ArgumentList.Arguments.Count != 1 || store.ArgumentList.Arguments[0].Expression.ToString() != index)
+        {
+            return null;
+        }
+
+        var direct = new List<ElementAccessExpressionSyntax>();
+        var tables = new HashSet<string>();
+        int lookups = 0;
+        foreach (var node in body.SelectMany(st => st.DescendantNodes()))
+        {
+            if ((node is IdentifierNameSyntax id && id.Identifier.Text == index &&
+                id.Parent is not ArgumentSyntax { Parent: BracketedArgumentListSyntax }) ||
+                (node is InvocationExpressionSyntax call && call.Expression.ToString() is not ("Math.Min" or "Math.Max")))
+            {
+                return null;
+            }
+
+            if (node is not ElementAccessExpressionSyntax read)
+                continue;
+            if (read.ArgumentList.Arguments.Count != 1 || read.Expression is not IdentifierNameSyntax buffer ||
+                !parameters.Any(p => p.Name == buffer.Identifier.Text && p.PKind == ParamKind.IntArray))
+            {
+                return null;
+            }
+
+            if (read.ArgumentList.Arguments[0].Expression.ToString() == index)
+            {
+                direct.Add(read);
+            }
+            else
+            {
+                _ = tables.Add(buffer.Identifier.Text);
+                lookups++;
+            }
+        }
+
+        if (lookups < 2 || TryCreate(direct, index, parameters, uniforms) is not { } plan)
+            return null;
+        foreach (string name in tables)
+        {
+            plan.Setup.Add($"ReadOnlySpan<int> __table_{name} = {name};");
+            _ = plan._tables.Add(name);
+        }
+
+        plan._output = output.Identifier.Text;
+        return plan;
+    }
+
+    private string? _output;
+    private readonly HashSet<string> _tables = [];
+    public string Table(string name) => _tables.Contains(name) ? "__table_" + name : name;
+
+    public string Gather(string name, string index)
+    {
+        if (!_tables.Contains(name))
+            return $"Memory.Gather({name}, {index})";
+
+        string lookup = $"__lookup_{name}";
+        string setup = $"var {lookup} = new Memory.IntLookup({Table(name)}, {_output}, __end - __start);";
+        if (!Setup.Contains(setup))
+            Setup.Add(setup);
+        return $"{lookup}.Gather({index})";
+    }
+
+    private readonly Dictionary<string, string> _broadcasts = [];
+
+    public string Broadcast(string type, string value)
+    {
+        string expr = $"new {type}({value})";
+        if (!_broadcasts.TryGetValue(expr, out string? name))
+        {
+            name = $"__broadcast{_broadcasts.Count}";
+            Setup.Add($"{type} {name} = {expr};");
+            _broadcasts.Add(expr, name);
+        }
+
+        return name;
     }
 
     // Only constant ordered bounds and exact assignments can drop the else mask.

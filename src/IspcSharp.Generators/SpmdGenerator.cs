@@ -634,9 +634,18 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                  SmallEnoughToDuplicate(body, fnMap))
         {
             string fast = MakeEmitter(plan).EmitStatements(body, maskExpr: null, indent: "            ");
-            bool unrollClamp = explicitUnroll == 0 && profile == null && reductions.Count == 0 &&
-                body.OfType<IfStatementSyntax>().Any(st => ContiguousLoop.TryClamp(st, out _, out _, out _));
-            vectorBody = new LoopBody(checkedBody, plan, fast, UnrollStores: unrollClamp);
+            bool independent = explicitUnroll == 0 && profile == null && reductions.Count == 0 && !doubleMode && !longMode;
+            bool clamp = body.OfType<IfStatementSyntax>().Any(st => ContiguousLoop.TryClamp(st, out _, out _, out _));
+            string? paired = independent && !is2D && body.Any(st => st is WhileStatementSyntax)
+                ? PairIterations(body, MakeEmitter(plan)) : null;
+            bool unrollStores = independent && paired == null && (clamp || body.Count > 5);
+            vectorBody = new LoopBody(checkedBody, plan, fast, UnrollStores: unrollStores, Paired: paired);
+        }
+        else if (!is2D && !streaming && profile == null && !longMode && !doubleMode && reductions.Count == 0 &&
+                 ContiguousLoop.TryIndexed(body, loopVar, paramInfos, uniformPreLocals) is { } indexed)
+        {
+            string fast = MakeEmitter(indexed).EmitStatements(body, maskExpr: null, indent: "            ");
+            vectorBody = new LoopBody(checkedBody, indexed, fast);
         }
 
         if (profile == null && filter != null && filter.CanWalkSparse(loopVar))
@@ -1311,6 +1320,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             }
             else
             {
+                if (vectorBody.Paired != null)
+                    _ = src.Append(Reindent(vectorBody.Paired, ind.Length + 4));
                 EmitVectorLoop(src, ind + "    ", vectorBody.Fast!, reductions, doubleMode, longMode,
                     unroll, redTargetPrefix, vectorBody.UnrollStores);
             }
@@ -1396,7 +1407,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             for (int k = 0; k < unroll; k++)
             {
                 _ = src.AppendLine($"{ind}    {{");   // brace-scope so replicated locals don't collide
-                _ = src.Append(Reindent(SubstituteUnroll(vectorBody, k, reductions), bodyIndent + 4));
+                _ = src.Append(Reindent(SubstituteUnroll(vectorBody, k, reductions, unrollStores), bodyIndent + 4));
                 _ = src.AppendLine($"{ind}    }}");
             }
 
@@ -1454,11 +1465,15 @@ public sealed class SpmdGenerator : IIncrementalGenerator
     /// Produce unroll copy <paramref name="k"/> of a vectorized reduction body: advance the
     /// gang base by k widths and route each accumulator to its k-th copy.
     /// </summary>
-    private static string SubstituteUnroll(string body, int k, List<ReductionInfo> reductions)
+    private static string SubstituteUnroll(string body, int k, List<ReductionInfo> reductions, bool stores = false)
     {
         string s = body;
         if (k > 0)
             s = System.Text.RegularExpressions.Regex.Replace(s, @"\b__i\b", $"(__i + {k} * __w)");
+        // The range guard proves the complete block fits. Widen the base once
+        // and add constant offsets without truncating back to 32 bits.
+        if (stores && k > 0)
+            s = s.Replace($"(uint)(__i + {k} * __w)", $"(nuint)(uint)__i + {k} * (nuint)__w");
         foreach (var r in reductions)
         {
             s = System.Text.RegularExpressions.Regex.Replace(
@@ -1468,12 +1483,66 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         return s;
     }
 
+    // Two independent chains of float divisions can share the divider's
+    // pipeline. Each gang retires its own lanes. Only pair pure local updates
+    // with pointwise array I/O: a shifted span could overwrite the next input.
+    private static string? PairIterations(SyntaxList<StatementSyntax> body, VectorBodyEmitter emitter)
+    {
+        if (body.Count < 3 || body[body.Count - 2] is not WhileStatementSyntax { Statement: BlockSyntax block } ||
+            body.Take(body.Count - 2).Any(st => st is not LocalDeclarationStatementSyntax) ||
+            body.Last() is not ExpressionStatementSyntax
+            { Expression: AssignmentExpressionSyntax { Left: ElementAccessExpressionSyntax, OperatorToken.Text: "=" } })
+        {
+            return null;
+        }
+
+        var tree = SyntaxFactory.Block(body);
+        var locals = new HashSet<string>(tree.DescendantNodes().OfType<VariableDeclaratorSyntax>()
+            .Select(v => v.Identifier.Text));
+        if (tree.DescendantNodes().OfType<VariableDeclarationSyntax>().Any(d => d.Type.ToString() != "float") ||
+            tree.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(c => c.Expression.ToString() != "MathF.Abs") ||
+            block.Statements.Any(st => st is not LocalDeclarationStatementSyntax &&
+                !(st is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Left: IdentifierNameSyntax id } }
+                    && locals.Contains(id.Identifier.Text))))
+        {
+            return null;
+        }
+
+        string Emit(SyntaxList<StatementSyntax> statements, string? mask, string indent, int n)
+            => SubstituteUnroll(emitter.EmitStatements(statements, mask, indent), n, []);
+        var prefix = new StringBuilder();
+        var step = new StringBuilder();
+        var suffix = new StringBuilder();
+        for (int n = 0; n < 2; n++)
+        {
+            // Rename only local identifiers, leaving parameters and member names intact.
+            var copy = tree.ReplaceTokens(tree.DescendantTokens().Where(t => locals.Contains(t.Text) &&
+                (t.Parent is VariableDeclaratorSyntax || t.Parent is IdentifierNameSyntax and not { Parent: MemberAccessExpressionSyntax })),
+                (t, _) => SyntaxFactory.Identifier($"__pair{n}_{t.ValueText}")).Statements;
+            var iteration = (WhileStatementSyntax)copy[copy.Count - 2];
+            var updates = (BlockSyntax)iteration.Statement;
+            string mask = $"__active{n}";
+            _ = prefix.Append(Emit(SyntaxFactory.List(copy.Take(copy.Count - 2)), null, "    ", n));
+            string test = SubstituteUnroll(emitter.Mask(iteration.Condition), n, []);
+            _ = prefix.AppendLine($"    VMask {mask} = {test};");
+            emitter.FindDeadIterationWrites(copy, iteration, updates);
+            _ = step.Append(Emit(updates.Statements, mask, "        ", n));
+            _ = step.AppendLine($"        {mask} &= {test};");
+            _ = suffix.Append(Emit(SyntaxFactory.SingletonList(copy.Last()), null, "    ", n));
+        }
+
+        return "for (; __i <= __end - 2 * __w; __i += 2 * __w)\n{\n" +
+            prefix + "    while ((__active0 | __active1).Any())\n    {\n" +
+            step + "    }\n" + suffix + "}\n";
+    }
+
     // A second loop is worthwhile for cheap memory operations. Avoid duplicating
     // large expressions and expensive helpers that already dominate the access cost.
     private static bool SmallEnoughToDuplicate(SyntaxList<StatementSyntax> body, Dictionary<string, FunctionInfo> fnMap)
     {
         var memo = new Dictionary<string, int>(StringComparer.Ordinal);
-        int limit = body.Any(st => st is IfStatementSyntax) ? UnrollCostLimit / 2 : UnrollCostLimit / 3;
+        int limit = body.Any(st => st is WhileStatementSyntax) ? UnrollCostLimit :
+            body.Count > 5 || body.Any(st => st is IfStatementSyntax) ? UnrollCostLimit / 2 : UnrollCostLimit / 3;
         return body.Sum(st => BodyCost(st, fnMap, memo, depth: 0)) <= limit;
     }
 

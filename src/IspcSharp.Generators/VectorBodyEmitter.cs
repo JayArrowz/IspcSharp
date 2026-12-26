@@ -937,6 +937,12 @@ internal sealed class VectorBodyEmitter
             _locals.TryGetValue(local, out var kind) && kind == Kind.F)
         {
             InvalidateAffineAssignedIn(ifs);
+            if (_contiguous != null)
+            {
+                lower = _contiguous.Broadcast("VFloat", lower);
+                upper = _contiguous.Broadcast("VFloat", upper);
+            }
+
             _ = sb.AppendLine($"{indent}{local} = VectorMath.ClampOrdered({local}, {lower}, {upper});");
             return;
         }
@@ -1133,16 +1139,16 @@ internal sealed class VectorBodyEmitter
     // For a straight-line loop directly inside the gang body, active lanes only shrink.
     // Scratch locals unused after the loop can keep evolving in retired lanes. Never
     // apply this to conditional writes, loop exits, or a nested loop that may re-enter.
-    private void FindDeadLoopWrites(StatementSyntax loop, StatementSyntax body)
+    internal void FindDeadIterationWrites(SyntaxList<StatementSyntax> statements, StatementSyntax loop, StatementSyntax body)
     {
-        int position = _topLevel.IndexOf(loop);
+        int position = statements.IndexOf(loop);
         if (position < 0 || body is not BlockSyntax block ||
             block.Statements.Any(st => st is not (LocalDeclarationStatementSyntax or ExpressionStatementSyntax)))
         {
             return;
         }
 
-        var live = new HashSet<string>(_topLevel.Skip(position + 1)
+        var live = new HashSet<string>(statements.Skip(position + 1)
             .SelectMany(st => st.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
             .Select(id => id.Identifier.ValueText));
         foreach (var st in block.Statements)
@@ -1208,7 +1214,7 @@ internal sealed class VectorBodyEmitter
     private void EmitWhile(WhileStatementSyntax whs, string? mask, string indent, StringBuilder sb)
     {
         InvalidateAffineAssignedIn(whs);
-        FindDeadLoopWrites(whs, whs.Statement);
+        FindDeadIterationWrites(_topLevel, whs, whs.Statement);
         string m = $"__loop{_maskCounter++}";
         if (_countdown != null && whs.Statement is BlockSyntax countdownBody)
         {
@@ -1276,6 +1282,39 @@ internal sealed class VectorBodyEmitter
 
         _ = _loopStack.Pop();
         InvalidateAffineAssignedIn(whs);
+    }
+
+    // For a counted coherent loop with invariant limits the common prefix
+    // ends at the smallest limit. Compute it once, then resume masked execution.
+    private bool TryCountedPrefix(ForStatementSyntax loop, ExpressionSyntax condition, string indent, StringBuilder sb)
+    {
+        if (Wide || _profile != null || loop.Declaration is not { Variables.Count: 1 } decl ||
+            loop.Incrementors.Count != 1 || loop.Incrementors[0] is not PostfixUnaryExpressionSyntax { OperatorToken.Text: "++" } inc ||
+            condition is not BinaryExpressionSyntax
+            {
+                OperatorToken.Text: "<", Left: IdentifierNameSyntax k, Right: ElementAccessExpressionSyntax limit
+            } ||
+            decl.Variables[0].Identifier.Text != k.Identifier.Text || inc.Operand.ToString() != k.Identifier.Text ||
+            !TryGetContiguousIndex(limit, out string name, out string index) || index != "__i" ||
+            !_params.TryGetValue(name, out var p) || p.ElemKind != Kind.I ||
+            loop.Statement is not ExpressionStatementSyntax
+            {
+                Expression: AssignmentExpressionSyntax { Left: IdentifierNameSyntax dest } assign
+            } || !_locals.ContainsKey(dest.Identifier.Text) ||
+            assign.Right.DescendantNodesAndSelf().Any(node => node is InvocationExpressionSyntax or
+                AssignmentExpressionSyntax or PostfixUnaryExpressionSyntax or ElementAccessExpressionSyntax))
+        {
+            return false;
+        }
+
+        string end = $"__limit{_maskCounter++}";
+        _ = sb.AppendLine($"{indent}int {end} = Reduce.Min({Vec(limit).Code});");
+        _ = sb.AppendLine($"{indent}for (; {k} < {end}; {inc})");
+        _ = sb.AppendLine($"{indent}{{");
+        EmitStatement(loop.Statement, null, indent + "    ", sb);
+        _ = sb.AppendLine($"{indent}}}");
+        InvalidateAffineAssignedIn(loop.Statement);
+        return true;
     }
 
     // A divergent loop never regains lanes once they have exited. Run the
@@ -1439,15 +1478,16 @@ internal sealed class VectorBodyEmitter
                 _exprMask = mask;
             }
 
-            FindDeadLoopWrites(fors, fors.Statement);
+            FindDeadIterationWrites(_topLevel, fors, fors.Statement);
             string m = $"__loop{_maskCounter++}";
             bool coherent = TryUnwrapCoherent(fors.Condition, out var condition);
+            bool counted = coherent && mask == null && TryCountedPrefix(fors, condition, indent, sb);
             string cond = Mask(condition);
             _ = sb.AppendLine(mask == null
                 ? $"{indent}{MT} {m} = {cond};"
                 : $"{indent}{MT} {m} = ({cond}) & {mask};");
 
-            if (coherent)
+            if (coherent && !counted)
                 EmitCoherentPrefix(fors.Statement, condition, m, indent, sb, fors);
 
             string breakMask = $"__brk{_maskCounter}";
@@ -1749,7 +1789,9 @@ internal sealed class VectorBodyEmitter
             : throw new UnsupportedConstructException("'~' on non-int lanes", at.GetLocation());
 
     private (string, Kind) Broadcast(string name, Kind k)
-        => ($"new {VType(k)}({name})", k);
+        => _contiguous != null && _params.ContainsKey(name)
+            ? (_contiguous.Broadcast(VType(k), name), k)
+            : ($"new {VType(k)}({name})", k);
 
     /// <summary>
     /// Broadcast a named scalar constant into the kernel's gang. The constant keeps its own
@@ -1993,6 +2035,18 @@ internal sealed class VectorBodyEmitter
         string lc = CoerceCode(l, kind, bin.Left);
         string rc = CoerceCode(r, kind, bin.Right);
         bool isInt = kind is Kind.I or Kind.L;
+
+        // For a local multiplied by 2^n - 1, shift and subtract avoid the
+        // latency of vector multiply in integer recurrences. Never repeat a load.
+        if (op == "*" && kind == Kind.I && bin.Left is IdentifierNameSyntax local &&
+            _locals.ContainsKey(local.Identifier.Text) && bin.Right is LiteralExpressionSyntax { Token.Value: int factor } &&
+            factor > 1 && (factor & unchecked(factor + 1)) == 0)
+        {
+            int shift = 0;
+            for (int bits = factor; bits > 0; bits >>= 1)
+                shift++;
+            return ($"(({lc} << {shift}) - {lc})", kind);
+        }
 
         // Integer / and % have no SIMD instruction, a per-lane scalar loop. Flag it unless the
         // divisor is a compile-time constant (the JIT can then strength-reduce; still note it).
@@ -2713,6 +2767,29 @@ internal sealed class VectorBodyEmitter
             callArgs2.RemoveAt(1);
         }
 
+        // Validate a pair of lookups against the same bound together. Only
+        // reorder pure index arithmetic, never other reads or throwing operations.
+        static bool PureIndex(ElementAccessExpressionSyntax read)
+            => read.ArgumentList.Arguments.Count == 1 &&
+            read.ArgumentList.DescendantNodes().All(n => n is ArgumentSyntax or LiteralExpressionSyntax or
+                ParenthesizedExpressionSyntax or IdentifierNameSyntax or BinaryExpressionSyntax { OperatorToken.Text: "+" or "-" or "*" });
+
+        if (fn is "Min" or "Max" && _contiguous != null && !Wide && _profile == null && _exprMask == null &&
+            callArgs2.Count == 2 && callArgs2[0] is ElementAccessExpressionSyntax first &&
+            callArgs2[1] is ElementAccessExpressionSyntax second && first.Expression is IdentifierNameSyntax table &&
+            second.Expression.ToString() == table.Identifier.Text &&
+            _params.TryGetValue(table.Identifier.Text, out var source) && source.PKind == ParamKind.IntArray &&
+            !TryGetContiguousIndex(first, out _, out _) && !TryGetContiguousIndex(second, out _, out _) &&
+            PureIndex(first) && PureIndex(second))
+        {
+            string name = _contiguous.Table(source.Name);
+            var left = first.ArgumentList.Arguments[0].Expression;
+            var right = second.ArgumentList.Arguments[0].Expression;
+            string x = Coerce(Vec(left), Kind.I, left);
+            string y = Coerce(Vec(right), Kind.I, right);
+            return ($"Memory.GatherExtremum({name}, {x}, {y}, {(fn == "Max" ? "true" : "false")})", Kind.I);
+        }
+
         var vecArgs = callArgs2
             .Select(a => (Value: Vec(a), Node: a))
             .ToArray();
@@ -2982,7 +3059,7 @@ internal sealed class VectorBodyEmitter
         string idx = Coerce(Vec(idxExpr), Kind.I, idxExpr);
 
         if (_exprMask == null && _profile == null)
-            return ($"Memory.Gather({bufName}, {idx})", p.ElemKind);
+            return (_contiguous?.Gather(bufName, idx) ?? $"Memory.Gather({bufName}, {idx})", p.ElemKind);
 
         // Memory.Gather(ReadOnlySpan<float>, VInt, VMask, float) → VFloat
         // Memory.Gather(ReadOnlySpan<int>, VInt, VMask, int) → VInt

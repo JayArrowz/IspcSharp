@@ -70,6 +70,49 @@ internal static partial class FastPathKernels
         foreach (int i in Spmd.Range(start, end))
             output[i] = (byte)Math.Min(input[i] + amount, 255);
     }
+
+    [Spmd]
+    public static void RangeMin(int[] table, int[] levels, int[] left, int[] right, int[] output,
+        int stride, int start, int end)
+    {
+#pragma warning disable ISPC101
+        foreach (int i in Spmd.Range(start, end))
+        {
+            int lo = left[i];
+            int hi = right[i];
+            int level = levels[hi - lo + 1];
+            int width = 1 << level;
+            output[i] = Math.Min(table[(level * stride) + lo], table[(level * stride) + hi - width + 1]);
+        }
+#pragma warning restore ISPC101
+    }
+
+    [Spmd]
+    public static void Counted(int[] limits, int[] output, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+        {
+            int state = 3;
+            for (int k = 2; Spmd.Coherent(k < limits[i]); k++)
+                state = (state * 31) ^ k;
+            output[i] = state;
+        }
+    }
+
+    [Spmd]
+    public static void SignedMix(int[] input, int[] output, int start, int end)
+    {
+        foreach (int i in Spmd.Range(start, end))
+        {
+            int x = input[i];
+            x ^= x >> 16;
+            x *= 0x45d9f3b;
+            x ^= x >> 16;
+            x *= 0x45d9f3b;
+            x ^= x >> 16;
+            output[i] = x;
+        }
+    }
 }
 
 public class SimdFastPathTests
@@ -198,5 +241,85 @@ public class SimdFastPathTests
         }
 
         _ = Assert.Throws<IndexOutOfRangeException>(() => Memory.Gather(Array.Empty<int>(), VInt.Zero));
+    }
+
+    [Fact]
+    public void RangeQueriesRespectTheWholeTableAndRecheckItBetweenBatches()
+    {
+        const int Size = 321, N = 8197;
+        int[] levels = Enumerable.Range(0, Size + 1).Select(x => BitOperations.Log2((uint)x)).ToArray();
+        int[] table = Enumerable.Range(0, Size * 9).Select(x => (x * 53) % 127).ToArray();
+        int[] left = Enumerable.Range(0, N).Select(i => i % 17).ToArray();
+        int[] right = Enumerable.Range(0, N).Select(i => left[i] + (i % (Size - left[i]))).ToArray();
+        int[] expected = new int[N];
+        int[] actual = new int[N];
+        for (int pass = 0; pass < 2; pass++)
+        {
+            FastPathKernels.RangeMin(table, levels, left, right, expected, Size, 3, N - 1);
+            FastPathKernels.RangeMin_Simd(table, levels, left, right, actual, Size, 3, N - 1);
+            Assert.Equal(expected, actual);
+            Array.Fill(actual, 0);
+            FastPathKernels.RangeMin_ParallelSimd(table, levels, left, right, actual, Size, 3, N - 1, 1024);
+            Assert.Equal(expected, actual);
+            levels[253] = 3;
+        }
+
+        right[9] = Size + left[9];
+        _ = Assert.Throws<IndexOutOfRangeException>(() =>
+            FastPathKernels.RangeMin_Simd(table, levels, left, right, actual, Size, 3, N - 1));
+    }
+
+    [Fact]
+    public void CheckedLookupsHandleAliasesZeroAndInvalidIndices()
+    {
+        int[] levels = Enumerable.Range(0, 1025).Select(x => BitOperations.Log2((uint)x)).ToArray();
+        int[] keys = Enumerable.Range(0, VInt.LaneCount).ToArray();
+        keys[^1] = 1024;
+        var lookup = new Memory.IntLookup(levels, new int[2048], 2048);
+        var values = lookup.Gather(VInt.Load(keys));
+        for (int i = 0; i < keys.Length; i++)
+            Assert.Equal(levels[keys[i]], values.V[i]);
+
+        var aliased = new Memory.IntLookup(levels, levels.AsSpan(1), 2048);
+        levels[1] = -8;
+        Assert.Equal(-8, aliased.Gather(VInt.Load(keys)).V[1]);
+        levels[1] = 0;
+
+        foreach (int bad in new[] { -1, levels.Length, int.MinValue, int.MaxValue })
+        {
+            keys[^1] = bad;
+            VInt index = VInt.Load(keys);
+            _ = Assert.Throws<IndexOutOfRangeException>(() => new Memory.IntLookup(levels, new int[2048], 2048).Gather(index));
+            _ = Assert.Throws<IndexOutOfRangeException>(() => Memory.GatherExtremum(levels, VInt.Zero, index, true));
+            _ = Assert.Throws<IndexOutOfRangeException>(() => Memory.GatherExtremum(levels, index, VInt.Zero, false));
+        }
+    }
+
+    [Fact]
+    public void PairedIterationsRetireLanesIndependentlyAndPreserveTails()
+    {
+        int w = VFloat.LaneCount;
+        float[] values = [1f, 0f, -0f, 1e-8f, float.NaN, float.PositiveInfinity, 9f, 1024f];
+        float[] input = Enumerable.Range(0, (9 * w) + 3)
+            .Select(i => i < w ? 1f : i < 2 * w ? 4096f : values[i % values.Length]).ToArray();
+        var expected = new float[input.Length];
+        TestKernels.NewtonSqrt(input, expected, input.Length);
+        TestKernels.NewtonSqrt_Simd(input, input, input.Length);
+        Assert.Equal(expected.Select(BitConverter.SingleToInt32Bits), input.Select(BitConverter.SingleToInt32Bits));
+    }
+
+    [Fact]
+    public void CountedAndUnrolledIntegerLoopsHandleUnevenLimitsAndOffsets()
+    {
+        int w = VInt.LaneCount;
+        int[] input = Enumerable.Range(0, (15 * w) + 3).Select(i => i < w ? -1 : i < 3 * w ? 32 : (i % 81) - 2).ToArray();
+        var actual = new int[input.Length];
+        var expected = new int[input.Length];
+        FastPathKernels.Counted(input, expected, input.Length);
+        FastPathKernels.Counted_Simd(input, actual, input.Length);
+        Assert.Equal(expected, actual);
+        FastPathKernels.SignedMix(expected, expected, 1, expected.Length - 1);
+        FastPathKernels.SignedMix_Simd(actual, actual, 1, actual.Length - 1);
+        Assert.Equal(expected, actual);
     }
 }
