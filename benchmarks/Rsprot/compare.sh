@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 if [[ ${1:-} == --help ]]; then exec python3 benchmark.py --help; fi
 if [[ ${1:-} == --no-build ]]; then shift; else ./build.sh; fi
 python3 bridge/test_native.py
+bash bridge/check_npcs.sh
 classpath="target/patched:target/classes:$(cat target/cp)"
 for engine in Scalar IspcSharp; do
     java --enable-native-access=ALL-UNNAMED -Dengine="$engine" -cp "$classpath" bridge/CacheTest.java

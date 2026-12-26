@@ -6,7 +6,7 @@ import java.lang.foreign.MemorySegment
 
 // One aligned pass at a time. A promotion writes at most six fields per
 // player. The movement prefix is encoded in the high byte of its descriptor.
-internal class Bits {
+internal class Bits(private val npc: Boolean = false) {
     private val capacity = 6 * Batch.SLOTS
     private val fields = IntArray(2 * capacity)
     private val packed = ByteArray(4 * capacity)
@@ -41,7 +41,7 @@ internal class Bits {
         count = 0
         write(this)
         if (count >= 32) {
-            val bytes = Batch.pack(input, output, count)
+            val bytes = Batch.pack(input, output, count, npc)
             out.writeBytes(packed, 0, bytes)
         } else if (count > 0) {
             flushShort(out)

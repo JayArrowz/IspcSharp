@@ -22,7 +22,7 @@ import java.io.DataOutputStream
 import java.io.File
 
 // The desktop codecs require a Huffman provider. SAY uses null-terminated ASCII here.
-private class World(val size: Int, scenario: String, pooled: Boolean) {
+internal class World(val size: Int, scenario: String, pooled: Boolean) {
     private val churn = scenario == "churn"
     private val resize = scenario == "resize"
     private val packed = scenario == "packed"

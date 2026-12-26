@@ -8,7 +8,8 @@ import net.rsprot.protocol.game.outgoing.info.npcinfo.NpcAvatarRepository
 // the original order and publish all columns together before readers proceed.
 internal object Zones {
     private val snapshots = ConcurrentHashMap<ShortArray, Zone>()
-    private var tick = 0L
+    var tick = 0L
+        private set
     private val builds = java.util.concurrent.atomic.LongAdder()
     val built: Long get() = builds.sum()
 
@@ -27,6 +28,9 @@ internal object Zones {
     class Zone {
         private val data = IntArray(5 * Batch.SLOTS)
         val input = MemorySegment.ofArray(data)
+        val priority = IntArray(Batch.SLOTS)
+        var specific = false
+            private set
         var count = 0
             private set
         @Volatile var tick = -1L
@@ -34,11 +38,16 @@ internal object Zones {
 
         @Synchronized fun refresh(now: Long, ids: ShortArray, repository: NpcAvatarRepository) {
             if (tick == now) return
+            specific = false
             var n = 0
             while (n < ids.size) {
                 val index = ids[n].toInt() and 0xffff
                 if (index == 0xffff) break
                 val d = repository.getOrNull(index)?.details
+                if (d != null) {
+                    priority[n] = d.priorityBitcode
+                    specific = specific || d.specific
+                }
                 data[n] = d?.currentCoord?.x ?: 0
                 data[Batch.SLOTS + n] = d?.currentCoord?.z ?: 0
                 data[2 * Batch.SLOTS + n] = if (d == null || d.inaccessible) -1 else d.currentCoord.level

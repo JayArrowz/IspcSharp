@@ -9,7 +9,8 @@ if hashlib.sha256(source.read_bytes()).hexdigest() != "f9146e87c4c207281af2beb1f
     raise SystemExit("Unexpected RSProt sources")
 out = Path("target/overlay")
 out.mkdir(exist_ok=True)
-for path in ("bridge/Batch.kt", "bridge/Bits.kt", "bridge/Zones.kt", "jvm/ViewerWorker.kt"):
+for path in ("bridge/Batch.kt", "bridge/Bits.kt", "bridge/Zones.kt", "bridge/NpcBits.kt",
+             "bridge/RetainedNpcs.kt", "jvm/ViewerWorker.kt"):
     shutil.copy(path, out)
 jar = zipfile.ZipFile(source)
 
@@ -30,7 +31,19 @@ def patch(name, changes):
             lowResolutionIndices, highResolutionIndices)
         lowResolutionCount = PROTOCOL_CAPACITY - 1 - highResolutionCount
 """ + code[end:]
+    if name in ("NpcInfoProtocol", "NpcInfo"):
+        # Preserve the original ascending world order, including the separate
+        # registration pass that must follow every removal.
+        indent = " " * (12 if name == "NpcInfoProtocol" else 8)
+        before = f"""for (details in this.details) {{
+{indent}    if (details == null) {{
+{indent}        continue
+{indent}    }}"""
+        assert code.count(before) == (3 if name == "NpcInfoProtocol" else 1)
+        code = code.replace(before, "for (details in activeWorlds) {")
     if name == "NpcInfo":
+        assert code.count("buffer: BitBuf,") == 5
+        code = code.replace("buffer: BitBuf,", "buffer: bench.NpcBits,")
         start = code.index("        val topKArray =", code.index("private fun isSelected("))
         end = code.index("    }\n", code.index("return topKArray.contains", start))
         code = code[:start] + "        return bench.Batch.scratch.contains(avatar.details.index)\n" + code[end:]
@@ -57,25 +70,48 @@ def cache_masks(name, allowed, index, observer):
         )"""
     # Keep the real writer for the first occurrence, other clients and
     # observer-dependent blocks. Filter and chat/appearance tracking run first.
+    guard = ""
+    extra = []
+    if name == "NpcAvatarExtendedInfo":
+        # A hit has a distinct encoding for its player source. Only share
+        # the common variant, never a source's version, even for multiple hits.
+        guard = """ &&
+            (flag and HITMARKS == 0 ||
+                (writer is net.rsprot.protocol.game.outgoing.codec.npcinfo.extendedinfo.writer.NpcAvatarExtendedInfoDesktopWriter &&
+                 blocks.hitmarkList.elements.none { it.sourceIndex == observerIndex + 0x10000 }))"""
+        extra = [
+            ("        maskCache.reset()", "        maskCache.reset()\n        promotionFlags = -1"),
+            ("    internal fun getLowToHighResChangeExtendedInfoFlags(): Int {", """
+    // The protocol publishes immutable blocks before the compute phase.
+    // Concurrent first readers may compute the same value.
+    @Volatile private var promotionFlags = -1
+    internal fun getLowToHighResChangeExtendedInfoFlags(): Int {
+        val cached = promotionFlags
+        if (cached != -1) return cached
+        return computePromotionFlags().also { promotionFlags = it }
+    }
+
+    private fun computePromotionFlags(): Int {"""),
+        ]
     patch(name, [
         ("    internal fun postUpdate() {", """    private val maskCache = bench.MaskCache()
 
     internal fun postUpdate() {
         maskCache.reset()"""),
         (original, f"""        val reusable = oldSchoolClientType == OldSchoolClientType.DESKTOP &&
-            flag and ({allowed}).inv() == 0
+            flag and ({allowed}).inv() == 0{guard}
         val out = buffer.buffer
         if (!reusable || !maskCache.copyTo(out, flag)) {{
             val start = out.writerIndex()
             writer.pExtendedInfo(buffer, {index}, {observer}, flag, blocks)
             if (reusable) maskCache.remember(out, start, flag)
         }}"""),
-    ])
+    ] + extra)
 
 
 cache_masks("PlayerAvatarExtendedInfo", "SAY or SEQUENCE or APPEARANCE or MOVE_SPEED or FACE",
             "localIndex", "observer.localIndex")
-cache_masks("NpcAvatarExtendedInfo", "SAY or SEQUENCE",
+cache_masks("NpcAvatarExtendedInfo", "SAY or SEQUENCE or HITMARKS",
             "avatarIndex", "observerIndex")
 
 patch("WorldEntityInfo", [
@@ -153,6 +189,24 @@ patch("NpcInfoProtocol", [
 ])
 patch("NpcInfo", [
     allocation,
+    ("    override fun isDestroyed()", """    internal val activeWorlds = ArrayList<NpcInfoWorldDetails>(1)
+
+    private fun track(world: NpcInfoWorldDetails) {
+        val pos = activeWorlds.binarySearchBy(world.worldId) { it.worldId }
+        check(pos < 0)
+        activeWorlds.add(pos.inv(), world)
+        details[world.worldId] = world
+    }
+
+    override fun isDestroyed()"""),
+    ("        details[worldId] = detailsStorage.poll(worldId)", "        track(detailsStorage.poll(worldId))"),
+    ("        detailsStorage.push(existing)", "        activeWorlds.remove(existing)\n        detailsStorage.push(existing)"),
+    ("        this.details[ROOT_WORLD] = details", "        track(details)"),
+    ("        details[ROOT_WORLD] = detailsStorage.poll(ROOT_WORLD)", "        track(detailsStorage.poll(ROOT_WORLD))"),
+    ("            this.details[index] = null\n        }", "            this.details[index] = null\n        }\n        activeWorlds.clear()"),
+    ("        buffer.toBitBuf().use { bitBuffer ->",
+     "        bench.Batch.scratch.npcBits.pass(buffer, lowResolutionToHighResolutionEncoders[oldSchoolClientType]) { bitBuffer ->"),
+    ("            encoder.encode(\n                buffer,", "            buffer.add(\n                encoder,"),
     # Previous, selected and retained sets are queried in three distinct phases.
     ("        search(details, renderDistance, zoneSearchRadius)", """        bench.Batch.scratch.startSet()
         for (k in 0..<details.highResolutionNpcIndexCount) {
@@ -161,7 +215,27 @@ patch("NpcInfo", [
         search(details, renderDistance, zoneSearchRadius)
         bench.Batch.scratch.startSet()
         for (k in 0..<normalPriorityTopKArray.size) bench.Batch.scratch.mark(normalPriorityTopKArray.indices[k])
-        for (k in 0..<lowPriorityTopKArray.size) bench.Batch.scratch.mark(lowPriorityTopKArray.indices[k])"""),
+        for (k in 0..<lowPriorityTopKArray.size) bench.Batch.scratch.mark(lowPriorityTopKArray.indices[k])
+        val prior = details.highResolutionNpcIndexCount
+        val cacheable = prior > 0 && details.worldId == ROOT_WORLD && filter == null &&
+            details.normalPrioritySoftCap == 0 && details.lowPriorityCount == prior &&
+            prior == normalPriorityTopKArray.size + lowPriorityTopKArray.size &&
+            zoneSearchRadius >= 0 && details.extendedInfoCount == 0
+        val shard = bench.Batch.scratch
+        if (cacheable && shard.retained.copyIfSame(details, buffer, checkNotNull(worldEntityInfo),
+                localPlayerLastCoord, localPlayerCurrentCoord,
+                max((zoneSearchRadius shl 3) + 7, renderDistance), shard)) {
+            details.largeUpdate = zoneSearchRadius > 3
+            return
+        }"""),
+    ("                bitBuffer.pBits(16, 0xFFFF)\n            }\n        }", """                bitBuffer.pBits(16, 0xFFFF)
+            }
+        }
+        // Any removal reduces pendingObserverIndex, even when additions
+        // restore the previous count. Neither case can seed this cache.
+        if (cacheable && details.pendingObserverIndex == prior && details.highResolutionNpcIndexCount == prior) {
+            shard.retained.remember(details, buffer, checkNotNull(worldEntityInfo), repository)
+        }"""),
     ("            rebuildPriorities(details)", """            bench.Batch.scratch.startSet()
             rebuildPriorities(details)"""),
     ("""        details.clearPriorities()
@@ -194,7 +268,20 @@ patch("NpcInfo", [
         return processedCount != details.highResolutionNpcIndexCount"""),
     ("                for (k in 0..<npcs.size) {", """                val batch = checkDistance && npcs.size <= bench.Batch.SLOTS
                 if (batch) {
-                    bench.Batch.zone(center, worldEntityInfo.rootBuildArea, renderDistance, npcs, repository)
+                    val zone = bench.Batch.zone(center, worldEntityInfo.rootBuildArea, renderDistance, npcs, repository)
+                    // No per-observer exceptions. Keep RSProt's top-K order and
+                    // replacement rules without rereading every avatar object.
+                    if (filter == null && !zone.specific && !RSProtFlags.npcInfoPreferClosestNpcs) {
+                        val result = bench.Batch.scratch.result
+                        for (k in 0..<zone.count) {
+                            val hit = result[bench.Batch.HEADER + k]
+                            if (hit == 0) continue
+                            val top = if (zone.priority[k] and AVATAR_NORMAL_PRIORITY_FLAG != 0)
+                                normalPriorityTopKArray else lowPriorityTopKArray
+                            top.offer(npcs[k].toInt() and NPC_INFO_CAPACITY, (hit - 1).toLong())
+                        }
+                        continue
+                    }
                 }
                 for (k in 0..<npcs.size) {
                     if (batch && npcs[k].toInt() != -1 && bench.Batch.scratch.result[bench.Batch.HEADER + k] == 0) continue"""),

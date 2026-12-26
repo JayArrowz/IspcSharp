@@ -24,6 +24,10 @@ internal object Batch {
         val result = IntArray(HEADER + 2 * SLOTS)
         val output = MemorySegment.ofArray(result)
         val bits = Bits()
+        val npcBits = NpcBits()
+        val retained = RetainedNpcs()
+        var lastIds: ShortArray? = null
+        var lastZone: Zones.Zone? = null
         val seen = IntArray(65536)
         val membership = MemorySegment.ofArray(seen)
         var epoch = 0
@@ -112,11 +116,11 @@ internal object Batch {
             check(Zones.built in 1..npcCalls)
         }
         System.err.println("Workers=${shards.size} buffers=$buffers masks=$masks native passes=$passes " +
-            "zone snapshots=${Zones.built}")
+            "retained=${shards.sumOf { it.retained.hits }} zone snapshots=${Zones.built}")
     }
 
-    fun pack(input: MemorySegment, output: MemorySegment, count: Int): Int {
-        val bytes = packer.invokeExact(input, output, count, mode) as Int
+    fun pack(input: MemorySegment, output: MemorySegment, count: Int, npc: Boolean): Int {
+        val bytes = packer.invokeExact(input, output, count, if (npc) npcMode else mode) as Int
         check(bytes >= 0)
         scratch.passes++
         return bytes
@@ -187,13 +191,20 @@ internal object Batch {
             MemorySegment.ofArray(low), MemorySegment.ofArray(high), mode) as Int
 
     fun zone(center: CoordGrid, area: BuildArea, radius: Int, ids: ShortArray,
-             repository: NpcAvatarRepository) {
+             repository: NpcAvatarRepository): Zones.Zone {
         val local = scratch
-        val zone = Zones.snapshot(ids, repository)
+        val last = local.lastZone
+        val zone = if (last != null && ids === local.lastIds && last.tick == Zones.tick) last else {
+            Zones.snapshot(ids, repository).also {
+                local.lastIds = ids
+                local.lastZone = it
+            }
+        }
         header(center, area, radius, 0, zone.count, local.epoch)
         val count = npcs.invokeExact(zone.input, local.output, local.membership, npcMode) as Int
         check(count == zone.count)
         local.npcs++
+        return zone
     }
 }
 
