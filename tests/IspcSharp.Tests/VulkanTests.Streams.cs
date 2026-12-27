@@ -46,6 +46,7 @@ public partial class VulkanTests
     private static void CheckSegments(bool enableSubgroups)
     {
         using var gpu = GpuDevice.Create(enableSubgroups);
+        Assert.True(gpu.MaxLinearGroupSize >= 128);
         if (!enableSubgroups)
             Assert.False(gpu.FullSubgroups32Enabled);
         int[] offsets = [0, 0, 1, 32, 161, 402, 1426];

@@ -35,6 +35,9 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
     /// <summary>Dedicated transfer queue for unprofiled, asynchronous copy batches.</summary>
     public bool TransferQueueEnabled => _transferQueue.Handle != 0;
 
+    /// <summary>Maximum local X size for a one-dimensional compute workgroup.</summary>
+    public uint MaxLinearGroupSize => Math.Min(_limits.MaxComputeWorkGroupInvocations, _limits.MaxComputeWorkGroupSize[0]);
+
     public bool SupportsLargeMatrixTiles => _limits.MaxComputeWorkGroupInvocations >= 256 &&
         _limits.MaxComputeWorkGroupSize[0] >= 16 && _limits.MaxComputeWorkGroupSize[1] >= 16;
     public bool SupportsInt64 { get; private set; }
