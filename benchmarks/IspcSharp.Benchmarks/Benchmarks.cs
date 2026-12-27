@@ -9,6 +9,12 @@ public static class Program
     public static void Main(string[] args)
     {
         PrintEnvironmentBanner();
+        if (args is ["--gpu-submissions"])
+        {
+            GpuBenchmarks.Submissions();
+            return;
+        }
+
         if (args is ["--gpu-reductions"] or ["--gpu-reductions", "--shared"])
         {
             GpuBenchmarks.Reductions(enableSubgroupArithmetic: args.Length == 1);
