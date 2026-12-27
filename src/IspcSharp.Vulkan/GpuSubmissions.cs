@@ -95,7 +95,7 @@ public sealed unsafe partial class GpuDevice
             }
 
             if (a.Copy is { } c && (b.Copy is not { } d || c.Staging != d.Staging ||
-                c.Offset != d.Offset || c.Bytes != d.Bytes || (c.Readback == null) != (d.Readback == null)))
+                c.Offset != d.Offset || c.SourceOffset != d.SourceOffset || c.Bytes != d.Bytes || (c.Readback == null) != (d.Readback == null)))
             {
                 return false;
             }

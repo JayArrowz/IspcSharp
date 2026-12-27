@@ -112,7 +112,7 @@ public sealed unsafe partial class GpuDevice
         var region = new BufferCopy
         {
             Size = (ulong)transfer.Bytes,
-            SrcOffset = upload ? 0 : (ulong)transfer.Offset,
+            SrcOffset = upload ? (ulong)transfer.SourceOffset : (ulong)transfer.Offset,
             DstOffset = upload ? (ulong)transfer.Offset : 0
         };
         _vk.CmdCopyBuffer(Commands, upload ? staging.Buffer : buffer.Storage.Buffer,
