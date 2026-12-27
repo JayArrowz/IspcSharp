@@ -194,11 +194,11 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
         }
     }
 
-    private Allocation AllocateStorage(int bytes, bool staging)
+    private Allocation AllocateStorage(int bytes, bool staging, bool mappedStorage = false)
     {
         var usage = BufferUsageFlags.TransferSrcBit | BufferUsageFlags.TransferDstBit;
-        if (!staging)
-            usage |= BufferUsageFlags.StorageBufferBit;
+        if (!staging || mappedStorage)
+            usage |= BufferUsageFlags.StorageBufferBit | BufferUsageFlags.IndirectBufferBit;
         var info = new BufferCreateInfo { SType = StructureType.BufferCreateInfo, Size = (ulong)bytes, Usage = usage };
         Check(_vk.CreateBuffer(_device, in info, null, out var buffer));
         DeviceMemory memory = default;
@@ -415,6 +415,7 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
                     Destroy(slot);
                 Destroy(_primary);
                 _idle.Clear();
+                _workspace.Clear();
                 foreach (var buffer in _buffers)
                     Free(buffer.Storage);
                 _buffers.Clear();

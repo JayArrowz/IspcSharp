@@ -286,7 +286,8 @@ public sealed unsafe partial class GpuDevice
         }
     }
 
-    private void RecordPass(GpuKernel kernel, uint x, uint y, ReadOnlySpan<uint> uniforms, ReadOnlySpan<GpuBuffer> buffers)
+    private void RecordPass(GpuKernel kernel, uint x, uint y, ReadOnlySpan<uint> uniforms, ReadOnlySpan<GpuBuffer> buffers,
+        GpuBuffer<uint>? indirect = null, int wordOffset = 0)
     {
         if (!_pipelines.TryGetValue(kernel, out var p))
             _pipelines.Add(kernel, p = CreatePipeline(kernel));
@@ -314,7 +315,10 @@ public sealed unsafe partial class GpuDevice
         _vk.CmdBindDescriptorSets(Commands, PipelineBindPoint.Compute, p._layout, 0, 1, &set, 0, null);
         fixed (uint* data = uniforms)
             _vk.CmdPushConstants(Commands, p._layout, ShaderStageFlags.ComputeBit, 0, (uint)uniforms.Length * 4, data);
-        _vk.CmdDispatch(Commands, x, y, 1);
+        if (indirect == null)
+            _vk.CmdDispatch(Commands, x, y, 1);
+        else
+            _vk.CmdDispatchIndirect(Commands, indirect.Storage.Buffer, (ulong)wordOffset * 4);
     }
 
     private sealed class DescriptorBank

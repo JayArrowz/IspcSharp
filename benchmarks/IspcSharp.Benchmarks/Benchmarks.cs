@@ -9,6 +9,12 @@ public static class Program
     public static void Main(string[] args)
     {
         PrintEnvironmentBanner();
+        if (args is ["--gpu-segments"])
+        {
+            SegmentBenchmarks.Run();
+            return;
+        }
+
         if (args is ["--gpu-submissions"])
         {
             GpuBenchmarks.Submissions();

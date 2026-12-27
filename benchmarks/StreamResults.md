@@ -1,0 +1,39 @@
+# Segmented Vulkan workloads
+
+Run the Release build of IspcSharp.Benchmarks with `--gpu-segments`. Each trial uses 2,000 rows of 256 seeded integers. Scalar processes rows on one CPU thread. GPU times include enqueue, submit and wait with resident buffers. Upload, readback and verification are outside the measurement. These numbers do **not** predict end-to-end networking latency. Each cell is the median of three fresh process medians, 30 warmups and 101 timed calls per process on Linux x64, RTX 3080, .NET 10 with tiered compilation off.
+
+| Operation | Scalar µs | Resident GPU µs |
+|---|---:|---:|
+| Inclusive scan | 379.60 | 39.00 |
+| Stable compaction, roughly half kept | 2,012.60 | 40.80 |
+| Stable top 8 | 2,217.70 | 106.30 |
+| MSB-first packing, widths 0 through 32 | 1,807.90 | 50.90 |
+
+## API notes
+
+Pass an offsets buffer with one end sentinel. Empty rows are legal. Scan and compact share input row offsets. Top-K returns absolute indices, greatest signed score first and earliest index on ties, for rows up to 1,024 elements. Packing uses a fixed capacity per row in multiples of four bytes. Check the returned sizes before consuming any row. A value of −1 indicates invalid bounds, width or capacity. Rebuild the embedded module with `bash src/IspcSharp.Vulkan/Shaders/build.sh`.
+
+```csharp
+using var bytes = new GpuPackedBytes(gpu, rowCount * stride, mapped: true);
+using var sizes = gpu.AllocateMapped<int>(rowCount);
+using var batch = gpu.CreateCommandList();
+batch.SegmentedPackBits(values, widths, offsets, bytes, stride, sizes);
+_ = batch.SubmitAndWait();
+var lengths = gpu.MapStorage(sizes);
+var words = gpu.MapStorage(bytes.Words);
+```
+
+Packed storage puts the first byte in the least significant byte of each uint. Existing byte buffers keep their shader layout. Mapped buffers use host-coherent memory. Borrow spans only while the device is idle, before the next submission or disposal, under exclusive access. Prefer device-local storage for repeated reads. For a separate caller-owned native destination use `DownloadNative` and keep the pointer valid until completion.
+
+`DispatchIndirect` consumes three trusted GPU-written group counts at a word offset. The producer must enforce hardware and logical limits. Independent bindings and barriers cover preceding GPU writes. Command lists retain up to 64 idle algorithm temporaries totalling up to 32 MiB per device, matching element type and exact length after completion.
+
+## Regression check
+
+[Raw process medians](StreamResults.csv) include five alternating pairs using the same harness with the previous Vulkan library and this build. Run `--gpu-submissions` and `--gpu-api` with DOTNET_TieredCompilation=0. Lower is better. Each pair of numbers below is before / after in µs.
+
+| Elements | Immediate | List | Async ×3 | Resident list |
+|---:|---:|---:|---:|---:|
+| 4,096 | 91.23 / 90.29 | 39.29 / 39.31 | 25.09 / 25.79 | 29.40 / 29.14 |
+| 131,072 | 155.07 / 153.61 | 102.96 / 102.05 | 75.55 / 75.30 | 27.26 / 27.06 |
+
+The largest increase across the 20 GPU columns was 2.8% for the small async case. It ran faster in two pairs and slower in three. The largest API increase was 1.3%. These samples cannot rule out small regressions or predict other drivers.

@@ -60,7 +60,16 @@ public sealed unsafe partial class GpuDevice
                 var buffer = buffers[i];
                 if (buffer.Storage.Mapped == 0)
                 {
-                    buffer.Dispose();
+                    if (_workspace.Count < 64 && buffer.Storage.Bytes <= IdleLimit - _workspaceBytes)
+                    {
+                        _workspace.Add(buffer);
+                        _workspaceBytes += buffer.Storage.Bytes;
+                    }
+                    else
+                    {
+                        buffer.Dispose();
+                    }
+
                     continue;
                 }
 
