@@ -55,6 +55,21 @@ internal static partial class GpuVisibility
     private const int NpcWords = 65536;
     private const int NpcData = 2048 * 9 + NpcWords + 4 * 131072;
     private static GpuDevice device;
+    private static GpuCommandList commands;
+    private static readonly GpuWorkload[] workloads = [new(), new()];
+
+    // Each sample covers one complete eight-tick cycle for the same population.
+    [UnmanagedCallersOnly(EntryPoint = "gpu_select")]
+    public static int Select(int kind, long ns)
+    {
+        if ((uint)kind > 1 || ns < 0)
+            return -1;
+        int actors = kind == 0 ? 2000 : 10000;
+        var policy = workloads[kind];
+        policy.Record(actors, policy.ChooseGpu(actors), TimeSpan.FromTicks(ns / 100));
+        return policy.ChooseGpu(actors) ? 1 : 0;
+    }
+
     private static GpuBuffer<int> players, npcs, output;
     internal static readonly int[] Masks = new int[PlayerWords];
     internal static int Available { get; private set; }
@@ -73,6 +88,10 @@ internal static partial class GpuVisibility
 #if GPU_TIMING
                 WriteTimings();
 #endif
+                commands?.Dispose();
+                commands = null;
+                foreach (var policy in workloads)
+                    policy.Reset();
                 device?.Dispose();
                 device = null;
                 priorityReady = false;
@@ -95,33 +114,20 @@ internal static partial class GpuVisibility
                 players = device.Allocate<int>(PlayerData + PlayerWords);
                 npcs = device.Allocate<int>(NpcData);
                 output = device.Allocate<int>(PlayerWords);
+                commands = device.CreateCommandList();
             }
 
             var source = new ReadOnlySpan<int>(input, length);
-#if GPU_TIMING
             if (kind == 0 && length == PlayerData && !priorityReady)
                 return -1;
+#if GPU_TIMING
             ProfileBatch(kind, source, words);
-            if (kind == 0)
-                priorityReady = true;
 #else
-            if (kind == 0)
-            {
-                if (length == PlayerData && !priorityReady)
-                    return -1;
-
-                players.Upload(source);
-                priorityReady = true;
-                PlayerMasks_Gpu(device, players, output, words * 32);
-            }
-            else
-            {
-                npcs.Upload(source);
-                NpcMasks_Gpu(device, npcs, output, words * 32, length - words);
-            }
-
-            output.Download(Masks.AsSpan(0, words));
+            Queue(commands, kind, source, words);
+            _ = commands.SubmitAndWait();
 #endif
+            if (kind == 0)
+                priorityReady = true;
             Available = words;
             Stage = kind;
             return words;
@@ -131,5 +137,15 @@ internal static partial class GpuVisibility
             Console.Error.WriteLine(e);
             return -1;
         }
+    }
+
+    private static void Queue(GpuCommandList list, int kind, ReadOnlySpan<int> source, int words)
+    {
+        list.Upload(kind == 0 ? players : npcs, source);
+        if (kind == 0)
+            PlayerMasks_Gpu(list, players, output, words * 32);
+        else
+            NpcMasks_Gpu(list, npcs, output, words * 32, source.Length - words);
+        list.Download(output, Masks, 0, 0, words);
     }
 }

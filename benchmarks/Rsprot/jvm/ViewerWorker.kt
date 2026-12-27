@@ -32,3 +32,10 @@ object ViewerWorker : ProtocolWorker, AutoCloseable {
 
     override fun close() { pool?.shutdown() }
 }
+
+// The harness also compiles against stock RSProt, without the overlay.
+interface BackendSelector {
+    val usePlayers: Boolean
+    val useNpcs: Boolean
+    fun observe(players: Long, npcs: Long)
+}

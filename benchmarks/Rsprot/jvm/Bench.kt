@@ -249,6 +249,10 @@ fun main(args: Array<String>) {
     var sampleStart = 0L
     var compileStart = 0L
     var compileTail = 0L
+    val auto = if (engine == "Auto") Class.forName("bench.GpuBatch").getField("INSTANCE").get(null)
+        as bench.BackendSelector else null
+    var playerCycle = 0L
+    var npcCycle = 0L
     repeat(warmCount + ticks.toInt()) { i ->
         if (i == maxOf(0, warmCount - 32)) compileTail = compiler?.totalCompilationTime ?: 0L
         if (i == warmCount) {
@@ -261,9 +265,19 @@ fun main(args: Array<String>) {
         val mid = System.nanoTime()
         val n = w.npcs(t, null)
         val end = System.nanoTime()
+        if (auto != null && i < warmCount) {
+            playerCycle += mid - start
+            npcCycle += end - mid
+            if (i % 8 == 7) {
+                auto.observe(playerCycle, npcCycle)
+                playerCycle = 0L
+                npcCycle = 0L
+            }
+        }
         if (i >= warm.toInt()) rows.appendLine("$engine,$group,$scenario,$i,${mid-start},${end-mid},$p,$n")
     }
     val elapsedMs = (System.nanoTime() - sampleStart) / 1_000_000
+    if (auto != null) println("selection,${auto.usePlayers},${auto.useNpcs}")
     if (compiler != null) {
         val measuredMs = compiler.totalCompilationTime - compileStart
         println("compilation,$warmCount,${compileStart - compileTail},$measuredMs,$elapsedMs")

@@ -83,10 +83,6 @@ def main():
     modes.add_argument("--gpu", action="store_true", help="Measure Vulkan round trips with CPU SIMD")
     modes.add_argument("--gpu-timing", action="store_true",
                        help="Use the separate GPU timing build for Vulkan device timestamps")
-    modes.add_argument("--gpu-batched", action="store_true",
-                       help="Use the timing build to combine upload, compute and download in one submission")
-    modes.add_argument("--gpu-pooled", action="store_true",
-                       help="Repeat the batched trial with the temporary staging reuse build")
     parser.add_argument("--warm", type=int, default=192)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--label", default="base")
@@ -96,8 +92,7 @@ def main():
         parser.error("Use modes 0–4, complete warm-up cycles and a positive repeat count")
     if not args.label.replace("-", "").isalnum() or args.cpu not in os.sched_getaffinity(0):
         parser.error("Use an alphanumeric label and an available logical CPU")
-    variant = ("pooled" if args.gpu_pooled else "batched" if args.gpu_batched else
-               "timing" if args.gpu_timing else "gpu" if args.gpu else None)
+    variant = "timing" if args.gpu_timing else "gpu" if args.gpu else None
     engine = "GPU" if variant else "IspcSharp"
     if engine == "GPU":
         args.order = "5" * 8  # GPU prepasses apply to the entire JVM.
@@ -111,10 +106,8 @@ def main():
                     "diagnostics/stages.c", "-ldl", "-o", shim], check=True)
     cp = f"{ROOT}/target/patched:{ROOT}/target/classes:" + Path("target/cp").read_text().strip()
     ticks = 8 * len(args.order) * args.repeat
-    build = {"timing": "gpu-timing", "batched": "gpu-timing", "pooled": "gpu-pooled"}
-    kernels = ROOT / "target" / build.get(variant, "aot") / "Visibility.so"
+    kernels = ROOT / "target" / ("gpu-timing" if args.gpu_timing else "aot") / "Visibility.so"
     env = dict(os.environ, KERNELS=str(kernels), WARM=str(args.warm),
-               GPU_BATCHED=str(int(args.gpu_batched or args.gpu_pooled)),
                ORDER=args.order, PROFILE=str(folder / "stages.csv"))
     cmd = ["taskset", "-c", str(args.cpu), "java", "-Xbatch", "--enable-native-access=ALL-UNNAMED",
            "-XX:ActiveProcessorCount=1", "-Dworkers=1", "-Xms1g", "-Xmx2g", f"-Dengine={engine}",

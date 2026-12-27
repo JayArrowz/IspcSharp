@@ -12,7 +12,7 @@ ENGINES = ["RSProt", "Scalar", "IspcSharp"]
 CASES = [(256, "packed"), (400, "resize"), (16, "mixed"), (25, "churn")]
 
 
-def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None):
+def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, choices=None, fork=None):
     cp = ["target/classes", (ROOT / "target/cp").read_text().strip()]
     if engine != "RSProt":
         cp.insert(0, "target/patched")
@@ -31,6 +31,14 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None):
             raise ValueError("Missing JVM compilation counters")
         telemetry.writerow([scenario, len(cpus), engine, *record[1:]])
         print(f"Compiler ms: warm tail={record[2]}, measured={record[3]}, elapsed={record[4]}", flush=True)
+    if engine == "Auto":
+        selected, = [r for r in csv.reader(lines) if r and r[0] == "selection"]
+        if len(selected) != 3 or not set(selected[1:]) <= {"true", "false"}:
+            raise ValueError("Invalid automatic selection")
+        modes = ["GPU" if flag == "true" else "SIMD" for flag in selected[1:]]
+        print(f"Auto players={modes[0]} NPCs={modes[1]}", flush=True)
+        if choices is not None:
+            choices.writerow([scenario, fork, len(cpus), *modes])
     rows = [r for r in csv.reader(lines) if r and r[0] == engine]
     if [int(r[3]) for r in rows] != list(range(warm, warm + ticks)):
         raise ValueError("Missing or unordered timed samples")
@@ -45,14 +53,17 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None):
 def run(args):
     name = "gpu" if args.gpu else "benchmark"
     dest = ROOT / "target" / (f"{name}-{args.scenario}" if args.scenario else name)
-    engines = ["RSProt", "IspcSharp", "GPU"] if args.gpu else ENGINES
+    engines = ["RSProt", "IspcSharp", "GPU", "Auto"] if args.gpu else ENGINES
     dest.mkdir(parents=True, exist_ok=True)
     cases = CASES[:2] if args.crowds else CASES
     if args.scenario:
         cases = [case for case in cases if case[1] == args.scenario]
     with (open(dest / "results.csv", "w") as times,
           open(dest / "density.csv", "w") as counts,
+          open(dest / "selection.csv", "w") as routes,
           open(dest / "compilation.csv", "w") as compilers):
+        choices = csv.writer(routes, lineterminator="\n")
+        choices.writerow("scenario fork workers players npcs".split())
         telemetry = csv.writer(compilers, lineterminator="\n")
         telemetry.writerow("scenario workers engine warm_ticks warm_tail_compile_ms measured_compile_ms measured_wall_ms".split())
         samples = csv.writer(times, lineterminator="\n")
@@ -70,8 +81,9 @@ def run(args):
                 for n, engine in order:
                     print(f"Fork {fork} {scenario} workers={n} {engine}", flush=True)
                     folder = dest / str(n) / engine
-                    rows, stats = trial(folder, args.cpus[:n], engine, group, scenario, warm, args.ticks, telemetry)
+                    rows, stats = trial(folder, args.cpus[:n], engine, group, scenario, warm, args.ticks, telemetry, choices, fork)
                     compilers.flush()
+                    routes.flush()
                     results[n, engine] = (folder, rows, stats)
                 stock, reference, stats = results[min(args.workers), "RSProt"]
                 for (n, engine), (folder, rows, observed) in results.items():
@@ -102,7 +114,7 @@ def main():
     parser.add_argument("--ticks", type=int, default=int(os.getenv("TICKS", 64)))
     parser.add_argument("--runs", type=int, default=int(os.getenv("RUNS", 2)))
     parser.add_argument("--gpu", action="store_true",
-                        help="Compare stock, CPU SIMD and hardware Vulkan visibility plus CPU SIMD")
+                        help="Compare stock, CPU SIMD, forced hardware Vulkan and automatic selection")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--crowds", action="store_true")
     selection.add_argument("--scenario", choices=[name for _, name in CASES],

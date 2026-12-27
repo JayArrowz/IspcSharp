@@ -37,7 +37,7 @@ with open(args.csv_path, newline="") as source:
         samples[case, workers, row["engine"]].append((p, n, p + n))
 
 if any(key[2] == "GPU" for key in samples):
-    engines = ("RSProt", "IspcSharp", "GPU")
+    engines = ("RSProt", "IspcSharp", "GPU", "Auto")
 counts = sorted(args.workers or {key[1] for key in samples})
 expected = {(n, engine) for n in counts for engine in engines}
 for tick, present in seen.items():
@@ -62,13 +62,15 @@ if args.forks is not None:
             if len(ids) != args.ticks or not ids or ids[-1] - ids[0] + 1 != args.ticks:
                 raise ValueError(f"Missing ticks for {case} fork {fork}")
 
+
 def timings(stage):
     rank = math.ceil(.95 * len(stage)) - 1
     return statistics.median(stage), sorted(stage)[rank]
 
 
 def gpu_table(count):
-    print("| Workload | Stage | Stock | Stock p95 | SIMD | SIMD p95 | GPU | GPU p95 | GPU vs SIMD | GPU vs stock |")
+    print("Times are median / p95 in milliseconds. Ratios compare medians.\n")
+    print("| Workload | Stage | Stock | SIMD | GPU | Auto | GPU vs SIMD | SIMD vs stock | GPU vs stock | Auto vs stock |")
     print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for case in cases:
         for i, stage in enumerate(("Players", "NPCs", "Combined")):
@@ -76,10 +78,11 @@ def gpu_table(count):
             medians = []
             for engine in engines:
                 median, p95 = timings([tick[i] for tick in samples[case, count, engine]])
-                cells.extend((f"{median:.3f}", f"{p95:.3f}"))
+                cells.append(f"{median:.3f} / {p95:.3f}")
                 medians.append(median)
-            stock, simd, gpu = medians
-            cells.extend((f"{simd / gpu:.2f}×", f"{stock / gpu:.2f}×"))
+            stock, simd, gpu, auto = medians
+            cells.extend((f"{simd / gpu:.2f}×", f"{stock / simd:.2f}×",
+                          f"{stock / gpu:.2f}×", f"{stock / auto:.2f}×"))
             print("| " + " | ".join(cells) + " |")
     print()
 

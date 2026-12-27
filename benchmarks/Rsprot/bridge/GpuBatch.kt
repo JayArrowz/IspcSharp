@@ -11,7 +11,26 @@ import net.rsprot.protocol.internal.game.outgoing.info.CoordGrid
 // Protocol thread only. One persistent host block feeds both device buffers.
 // Never pin the JVM heap across a Vulkan fence. The masks stay in native
 // memory until all viewer jobs join. See native/GpuVisibility.cs for layout.
-internal object GpuBatch {
+internal object GpuBatch : BackendSelector {
+    override var usePlayers = false
+        private set
+    override var useNpcs = false
+        private set
+    private val select by lazy {
+        Linker.nativeLinker().downcallHandle(Batch.lib.find("gpu_select").orElseThrow(),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG))
+    }
+
+    override fun observe(players: Long, npcs: Long) {
+        fun choose(kind: Int, elapsed: Long): Boolean {
+            val result = select.invokeExact(kind, elapsed) as Int
+            check(result in 0..1)
+            return result == 1
+        }
+        usePlayers = choose(0, players)
+        useNpcs = choose(1, npcs)
+    }
+
     private const val SLOTS = Batch.SLOTS
     private const val VIEWS = SLOTS * 9
     private const val PLAYER_DATA = SLOTS * 4 + VIEWS

@@ -122,7 +122,7 @@ patch("PlayerInfoProtocol", [
         bench.Batch.beginPlayers()
         for (i in 1 until PROTOCOL_CAPACITY) {
             val info = getPlayerInfo(i)
-            if (bench.Batch.gpu) info?.prepareGpuView()
+            if (bench.Batch.gpuPlayers) info?.prepareGpuView()
             bench.Batch.snapshot(i, info, worldEntityIndices[i],
                 lowResolutionPositionRepository.getBuffer(i))
         }
@@ -142,7 +142,7 @@ patch("PlayerInfo", [
     }"""),
     # GPU visibility needs this tick's radius before dispatch. Resize exactly once.
     ("        avatar.resize(highResolutionCount)\n        val worldEntityInfo =",
-     "        if (!bench.Batch.gpu) avatar.resize(highResolutionCount)\n        val worldEntityInfo ="),
+     "        if (!bench.Batch.gpuPlayers) avatar.resize(highResolutionCount)\n        val worldEntityInfo ="),
     ("        val bitBuf = buffer.toBitBuf()", """        val bitBuf = bench.Batch.scratch.bits
         if (bench.Batch.rootOnly) {
             bench.Batch.plan(this, worldEntityInfo.rootBuildArea, highResolutionPlayers, lowResolutionCount,
@@ -211,7 +211,7 @@ patch("PlayerInfo", [
 patch("NpcInfoProtocol", [
     ("        prepareBitcodes()\n        putBitcodes()", """        prepareBitcodes()
         bench.Zones.begin()
-        if (bench.Batch.gpu) {
+        if (bench.Batch.gpuNpcs) {
             bench.GpuBatch.beginNpcs()
             for (i in 1..<PROTOCOL_CAPACITY) npcInfoRepository.getOrNull(i)?.prepareGpuView()
             bench.GpuBatch.npcs()
@@ -322,7 +322,7 @@ patch("NpcInfo", [
                         normalPriorityTopKArray.size == 0) details.lowPriorityCap + details.normalPrioritySoftCap else 0
                     val zone = bench.Batch.zone(center, worldEntityInfo.rootBuildArea, renderDistance,
                         npcs, repository, cap, AVATAR_NORMAL_PRIORITY_FLAG, localPlayerIndex, gpuCursor)
-                    if (bench.Batch.gpu) gpuCursor += (zone.count + 31) ushr 5
+                    if (bench.Batch.gpuNpcs) gpuCursor += (zone.count + 31) ushr 5
                     val preselected = bench.Batch.scratch.result[8]
                     if (preselected > 0) {
                         val slots = bench.Batch.scratch.result

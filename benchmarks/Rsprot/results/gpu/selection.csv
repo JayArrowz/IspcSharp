@@ -1,0 +1,17 @@
+scenario,fork,workers,players,npcs
+packed,1,1,SIMD,SIMD
+packed,1,4,SIMD,SIMD
+resize,1,1,SIMD,SIMD
+resize,1,4,SIMD,SIMD
+mixed,1,1,SIMD,SIMD
+mixed,1,4,SIMD,SIMD
+churn,1,1,GPU,SIMD
+churn,1,4,SIMD,SIMD
+packed,2,4,SIMD,SIMD
+packed,2,1,SIMD,SIMD
+resize,2,4,SIMD,SIMD
+resize,2,1,SIMD,SIMD
+mixed,2,4,SIMD,SIMD
+mixed,2,1,SIMD,SIMD
+churn,2,4,GPU,SIMD
+churn,2,1,GPU,SIMD
