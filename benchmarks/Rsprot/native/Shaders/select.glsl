@@ -20,7 +20,7 @@ void selectMembers(uint v, uint count) {
     uint n=min(total.x,1024u);
     for(uint zone=0;zone<49;zone++) {
         uint start=offsets[zone], end=min(n,offsets[zone+1]);
-        for(uint i=start+lane;i<end;i+=128) {
+        for(uint i=start+lane;i<end;i+=ISPC_GROUP_SIZE) {
             uint id=uint(d[cells[zone]+i-start]), a=actor(id);
             bool hit=inRange(v,a,max(d[a+3],d[v+7]));
             uint rank=p.first==1 ? 0 : state[row+id];
@@ -28,14 +28,14 @@ void selectMembers(uint v, uint count) {
         }
     }
     barrier();
-    uint step=(n+127)/128, lo=lane*step, hi=min(lo+step,n);
+    uint step=(n+ISPC_GROUP_SIZE-1)/ISPC_GROUP_SIZE, lo=lane*step, hi=min(lo+step,n);
     uint matches=0;
     for(uint i=lo;i<hi;i++) matches+=uint(candidates[i]!=0xffffffffu);
     uint at=prefix(uvec4(matches,0,0,0),total).x;
     for(uint i=lo;i<hi;i++) if(candidates[i]!=0xffffffffu) compacted[at++]=candidates[i];
     barrier();
     uint used=min(total.x,149u);
-    for(uint i=lane;i<used;i+=128) chosen[i]=compacted[i];
+    for(uint i=lane;i<used;i+=ISPC_GROUP_SIZE) chosen[i]=compacted[i];
     if(total.x>149) {
         uint limit=total.x;
         uvec4 w=uvec4(0);
@@ -50,7 +50,7 @@ void selectMembers(uint v, uint count) {
             if(compacted[i]>=65536 && pos.y<total.x) chosen[slots[pos.y++]]=compacted[i];
     }
     barrier();
-    for(uint i=lane;i<used;i+=128) {
+    for(uint i=lane;i<used;i+=ISPC_GROUP_SIZE) {
         uint e=chosen[i], id=e&65535;
         if(e>=65536 && uint(d[v+8])!=p.first && d[actor(id)+4]==0) {
             keep[(e>>16)-1]=1;
@@ -58,14 +58,15 @@ void selectMembers(uint v, uint count) {
         }
     }
     barrier();
-    for(uint i=lane;i<processed;i+=128) items[i]=keep[i]!=0 ? prior[i] : 65535;
+    for(uint i=lane;i<processed;i+=ISPC_GROUP_SIZE) items[i]=keep[i]!=0 ? prior[i] : 65535;
+    const uint block=(149u+ISPC_GROUP_SIZE-1u)/ISPC_GROUP_SIZE;
     uint adds=0;
-    for(uint i=2*lane;i<min(2*lane+2,used);i++) {
+    for(uint i=block*lane;i<min(block*lane+block,used);i++) {
         uint e=chosen[i];
         if(e<65536 || keep[(e>>16)-1]==0) adds++;
     }
     uint dest=processed+prefix(uvec4(adds,0,0,0),total).x;
-    for(uint i=2*lane;i<min(2*lane+2,used);i++) {
+    for(uint i=block*lane;i<min(block*lane+block,used);i++) {
         uint e=chosen[i];
         if(e<65536 || keep[(e>>16)-1]==0) items[dest++]=e&65535;
     }

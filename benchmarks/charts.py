@@ -1,7 +1,9 @@
 """Render the published timing and speedup tables as standalone SVGs using Python 3."""
+import csv
 from html import escape
 from math import ceil
 from pathlib import Path
+from statistics import median
 
 ROOT = Path(__file__).resolve().parent
 REPORT = ROOT / "Rsprot" / "README.md"
@@ -161,6 +163,38 @@ def update_timings():
     chart.save(dest / "stages-ms.svg")
 
 
+def resident_counters():
+    dest = REPORT.parent / "results/resident"
+    with (dest / "counters.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    metrics = [("SMActive", "SM activity"), ("Warps", "Compute warp slots"), ("Issue", "Instruction issue"),
+               ("ALU", "ALU pipe throughput"), ("PCIeWrite", "PCIe writes"), ("VRAM", "VRAM throughput")]
+    chart = Chart("Joint GPU execution  ·  all 12,000 actors changing",
+                  "Medians from 64 Vulkan intervals on an RTX 3080. Top bars show the previous build, "
+                  "bottom bars the current build. Percentages describe distinct hardware counters.", 445)
+    chart.text(24, 66, "RTX 3080   /   1 CPU worker   /   64 measured ticks   /   device-wide sampling at 50 kHz", 16, MUTED)
+    for tick in range(0, 101, 20):
+        x = 232 + 6.4 * tick
+        chart.guide(x, 135, 422)
+        chart.text(x, 126, f"{tick}%", 14, MUTED, anchor="middle")
+    for i, (key, name) in enumerate(metrics):
+        chart.text(24, 163 + i * 49, name, 17, bold=True)
+    for run, color, dy, label, left in [("previous", SCALAR, -9, "Previous", 24),
+                                       ("current", SIMD, 9, "Current", 298)]:
+        ticks = [r for r in rows if r["build"] == run]
+        if [int(r["tick"]) for r in ticks] != list(range(64)):
+            raise ValueError(f"Incomplete {run} trace")
+        ms = median(float(r["us"]) for r in ticks) / 1000
+        chart.bar(left, 94, 21, color)
+        chart.text(left + 30, 100, f"{label} GPU time   {ms:.3f} ms", 17, color, True)
+        for i, (key, _) in enumerate(metrics):
+            value = median(float(r[key]) for r in ticks)
+            y = 157 + i * 49 + dy
+            chart.bar(232, y, value * 6.4, color, 13)
+            chart.text(232 + value * 6.4 + 8, y + 5, f"{value:.1f}%", 15, INK, run == "current")
+    chart.save(dest / "counters.svg")
+
+
 def gpu_chart(label="GPU"):
     report = REPORT.with_name(f"{label}.md")
     values = {}
@@ -224,6 +258,7 @@ def scalar_chart(title, values, left, path):
 if __name__ == "__main__":
     protocol()
     update_timings()
+    resident_counters()
     gpu_chart()
     gpu_chart("Pipeline")
     gpu_chart("Resident")

@@ -1,0 +1,9 @@
+build,fork,scenario,workers,engine,warm_ticks,warm_tail_compile_ms,measured_compile_ms,measured_wall_ms
+before,1,full,4,ResidentSerial,768,0,32,1705
+after,1,full,4,ResidentSerial,768,11,8,1340
+after,2,full,4,ResidentSerial,768,11,8,1374
+before,2,full,4,ResidentSerial,768,0,9,1611
+before,3,full,4,ResidentSerial,768,0,9,1433
+after,3,full,4,ResidentSerial,768,11,8,1332
+after,4,full,4,ResidentSerial,768,11,8,1195
+before,4,full,4,ResidentSerial,768,0,15,1567

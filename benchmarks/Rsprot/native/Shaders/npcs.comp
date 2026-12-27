@@ -4,7 +4,7 @@
 
 // Persistent row contains reverse membership (one-based position for each
 // NPC), followed by the ordered list size and up to 149 previous IDs.
-#define row (gl_WorkGroupID.x*10150u)
+#define row (viewerIndex*10150u)
 #define actor(id) (24576u+12u*(id))
 shared uint candidates[1024], chosen[149], prior[149], keep[149];
 shared uint items[298];
@@ -21,14 +21,14 @@ void main() {
 #else
     uint count=p.first!=0 ? 0 : state[row+10000];
 #endif
-    for(uint i=lane;i<count;i+=128) {
+    for(uint i=lane;i<count;i+=ISPC_GROUP_SIZE) {
         prior[i]=state[row+10001+i];
         keep[i]=0;
     }
 #ifdef RESIDENT
     selectMembers(v,count);
 #else
-    for(uint i=lane;i<n;i+=128) {
+    for(uint i=lane;i<n;i+=ISPC_GROUP_SIZE) {
         uint id=uint(d[uint(d[v+9])+i]), a=actor(id);
         bool hit=inRange(v,a,max(d[a+3],d[v+7]));
         uint rank=p.first!=0 ? 0 : state[row+id];
@@ -64,13 +64,14 @@ void main() {
     }
     barrier();
 #endif
-    for(uint i=lane;i<count;i+=128) state[row+prior[i]]=0;
+    for(uint i=lane;i<count;i+=ISPC_GROUP_SIZE) state[row+prior[i]]=0;
     memoryBarrierBuffer();
     barrier();
-    // Each lane encodes a consecutive triple. Offsets are computed before
+    // Each lane encodes a consecutive tile. Offsets are computed before
     // writing so movement, 48-bit additions and masks can share boundaries.
     uvec4 size=uvec4(0);
-    uint start=lane*3, end=min(start+3,itemCount);
+    const uint tile=(298u+ISPC_GROUP_SIZE-1u)/ISPC_GROUP_SIZE;
+    uint start=lane*tile, end=min(start+tile,itemCount);
     for(uint i=start;i<end;i++) {
         uint id=items[i];
         if(id==65535) { size.x+=3; continue; }

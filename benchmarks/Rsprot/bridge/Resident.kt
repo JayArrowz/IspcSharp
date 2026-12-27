@@ -14,7 +14,11 @@ import net.rsprot.protocol.game.outgoing.info.npcinfo.NpcAvatar
 internal object Resident {
     const val VIEWERS = 2000
     const val NPCS = 10000
-    private const val STRIDE = 41024L
+    // Match the two regions in packet.glsl. Reading counts and lists in
+    // viewer order no longer touches a fresh 40 KiB row for every header.
+    private const val HEADER = 1024L
+    private const val STRIDE = 40064L
+    private const val PAYLOAD = HEADER * VIEWERS
     val joint = System.getProperty("engine") == "Resident"
     private val call = Linker.nativeLinker().downcallHandle(Batch.lib.find("resident").orElseThrow(),
         FunctionDescriptor.of(ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT))
@@ -27,31 +31,44 @@ internal object Resident {
     private class Changes(val capacity: Int, val phase: Int) {
         private val slots = IntArray(capacity)
         private val stamp = IntArray(capacity)
+        private val flags = IntArray(capacity)
+        private val hits = IntArray(capacity)
         private var epoch = 0
         private var memory = MemorySegment.NULL
         var size = 0
             private set
 
+        fun close() { memory = MemorySegment.NULL }
+
         fun begin() {
             size = 0
-            epoch++
-            memory = address(phase).reinterpret(capacity * 32L)
+            if (++epoch == 0) {
+                stamp.fill(0)
+                epoch = 1
+            }
+            // A mapped allocation stays at a fixed address until close().
+            if (memory.address() == 0L) memory = address(phase).reinterpret(capacity * 32L)
         }
 
         fun put(id: Int, flag: Int, field: Int, value: Int) {
             if (stamp[id] != epoch) {
                 stamp[id] = epoch
                 slots[id] = size++
-                memory.setAtIndex(JAVA_LONG, slots[id] * 4L, id.toLong())
+                flags[id] = flag
+                hits[id] = 0
+                memory.setAtIndex(JAVA_LONG, slots[id] * 4L, (flag.toLong() shl 32) or id.toLong())
+            } else if ((flags[id] or flag) != flags[id]) {
+                flags[id] = flags[id] or flag
+                memory.setAtIndex(JAVA_INT, slots[id] * 8L + 1, flags[id])
             }
+            // Keep read/modify/write on the heap. Never read back mapped input.
             val offset = slots[id] * 8L
-            memory.setAtIndex(JAVA_INT, offset + 1, memory.getAtIndex(JAVA_INT, offset + 1) or flag)
-            val previous = memory.getAtIndex(JAVA_INT, offset + field)
             val merged = when (flag) {
-                16 -> (previous and -256) or (value and 255)
-                128 -> (previous and 255) or value
+                16 -> (hits[id] and -256) or (value and 255)
+                128 -> (hits[id] and 255) or value
                 else -> value
             }
+            if (field == 6) hits[id] = merged
             memory.setAtIndex(JAVA_INT, offset + field, merged)
         }
     }
@@ -65,19 +82,19 @@ internal object Resident {
         fun bind(segment: MemorySegment) {
             if (memory.address() == segment.address()) return
             check(memory.address() == 0L)
-            memory = segment.reinterpret(STRIDE * VIEWERS)
+            memory = segment.reinterpret(PAYLOAD + STRIDE * VIEWERS)
             for (i in views.indices) {
-                val view = memory.asSlice(i * STRIDE + 1024, 40000).asByteBuffer()
+                val view = memory.asSlice(PAYLOAD + i * STRIDE, 40000).asByteBuffer()
                 views[i] = Unpooled.wrappedBuffer(view).asReadOnly()
             }
         }
         fun packet(id: Int): ByteBuf {
-            val length = memory.get(JAVA_INT, (id - 1) * STRIDE)
+            val length = memory.get(JAVA_INT, (id - 1) * HEADER)
             check(length in 0..40000) { "Packet capacity exceeded for viewer $id" }
             return checkNotNull(views[id - 1]).setIndex(0, length).retain()
         }
         fun members(id: Int, target: ShortArray): Int {
-            val at = (id - 1) * STRIDE
+            val at = (id - 1) * HEADER
             val n = memory.get(JAVA_INT, at + 4)
             check(n in 0..508 && n <= target.size)
             MemorySegment.copy(memory, JAVA_SHORT, at + 8, target, 0, n)
@@ -86,6 +103,8 @@ internal object Resident {
         fun close() {
             checkIdle()
             for (view in views) view?.release()
+            views.fill(null)
+            memory = MemorySegment.NULL
         }
     }
 
@@ -153,6 +172,8 @@ internal object Resident {
     fun members(phase: Int, id: Int, target: ShortArray) = rows[phase].members(id, target)
     fun close() {
         rows.forEach { it.close() }
+        changes.forEach { it.close() }
+        ready = false
         val ptr = call.invokeExact(-1, 0, 0) as MemorySegment
         check(ptr.address() == 0L)
     }

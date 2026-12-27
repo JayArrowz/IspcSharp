@@ -2,9 +2,9 @@
 
 **2,000 players · 10,000 NPCs · RSProt 243 desktop · Ryzen 9 5900X · RTX 3080 · Linux x64**
 
-**The fastest median with all 12,000 actors changing was 2.618 ms** using four workers and separate submissions. That compares with 48.716 ms for stock, 18.547 ms for SIMD and 11.504 ms for the previous GPU pipeline. One worker with separate submissions gave a lower p95 of **3.352 ms**. The fastest individual full tick in either resident mode took **2.359 ms**. No measured update reached 1 ms.
+With all 12,000 actors moving and speaking, **joint GPU submission with four workers** produced all 4,000 packets in **2.175 ms** at the median. With the same worker count, stock RSProt took **50.866 ms** and CPU SIMD took **20.590 ms**. That gives a **23.39×** speedup over stock. The same configuration had the lowest p95 at **2.707 ms**.
 
-Across the five workloads, joint submissions beat the previous pipeline by **2.25–4.08×** with one worker and **2.91–4.28×** with four. The biggest gain came from changing the work performed on each side of the bridge. Combining submissions alone had mixed results. It improved the median in five of ten comparisons and raised p95 in five. For Full, separate submissions had a lower median and p95 at both worker counts.
+**All 20 combinations of workload, submission mode and worker count improved at both median and p95** compared with the previous resident build. The joint GPU commands took **0.685 ms** at the Full median and **0.711 ms** at p95 in a separate Vulkan profile. The complete Full update still exceeded 1 ms. [Regression checks](#correctness-and-regression-checks) · [Hardware counters](#hardware-counters) · [JVM profile](#jvm-publication)
 
 ![GPU speedups over CPU SIMD with one and four workers. Individual stages use separate GPU submissions and combined results use a joint submission.](results/resident/speedup.svg)
 
@@ -17,7 +17,7 @@ Each tick starts with actor mutations and ends after the 2,000 player and 2,000 
 | Stock | Unmodified RSProt JAR |
 | SIMD | Existing IspcSharp AVX2 implementation with CPU packet generation |
 | Pipeline | [Previous GPU implementation](Pipeline.md) rerun here with JVM snapshots, shared mask templates and a copy into Netty |
-| Serial | New resident implementation with separate player and NPC submissions and waits |
+| Serial | Resident implementation with separate player and NPC submissions and waits |
 | Joint | Same resident implementation with a single submission and wait for both packets |
 
 **Serial** describes GPU scheduling. The protocol workers still run with the indicated CPU budget. **Joint** performs the NPC mutations before GPU submission. Splitting it at the original JVM method boundary would attribute most NPC work to players. The dashes mark unavailable timings. Each speedup is the reference median divided by **Serial** for player and NPC rows or **Joint** for combined rows. Higher than 1× favours the new implementation.
@@ -36,41 +36,41 @@ Each timing is **median / p95 in milliseconds** for all viewers. Combined times 
 
 | Workload | Stage | Stock | SIMD | Pipeline | Serial | Joint | Resident vs SIMD | Resident vs stock | Resident vs Pipeline |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Packed | Players | 72.430 / 76.098 | 21.843 / 22.886 | 4.873 / 5.990 | 1.593 / 1.973 | — | 13.71× | 45.46× | 3.06× |
-| Packed | NPCs | 29.316 / 30.498 | 3.417 / 3.644 | 3.206 / 4.071 | 0.860 / 1.216 | — | 3.98× | 34.10× | 3.73× |
-| Packed | Combined | 101.613 / 106.047 | 25.210 / 26.711 | 8.119 / 10.627 | 2.471 / 3.255 | 2.304 / 2.865 | 10.94× | 44.10× | 3.52× |
-| Resize | Players | 98.694 / 104.125 | 32.650 / 34.575 | 4.757 / 5.896 | 1.515 / 1.920 | — | 21.55× | 65.14× | 3.14× |
-| Resize | NPCs | 33.493 / 34.158 | 4.542 / 4.766 | 3.084 / 3.365 | 0.887 / 1.383 | — | 5.12× | 37.77× | 3.48× |
-| Resize | Combined | 132.272 / 137.965 | 37.201 / 39.586 | 7.876 / 9.151 | 2.407 / 3.035 | 2.206 / 2.722 | 16.87× | 59.97× | 3.57× |
-| Mixed | Players | 40.381 / 41.893 | 3.883 / 4.305 | 1.569 / 1.933 | 0.827 / 1.041 | — | 4.69× | 48.82× | 1.90× |
-| Mixed | NPCs | 20.599 / 22.861 | 2.971 / 3.324 | 2.167 / 2.828 | 0.771 / 0.959 | — | 3.85× | 26.71× | 2.81× |
-| Mixed | Combined | 60.953 / 64.640 | 6.826 / 7.572 | 3.767 / 4.688 | 1.605 / 2.024 | 1.677 / 1.993 | 4.07× | 36.35× | 2.25× |
-| Churn | Players | 69.543 / 73.914 | 13.572 / 14.285 | 3.810 / 6.478 | 1.048 / 1.255 | — | 12.95× | 66.37× | 3.64× |
-| Churn | NPCs | 47.356 / 48.876 | 10.977 / 11.870 | 4.246 / 5.982 | 0.920 / 1.230 | — | 11.94× | 51.49× | 4.62× |
-| Churn | Combined | 116.758 / 122.037 | 24.529 / 26.121 | 8.102 / 11.905 | 1.968 / 2.454 | 1.985 / 2.550 | 12.36× | 58.81× | 4.08× |
-| Full | Players | 81.273 / 83.444 | 24.870 / 25.584 | 5.640 / 6.423 | 1.658 / 1.899 | — | 15.00× | 49.03× | 3.40× |
-| Full | NPCs | 38.802 / 40.155 | 10.017 / 11.473 | 5.067 / 6.644 | 1.021 / 1.372 | — | 9.81× | 38.01× | 4.96× |
-| Full | Combined | 120.132 / 124.076 | 34.935 / 37.091 | 10.823 / 12.745 | 2.695 / 3.352 | 2.747 / 3.723 | 12.72× | 43.73× | 3.94× |
+| Packed | Players | 76.290 / 85.518 | 22.336 / 23.962 | 4.871 / 6.553 | 1.225 / 1.579 | — | 18.24× | 62.28× | 3.98× |
+| Packed | NPCs | 30.059 / 31.152 | 3.463 / 3.802 | 3.158 / 3.484 | 0.747 / 1.243 | — | 4.64× | 40.24× | 4.23× |
+| Packed | Combined | 106.213 / 116.414 | 25.776 / 27.561 | 8.065 / 10.024 | 2.011 / 2.748 | 1.874 / 2.400 | 13.75× | 56.68× | 4.30× |
+| Resize | Players | 105.014 / 113.172 | 35.283 / 37.807 | 4.924 / 6.408 | 1.337 / 1.582 | — | 26.40× | 78.56× | 3.68× |
+| Resize | NPCs | 34.503 / 36.967 | 4.704 / 5.399 | 3.090 / 3.745 | 0.741 / 1.139 | — | 6.35× | 46.56× | 4.17× |
+| Resize | Combined | 139.775 / 149.400 | 39.970 / 42.930 | 8.051 / 10.178 | 2.083 / 2.637 | 2.043 / 2.556 | 19.56× | 68.41× | 3.94× |
+| Mixed | Players | 41.883 / 53.718 | 4.328 / 4.808 | 1.771 / 2.215 | 0.750 / 0.941 | — | 5.77× | 55.85× | 2.36× |
+| Mixed | NPCs | 21.073 / 29.032 | 3.285 / 3.699 | 2.536 / 3.248 | 0.727 / 1.046 | — | 4.52× | 29.00× | 3.49× |
+| Mixed | Combined | 63.234 / 75.053 | 7.643 / 8.441 | 4.344 / 5.404 | 1.483 / 2.034 | 1.419 / 1.789 | 5.39× | 44.57× | 3.06× |
+| Churn | Players | 73.202 / 95.960 | 14.948 / 15.953 | 4.238 / 5.863 | 0.941 / 1.301 | — | 15.89× | 77.81× | 4.50× |
+| Churn | NPCs | 48.970 / 76.800 | 11.935 / 13.388 | 4.347 / 5.709 | 0.908 / 1.279 | — | 13.15× | 53.94× | 4.79× |
+| Churn | Combined | 122.333 / 168.196 | 26.992 / 29.533 | 8.700 / 10.605 | 1.874 / 2.393 | 1.748 / 2.259 | 15.44× | 69.99× | 4.98× |
+| Full | Players | 86.913 / 110.341 | 26.274 / 27.522 | 5.590 / 6.845 | 1.404 / 1.948 | — | 18.72× | 61.92× | 3.98× |
+| Full | NPCs | 39.619 / 59.014 | 10.520 / 13.355 | 5.025 / 7.904 | 0.977 / 1.433 | — | 10.77× | 40.54× | 5.14× |
+| Full | Combined | 126.385 / 161.214 | 36.884 / 41.574 | 10.757 / 13.836 | 2.410 / 3.219 | 2.187 / 3.026 | 16.86× | 57.78× | 4.92× |
 
 ## Parallel (4 workers)
 
 | Workload | Stage | Stock | SIMD | Pipeline | Serial | Joint | Resident vs SIMD | Resident vs stock | Resident vs Pipeline |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Packed | Players | 26.268 / 28.875 | 8.374 / 8.972 | 4.256 / 5.616 | 1.537 / 2.228 | — | 5.45× | 17.09× | 2.77× |
-| Packed | NPCs | 8.281 / 10.753 | 2.475 / 2.736 | 3.955 / 8.495 | 0.914 / 2.072 | — | 2.71× | 9.06× | 4.33× |
-| Packed | Combined | 34.720 / 38.882 | 10.865 / 11.753 | 8.230 / 14.315 | 2.449 / 4.085 | 2.294 / 5.430 | 4.74× | 15.14× | 3.59× |
-| Resize | Players | 30.847 / 33.199 | 11.553 / 14.739 | 4.584 / 7.017 | 1.424 / 2.057 | — | 8.11× | 21.66× | 3.22× |
-| Resize | NPCs | 9.565 / 10.199 | 3.090 / 3.639 | 3.989 / 11.462 | 0.905 / 2.813 | — | 3.41× | 10.56× | 4.41× |
-| Resize | Combined | 40.611 / 43.267 | 14.642 / 18.116 | 8.592 / 19.670 | 2.339 / 4.266 | 2.346 / 3.660 | 6.24× | 17.31× | 3.66× |
-| Mixed | Players | 18.311 / 18.976 | 1.953 / 2.324 | 1.965 / 3.146 | 0.950 / 1.535 | — | 2.06× | 19.28× | 2.07× |
-| Mixed | NPCs | 7.226 / 9.561 | 2.561 / 3.620 | 3.378 / 4.326 | 0.983 / 2.076 | — | 2.60× | 7.35× | 3.44× |
-| Mixed | Combined | 25.448 / 28.202 | 4.580 / 5.799 | 5.407 / 7.648 | 1.935 / 3.282 | 1.859 / 3.791 | 2.46× | 13.69× | 2.91× |
-| Churn | Players | 23.686 / 26.294 | 6.324 / 6.925 | 3.564 / 4.895 | 1.291 / 1.971 | — | 4.90× | 18.34× | 2.76× |
-| Churn | NPCs | 14.929 / 19.196 | 6.943 / 8.815 | 5.833 / 6.708 | 1.370 / 2.213 | — | 5.07× | 10.90× | 4.26× |
-| Churn | Combined | 38.270 / 45.380 | 13.325 / 16.603 | 9.451 / 11.375 | 2.676 / 4.411 | 2.541 / 3.847 | 5.24× | 15.06× | 3.72× |
-| Full | Players | 32.165 / 34.499 | 10.810 / 12.103 | 4.977 / 6.579 | 1.532 / 2.202 | — | 7.06× | 21.00× | 3.25× |
-| Full | NPCs | 16.582 / 19.698 | 7.772 / 9.438 | 6.307 / 13.503 | 1.088 / 2.083 | — | 7.14× | 15.24× | 5.80× |
-| Full | Combined | 48.716 / 55.499 | 18.547 / 23.904 | 11.504 / 27.906 | 2.618 / 4.049 | 2.688 / 4.806 | 6.90× | 18.12× | 4.28× |
+| Packed | Players | 26.768 / 36.469 | 9.049 / 11.221 | 4.314 / 6.593 | 1.132 / 1.493 | — | 8.00× | 23.66× | 3.81× |
+| Packed | NPCs | 8.604 / 13.474 | 2.555 / 3.105 | 3.809 / 4.933 | 0.835 / 1.519 | — | 3.06× | 10.30× | 4.56× |
+| Packed | Combined | 35.706 / 48.441 | 11.805 / 14.054 | 8.262 / 13.956 | 1.974 / 2.888 | 1.813 / 2.373 | 6.51× | 19.70× | 4.56× |
+| Resize | Players | 33.579 / 39.008 | 12.192 / 13.862 | 4.620 / 6.365 | 1.265 / 1.485 | — | 9.64× | 26.55× | 3.65× |
+| Resize | NPCs | 10.016 / 11.563 | 3.044 / 3.604 | 3.949 / 5.957 | 0.805 / 1.335 | — | 3.78× | 12.44× | 4.91× |
+| Resize | Combined | 43.625 / 49.147 | 15.275 / 17.143 | 8.689 / 15.448 | 2.058 / 2.837 | 2.002 / 2.467 | 7.63× | 21.80× | 4.34× |
+| Mixed | Players | 19.266 / 29.354 | 2.280 / 2.813 | 2.322 / 4.039 | 0.747 / 1.006 | — | 3.05× | 25.78× | 3.11× |
+| Mixed | NPCs | 8.187 / 14.175 | 2.838 / 3.772 | 3.532 / 4.650 | 0.831 / 1.350 | — | 3.42× | 9.85× | 4.25× |
+| Mixed | Combined | 27.314 / 42.866 | 5.151 / 6.334 | 5.902 / 8.509 | 1.582 / 2.306 | 1.641 / 2.198 | 3.14× | 16.64× | 3.60× |
+| Churn | Players | 30.803 / 38.556 | 6.845 / 8.230 | 3.788 / 5.395 | 1.122 / 1.533 | — | 6.10× | 27.46× | 3.38× |
+| Churn | NPCs | 20.644 / 25.448 | 8.364 / 10.869 | 5.710 / 7.299 | 1.398 / 1.890 | — | 5.98× | 14.77× | 4.09× |
+| Churn | Combined | 51.514 / 62.585 | 15.306 / 19.424 | 9.434 / 13.882 | 2.570 / 3.356 | 2.388 / 2.981 | 6.41× | 21.57× | 3.95× |
+| Full | Players | 34.080 / 37.056 | 11.217 / 13.622 | 5.314 / 8.318 | 1.228 / 2.295 | — | 9.14× | 27.76× | 4.33× |
+| Full | NPCs | 16.611 / 19.225 | 9.201 / 19.638 | 6.800 / 13.705 | 1.088 / 2.224 | — | 8.46× | 15.27× | 6.25× |
+| Full | Combined | 50.866 / 54.754 | 20.590 / 36.864 | 12.150 / 28.861 | 2.326 / 4.361 | 2.175 / 2.707 | 9.47× | 23.39× | 5.59× |
 
 ## Where the time goes
 
@@ -82,33 +82,90 @@ GPU time spans the command intervals. Native time includes command setup, submis
 
 | Workload | Path | Input kB | Upload | Reset | Changes | Zones | Packets | GPU median / p95 | Native | Outside native |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Packed | Pipeline | 2453.2 | 0.116 | 0.000 | 0.000 | 0.000 | 2.146 | 2.255 / 3.403 | 2.957 | 5.395 |
-| Packed | Serial | 232.0 | 0.014 | 0.006 | 0.018 | 0.006 | 1.035 | 1.079 / 1.105 | 1.188 | 1.282 |
-| Packed | Joint | 232.0 | 0.003 | 0.008 | 0.018 | 0.006 | 1.036 | 1.070 / 1.761 | 1.147 | 1.328 |
-| Resize | Pipeline | 2890.7 | 0.121 | 0.000 | 0.000 | 0.000 | 2.068 | 2.188 / 2.742 | 2.888 | 5.462 |
-| Resize | Serial | 238.9 | 0.013 | 0.006 | 0.018 | 0.006 | 1.040 | 1.084 / 1.133 | 1.184 | 1.285 |
-| Resize | Joint | 238.9 | 0.003 | 0.008 | 0.018 | 0.006 | 0.980 | 1.015 / 1.247 | 1.087 | 1.301 |
-| Mixed | Pipeline | 1946.2 | 0.110 | 0.000 | 0.000 | 0.000 | 1.116 | 1.226 / 1.238 | 1.462 | 2.590 |
-| Mixed | Serial | 216.0 | 0.016 | 0.006 | 0.013 | 0.006 | 0.610 | 0.651 / 0.659 | 0.748 | 0.905 |
-| Mixed | Joint | 216.0 | 0.003 | 0.015 | 0.013 | 0.006 | 0.603 | 0.639 / 0.645 | 0.698 | 0.854 |
-| Churn | Pipeline | 2450.8 | 0.177 | 0.000 | 0.000 | 0.000 | 1.742 | 1.917 / 2.499 | 2.610 | 5.791 |
-| Churn | Serial | 282.7 | 0.016 | 0.006 | 0.018 | 0.008 | 0.741 | 0.789 / 0.800 | 0.880 | 1.148 |
-| Churn | Joint | 282.7 | 0.003 | 0.009 | 0.018 | 0.008 | 0.729 | 0.769 / 0.780 | 0.828 | 1.067 |
-| Full | Pipeline | 2619.2 | 0.123 | 0.000 | 0.000 | 0.000 | 2.014 | 2.137 / 6.798 | 2.884 | 7.508 |
-| Full | Pipeline Players | 1000.9 | 0.057 | 0.000 | 0.000 | 0.000 | 1.443 | 1.500 / 5.702 | 1.844 | 3.733 |
-| Full | Pipeline NPCs | 1618.3 | 0.066 | 0.000 | 0.000 | 0.000 | 0.550 | 0.639 / 1.130 | 1.004 | 3.763 |
-| Full | Serial | 384.0 | 0.019 | 0.007 | 0.020 | 0.006 | 1.198 | 1.251 / 1.479 | 1.351 | 1.463 |
-| Full | Serial Players | 64.0 | 0.003 | 0.004 | 0.015 | 0.000 | 1.036 | 1.058 / 1.292 | 1.107 | 0.640 |
-| Full | Serial NPCs | 320.0 | 0.016 | 0.003 | 0.006 | 0.006 | 0.161 | 0.191 / 0.212 | 0.247 | 0.808 |
-| Full | Joint | 384.0 | 0.003 | 0.010 | 0.020 | 0.006 | 1.086 | 1.126 / 1.805 | 1.196 | 1.433 |
+| Packed | Pipeline | 2453.2 | 0.115 | 0.000 | 0.000 | 0.000 | 1.978 | 2.096 / 3.589 | 2.801 | 6.154 |
+| Packed | Serial | 232.0 | 0.014 | 0.006 | 0.018 | 0.006 | 0.734 | 0.778 / 0.816 | 0.885 | 1.325 |
+| Packed | Joint | 232.0 | 0.003 | 0.008 | 0.018 | 0.006 | 0.703 | 0.738 / 0.778 | 0.813 | 1.198 |
+| Resize | Pipeline | 2890.7 | 0.130 | 0.000 | 0.000 | 0.000 | 1.859 | 1.986 / 3.315 | 2.715 | 5.971 |
+| Resize | Serial | 238.9 | 0.013 | 0.006 | 0.018 | 0.006 | 0.720 | 0.764 / 0.808 | 0.872 | 1.146 |
+| Resize | Joint | 238.9 | 0.003 | 0.008 | 0.018 | 0.006 | 0.825 | 0.861 / 0.906 | 0.954 | 1.211 |
+| Mixed | Pipeline | 1946.2 | 0.110 | 0.000 | 0.000 | 0.000 | 1.085 | 1.195 / 1.209 | 1.357 | 2.630 |
+| Mixed | Serial | 216.0 | 0.016 | 0.007 | 0.014 | 0.006 | 0.486 | 0.530 / 0.569 | 0.648 | 1.036 |
+| Mixed | Joint | 216.0 | 0.003 | 0.014 | 0.013 | 0.006 | 0.426 | 0.464 / 0.502 | 0.559 | 0.946 |
+| Churn | Pipeline | 2450.8 | 0.177 | 0.000 | 0.000 | 0.000 | 1.643 | 1.812 / 2.217 | 2.502 | 5.781 |
+| Churn | Serial | 282.7 | 0.015 | 0.007 | 0.019 | 0.008 | 0.541 | 0.590 / 0.623 | 0.694 | 1.185 |
+| Churn | Joint | 282.7 | 0.003 | 0.010 | 0.020 | 0.009 | 0.558 | 0.600 / 0.628 | 0.666 | 1.218 |
+| Full | Pipeline | 2619.2 | 0.148 | 0.000 | 0.000 | 0.000 | 2.341 | 2.471 / 3.808 | 3.208 | 7.996 |
+| Full | Pipeline Players | 1000.9 | 0.058 | 0.000 | 0.000 | 0.000 | 1.697 | 1.755 / 3.053 | 2.112 | 3.895 |
+| Full | Pipeline NPCs | 1618.3 | 0.090 | 0.000 | 0.000 | 0.000 | 0.655 | 0.742 / 0.757 | 1.121 | 4.111 |
+| Full | Serial | 384.0 | 0.019 | 0.007 | 0.022 | 0.006 | 0.686 | 0.740 / 0.761 | 0.897 | 1.545 |
+| Full | Serial Players | 64.0 | 0.003 | 0.004 | 0.016 | 0.000 | 0.554 | 0.577 / 0.592 | 0.631 | 0.765 |
+| Full | Serial NPCs | 320.0 | 0.016 | 0.003 | 0.006 | 0.006 | 0.131 | 0.162 / 0.169 | 0.221 | 0.781 |
+| Full | Joint | 384.0 | 0.003 | 0.010 | 0.022 | 0.006 | 0.644 | 0.685 / 0.711 | 0.757 | 1.461 |
 
-### Can a complete tick fit in 1 ms?
+The Full joint profile spent **0.644 ms** in packet work. Its median input was 384 kB for all actors, compared with 2,619.2 kB for the previous pipeline. The median output was 11,235,359 bytes. The joint upload interval includes overlapping commands and is unsuitable for estimating isolated PCIe bandwidth.
 
-**Full stayed above 1 ms on the GPU alone.** The joint GPU median fell from the previous pipeline's 2.137 ms to 1.126 ms. The fastest joint device interval was 1.101 ms. Mixed and Churn ran below 1 ms on the device on all 64 profiled ticks each, and Resize did so on 13 ticks. Their end-to-end times remained above 1 ms.
+## What changed on the GPU
 
-Full reduced median input from 2,619.2 to 384.0 kB. It still wrote a median **11,235,359 bytes** of final payloads across 4,000 packets. The joint packet interval was **1.086 ms**. Isolating each type in Serial shows the larger opportunity in player packets at 1.036 ms versus 0.161 ms for NPCs. The old pipeline spent 7.508 ms outside the native interval and Joint spent 1.433 ms there. The end-to-end gain therefore exceeds the improvement in GPU time alone.
+The player kernel assigns **eight slots per lane** to 256 lanes. The previous layout assigned 16 slots to each of 128 lanes. Both cover the complete 2,048-slot history. A workgroup still owns exactly one viewer. The JVM neither ranks NPCs nor assembles packet bits on this path.
 
-Timestamp boundaries can charge overlapping transfers to later commands. For example, the joint upload interval of 0.003 ms cannot be used as a standalone bandwidth measurement. The serial transfer intervals total a median of 0.019 ms. Eliminating that cost alone would still leave the packet and JVM work. A useful next experiment would time actor setters, ordered list copies and Netty publication individually, and compare player packet assembly into device-local versus mapped memory while charging any required readback to the final result.
+- [IspcSharp's workgroup functions](../../src/IspcSharp.Vulkan/Shaders/Workgroup.glsl) compute an exclusive sum inside each subgroup and combine one shared total per subgroup. The segmented carry uses relative shuffles to propagate quiet runs across tile boundaries. The player pass still starts at index one and aligns to a byte boundary after each pass.
+- [Player classification](native/Shaders/players.comp) spreads strided event reads across shared-memory banks by permuting the low index bits. Each subgroup contributes a bit mask of nonempty passes. Every lane takes the same skip decision. Pass zero always runs to publish the ordered membership list.
+- The player dispatch interleaves eight groups of 250 viewers. Long packet writes can proceed while other workgroups prepare short rows. History and output use the same viewer index. Each warp writes adjacent words into a payload starting on a 128-byte boundary. The mapping is a permutation, so packet order stays unchanged. The hardware counters cannot establish how much scheduling overlap occurred.
+- [NPC selection](native/Shaders/select.glsl) uses the same prefix implementation with 128 lanes, in ordinary viewer order. Wider groups helped players more consistently and would consume extra lanes for short NPC rows.
+- The [runtime](native/ResidentWorld.cs) checks for fixed full 32-lane subgroups, arithmetic, relative shuffle and the device's maximum linear workgroup size. The 128-lane shared-memory path remains available for either packet type independently. The two existing nonresident packet binaries are unchanged.
+- Input changes stay on the ordered compute queue. In the [library experiment](../StreamResults.md#full-subgroups-and-copy-queues), a dedicated asynchronous copy queue cost 48.5 vs 40.2 µs for 64 kB and 55.9 vs 47.4 µs for 320 kB. Those numbers include queue submission and completion. The resident mode keeps copies and dispatches together.
+
+### Workgroup selection
+
+[Two instrumented runs per variant](results/resident/widths.csv) on CPU 8 measured median packet dispatches in milliseconds. Each cell is the midpoint of the two per-run medians, with 192 warm-up ticks and 64 samples per run. The first five variants ran in reverse order on the second pass. The 256-lane skip variant was a follow-up. The screen preceded the final JVM cleanup change. Each run also checked the binary captures against stock. The skip test changes only the player shader.
+
+| Lanes and scheduling | Full players | Churn players | Full NPCs | Churn NPCs |
+|---|---:|---:|---:|---:|
+| 128 in order | 0.881 | 0.513 | 0.142 | 0.147 |
+| 128 interleaved | 0.807 | 0.533 | 0.153 | 0.141 |
+| 64 interleaved | 1.050 | 0.774 | 0.162 | 0.140 |
+| 256 interleaved | 0.662 | 0.404 | 0.137 | 0.150 |
+| 128 interleaved, skip empty passes | 0.716 | 0.517 | 0.149 | 0.138 |
+| 256 interleaved, skip empty passes | 0.599 | 0.402 | 0.137 | 0.139 |
+
+### Hardware counters
+
+![RTX 3080 hardware counters before and after optimisation.](results/resident/counters.svg)
+
+[Full joint submission samples](results/resident/counters.csv) from NVIDIA Nsight Systems 2026.5.2 on the RTX 3080. Both traces used one protocol worker. The former trace came from the previous profiling session at [7cdc48f](https://github.com/JayArrowz/IspcSharp/commit/7cdc48f98737cd54665add42f77fb492950ded12). The current trace uses the final shaders and fused JVM path.
+
+| Metric | Previous | Current |
+|---|---:|---:|
+| GPU interval | 1.154 ms | **0.722 ms** |
+| SM activity | 95.0% | 96.9% |
+| Compute warp slots occupied | 30.4% | 54.5% |
+| SM instruction issue | 15.5% | 23.5% |
+| SM ALU pipe throughput | 12.6% | 21.8% |
+| Active threads per warp | 22.8 | 24.1 |
+| Register allocation | 27.8% | 69.5% |
+| Shared memory allocation | 27.1% | 20.0% |
+| PCIe write throughput | 44.1% | 69.4% |
+
+The shorter tiles put more warps in flight. Total register allocation rose even as throughput improved. These measurements do not demonstrate lower register pressure per thread. A [diagnostic patch](diagnostics/shared-base.patch) moved pass totals to shared memory to shorten their live ranges. Both stock captures matched. [That trace](results/resident/register-test.csv) showed 80.5% register allocation, 55.3% warp occupancy and 0.801 ms GPU time. The experiment added barriers and was slower overall. The selected kernel keeps the totals local. PCIe writes now consume a larger fraction of available bandwidth. Any device-local staging experiment needs to include the final transfer back to the host.
+
+The [extractor](diagnostics/hardware_counters.py) averages samples at least 20 µs inside each Vulkan window and takes the median across 64 measured ticks. The GA10x set was sampled at 50 kHz. SM activity uses 100% minus idle SM unused warp slots. Device-wide counters can include work from other processes. Instruction issue measures how often the schedulers issue instructions. It does not measure a percentage of individual CUDA cores. See [NVIDIA's metric definitions](https://docs.nvidia.com/nsight-systems/UserGuide/index.html#gpu-metrics). Timestamp profiles and counter traces are separate experiments.
+
+## JVM publication
+
+[One-worker Full profile](results/resident/publication.csv) from the [instrumented Kotlin overlay](diagnostics/profile_publication.py). Each cell is the median of 64 per-tick sums over the two phases in milliseconds. The JVM timers enclose some of the GPU work, so do not add them to the Vulkan table.
+
+| Work | Separate | Joint |
+|---|---:|---:|
+| Mutations and adaptive resize | 0.321 | 0.330 |
+| Ownership checks, native call and wait | 0.907 | 0.776 |
+| Publish packets and finish each viewer | 0.743 | 0.805 |
+| Remaining global cleanup | 0.144 | 0.157 |
+| Consume and release | 0.030 | 0.032 |
+
+The bridge keeps dirty flags and the shared colour/hit field in JVM arrays. Only the first change allocates a slot in the tick log. The mapping lives until world shutdown. Each output now starts with 2,000 consecutive 1 KiB headers containing lengths, counts and member IDs. Payloads use a 40,064-byte stride. Reading the headers no longer requires jumping across the payload region.
+
+After the fence, each worker publishes a viewer's list and Netty view and completes that viewer's update in a single traversal. Global repository cleanup still follows the worker join. The overlay also drops a duplicate reset of the player's extended information. The reference-count check still rejects a row retained across ticks. For a real server, add explicit send-completion ownership before reusing the mapped storage.
+
 
 ## Implementation and limits
 
@@ -116,117 +173,115 @@ Timestamp boundaries can charge overlapping transfers to later commands. For exa
 2. **Buffer transfers.** [IspcSharp.Vulkan on main](../StreamResults.md#copies-between-gpu-buffers) adds typed, range-checked buffer copies with dependency tracking. The [native bridge](native/ResidentWorld.cs) reuses mapped input and device-local world buffers. The RSProt data layout and shaders live on the benchmark branch.
 3. **Movement and masks.** The [change kernels](native/Shaders/changes.comp) generate movement codes, low-resolution region transitions and the fixture's desktop mask bytes. They cache appearance versions, encode hits for the player and other viewers, and omit speech on player promotion. This removes the JVM packet templates and per-tick world snapshot.
 4. **Spatial index.** [Zone updates](native/Shaders/zones.comp) compact surviving IDs only in dirty NPC zones and order arrivals by ID to match this fixture's mutation order. Each viewer walks a 7×7 zone window on the GPU. The table has 4,096 slots and up to 256 occupants per zone. Hash collisions and overflows invalidate the packet.
-5. **Parallel packet work.** [Player lanes](native/Shaders/players.comp) use a segmented prefix scan for skip runs. [NPC lanes](native/Shaders/select.glsl) compact candidates, replace lower-priority newcomers with retained members in order and trim trailing removals. [Packet writes](native/Shaders/packet.glsl) use 8 KiB windows. Each protocol dispatch uses 2,000 workgroups of 128 invocations.
+5. **Parallel packet work.** [Player lanes](native/Shaders/players.comp) use a segmented prefix scan for skip runs. [NPC lanes](native/Shaders/select.glsl) compact candidates, replace lower-priority newcomers with retained members in order and trim trailing removals. [Packet writes](native/Shaders/packet.glsl) use 8 KiB windows. Each packet dispatch uses 2,000 workgroups.
 6. **Joint execution.** Separate player and NPC history and output buffers let the two final dispatches run without an intervening dependency barrier. They share one Vulkan queue. This removes a host wait and permits overlap. These timings cannot establish simultaneous hardware execution.
-7. **Direct publication.** Workers retain read-only Netty views of the two mapped outputs, reserving about 156.5 MiB across the pair. They copy ordered member IDs and check reference counts before reuse. The synchronous consumer releases packets within the tick. An asynchronous network server would need ownership until send completion, additional buffers or a copy fallback.
+7. **Direct publication.** Workers retain read-only Netty views of the two mapped outputs, reserving about 156.7 MiB across the pair. They copy ordered member IDs and check reference counts before reuse. The synchronous consumer releases packets within the tick. An asynchronous network server would need ownership until send completion, additional buffers or a copy fallback.
 
 This is an opt-in benchmark adapter for a fixed root world. It assumes dense IDs, one static player priority override at most per viewer, the default appearance with colour slot zero changing, two ASCII characters of speech, a single small hit with an NPC source, the tested sequences and normal NPC priority. NPCs use the fixture's one-step walks and jump teleports. Limits include 1,024 candidates per viewer, 149 NPC members, 508 published IDs per row, an 8 KiB bit section and 40,000 bytes per packet. Dynamic logins, other desktop masks, arbitrary equipment, multiple worlds, client variants, custom filters, asynchronous sends and external CPU observer state need additional integration and parity tests. Existing CPU and GPU modes remain independently selectable.
 
 ## Correctness and regression checks
 
-Both resident modes passed all [50 scenario replays](results/resident/parity.csv). The [replay](diagnostics/parity.py) hashes all 4,000 ordered length-prefixed payloads, ordered player and NPC membership lists and the applicable viewing radii on each tick. Each row covers five workloads × 64 ticks **per mode**.
+[Replay results](results/resident/parity.csv) cover **1,920/1,920 matched ticks** on this revision. Each replay hashes the length-prefixed player and NPC payloads, ordered local lists and applicable radii after five setup ticks and sixteen exercise ticks. It compares each digest with the archived stock reference. Both resident modes were tested on the same fixtures.
 
-| Driver | Workers | Reference | Serial | Joint |
-|---|---|---|---:|---:|
-| RTX 3080 | 1 | Stored stock digests after setup | 320/320 | 320/320 |
-| RTX 3080 | 4 | Stored stock digests after setup | 320/320 | 320/320 |
-| RTX 3080 | 1 | Fresh stock after 192 extra warm-up ticks | 320/320 | 320/320 |
-| RTX 3080 | 4 | Fresh stock after 192 extra warm-up ticks | 320/320 | 320/320 |
-| Mesa Lavapipe | 4 | Stored stock digests after setup | 320/320 | 320/320 |
+| Device and path | Workers | Separate | Joint |
+|---|---:|---:|---:|
+| RTX 3080, full subgroups | 1 | 320/320 | 320/320 |
+| RTX 3080, full subgroups | 4 | 320/320 | 320/320 |
+| Mesa llvmpipe, shared memory | 4 | 320/320 | 320/320 |
 
-All 100 timed trials compared eight-tick binary captures before warm-up and again after measurement with single-worker stock. All **6,400 timed rows** matched the stock byte counts for both packet types. All 15 instrumented runs also passed the binary capture checks. No software Vulkan timing contributes to the performance results. Coverage is limited to these two Linux Vulkan drivers and the tested workloads.
+The matched benchmark also compares eight-tick binary captures before warm-up and after measurement with single-worker stock. Across 140 fresh JVMs, all 8,960 timed rows matched the stock player and NPC lengths and density observations. Reading every payload byte happens in the separate replay and binary captures. The timed consumer reads lengths and releases the packets.
 
-### Existing paths
+### Paired performance comparison
 
-The [library controls](../StreamResults.md#existing-workload-controls-against-df930da) cover the new Vulkan copy API and existing workloads. The initial WidenWords increases warranted longer runs. In 12 alternating pairs with 501 measurements per variant, all four medians were within 0.25% of the original library. The .NET 10 and 11 test suites passed 671 tests each.
+The reference is the [previous resident build](https://github.com/JayArrowz/IspcSharp/commit/7cdc48f98737cd54665add42f77fb492950ded12) including its original classes and native image. Each row gives median / p95 milliseconds per combined update. Negative changes mean lower latency. [All stage changes](results/resident/changes.csv) include player and NPC results for separate submissions.
 
-The [native control](diagnostics/simd_control.py) holds JVM classes fixed and alternates the NativeAOT library from [the preceding benchmark](https://github.com/JayArrowz/IspcSharp/commit/f28ee64) and the larger image used in the resident comparison. It reverses order on the second pair. Each process warms for 384 ticks and measures 128. Timings are combined median / p95 in ms. [Per-tick samples](results/resident/control.csv) and [compiler counters](results/resident/control-compilation.csv) include both builds.
+| Workload | Workers | Mode | Previous ms | Current ms | Median change | p95 change |
+|---|---:|---|---:|---:|---:|---:|
+| Packed | 1 | Joint | 2.604 / 3.614 | 1.874 / 2.400 | -28.04% | -33.60% |
+| Packed | 1 | Separate | 2.482 / 3.401 | 2.011 / 2.748 | -18.98% | -19.18% |
+| Resize | 1 | Joint | 2.438 / 3.367 | 2.043 / 2.556 | -16.19% | -24.07% |
+| Resize | 1 | Separate | 2.679 / 3.489 | 2.083 / 2.637 | -22.25% | -24.40% |
+| Mixed | 1 | Joint | 1.692 / 2.234 | 1.419 / 1.789 | -16.13% | -19.88% |
+| Mixed | 1 | Separate | 1.716 / 2.558 | 1.483 / 2.034 | -13.57% | -20.47% |
+| Churn | 1 | Joint | 2.020 / 2.603 | 1.748 / 2.259 | -13.45% | -13.23% |
+| Churn | 1 | Separate | 2.084 / 2.569 | 1.874 / 2.393 | -10.05% | -6.85% |
+| Full | 1 | Joint | 2.841 / 4.110 | 2.187 / 3.026 | -23.00% | -26.37% |
+| Full | 1 | Separate | 2.970 / 4.502 | 2.410 / 3.219 | -18.86% | -28.50% |
+| Packed | 4 | Joint | 2.825 / 7.623 | 1.813 / 2.373 | -35.82% | -68.87% |
+| Packed | 4 | Separate | 2.824 / 4.366 | 1.974 / 2.888 | -30.08% | -33.85% |
+| Resize | 4 | Joint | 2.623 / 4.847 | 2.002 / 2.467 | -23.71% | -49.11% |
+| Resize | 4 | Separate | 2.417 / 4.613 | 2.058 / 2.837 | -14.87% | -38.49% |
+| Mixed | 4 | Joint | 1.826 / 3.094 | 1.641 / 2.198 | -10.11% | -28.93% |
+| Mixed | 4 | Separate | 2.055 / 3.701 | 1.582 / 2.306 | -22.99% | -37.69% |
+| Churn | 4 | Joint | 2.709 / 4.877 | 2.388 / 2.981 | -11.84% | -38.88% |
+| Churn | 4 | Separate | 2.744 / 6.332 | 2.570 / 3.356 | -6.32% | -46.99% |
+| Full | 4 | Joint | 2.701 / 5.369 | 2.175 / 2.707 | -19.48% | -49.59% |
+| Full | 4 | Separate | 3.007 / 4.769 | 2.326 / 4.361 | -22.64% | -8.56% |
 
-| Path | Workload | Workers | Previous | Current | Median change |
-|---|---|---:|---:|---:|---:|
-| SIMD | Mixed | 1 | 6.990 / 8.307 | 7.060 / 7.716 | +0.99% |
-| SIMD | Mixed | 4 | 4.320 / 5.562 | 4.275 / 5.298 | -1.06% |
-| SIMD | Full | 4 | 18.410 / 19.451 | 18.759 / 22.449 | +1.90% |
-| Pipeline | Full | 1 | 11.192 / 12.537 | 10.716 / 13.363 | -4.26% |
-| Pipeline | Full | 4 | 10.958 / 14.333 | 11.718 / 14.703 | +6.94% |
+All 20 combined medians and all 20 combined p95s decreased. Each separate player and NPC median also decreased. Of the 20 stage p95s, 19 improved. The exception was the four-worker Full NPC phase, from 2.2204 to 2.2240 ms (+0.16%). The four-worker Churn separate median was 5.0% higher on the first comparison, then fell in the reversed pair. Pooling the two pairs gave a 6.32% reduction.
 
-The initial four-worker Full comparison showed a 6.94% increase in the old pipeline median and a 15.42% increase in SIMD p95. We repeated both checks with four alternating pairs, 384 warm-up and 256 measured ticks per process. Each side has 1,024 ticks. [Longer run](results/resident/repeat.csv) · [Compiler counters](results/resident/repeat-compilation.csv)
+### Longer controls
 
-| Path | Previous | Current | Median change | p95 change |
+These extra four-worker Full checks used two alternating pairs with 384 warm-up and 128 measured ticks in each fresh JVM. Each pair compared pre-run and post-run captures, lengths and density across builds. They test the small NPC p95 change and check the CPU SIMD path when loading the new native library. They are separate from the 192/64 stock comparison above.
+
+| Path | Previous median / p95 ms | Current median / p95 ms | Median change | p95 change |
 |---|---:|---:|---:|---:|
-| Pipeline | 11.194 / 14.022 | 11.531 / 14.922 | +3.01% | +6.42% |
-| SIMD | 20.158 / 22.552 | 19.046 / 22.325 | -5.52% | -1.01% |
+| CPU SIMD combined | 19.401 / 21.921 | 18.344 / 20.063 | -5.45% | -8.48% |
+| Separate NPCs | 1.270 / 1.791 | 1.015 / 1.840 | -20.09% | +2.73% |
+| Separate combined | 3.109 / 4.338 | 2.243 / 3.413 | -27.85% | -21.33% |
 
-The SIMD increase did not persist. Pipeline was slower in all four pairs. The player and NPC SPIR-V for that path was byte-identical across builds. We repeated the same four-pair check with the new Vulkan library and excluded the resident C# entry point and six new shader modules from the original path's NativeAOT image.
+[CPU samples](results/resident/simd-check-results.csv) · [CPU compiler counters](results/resident/simd-check-compilation.csv) · [Separate samples](results/resident/residentserial-check-results.csv) · [Separate compiler counters](results/resident/residentserial-check-compilation.csv)
 
-| Four-worker Full | Previous | Isolated build | Median change | p95 change |
+The 384-tick control measured higher NPC p95 on both pairs. JVM compilation during the measured window ranged from 38 to 53 ms on the new build and was 14 ms on the previous one. We repeated the Full four-worker separate submission control with four alternating pairs, 768 warm-up ticks and 512 measured ticks per process. All 2,048 samples per build are included. [Sustained samples](results/resident/sustained-results.csv) · [Compiler counters](results/resident/sustained-compilation.csv)
+
+| Sustained check | Previous median / p95 ms | Current median / p95 ms | Median change | p95 change |
 |---|---:|---:|---:|---:|
-| Pipeline | 11.443 / 14.488 | 11.355 / 14.390 | −0.77% | −0.68% |
+| Players | 1.649 / 2.361 | 1.338 / 1.730 | -18.88% | -26.74% |
+| NPCs | 1.215 / 1.800 | 1.117 / 1.457 | -7.99% | -19.06% |
+| Combined | 2.871 / 4.111 | 2.460 / 3.261 | -14.34% | -20.67% |
 
-The [isolated run](results/resident/isolated.csv) and its [compiler counters](results/resident/isolated-compilation.csv) show no increase on this workload. The result supports isolating the images. It does not establish the cause of the difference or guarantee performance on other machines.
+With the longer warm-up, pooled NPC p95 fell by 19.06%. Three of four pairs improved. In the third pair, NPC p95 rose from 1.357 to 1.541 ms. The shorter runs and that pair show that individual runs can still have slower tails. Compiler time also varied between builds, so these measurements cannot isolate its contribution.
 
-The [build script](build.sh) now keeps the original modes on the smaller image in `target/aot`. Only the resident comparison uses the larger image in `target/resident-run/target/aot` for all accelerated modes. The tables above retain the measured Pipeline control in that comparison. Use the isolated result above when evaluating the effect on the existing Pipeline mode.
+Use the saved runtime described below to repeat either control. For the sustained run use `--runs 4 --warm 768 --ticks 512`. Set `ENGINE` to `ResidentSerial` or `IspcSharp`.
 
-We also repeated the two-pair CPU comparison with the final isolated image. [SIMD samples](results/resident/isolated-simd.csv) · [Compiler counters](results/resident/isolated-simd-compilation.csv)
-
-| SIMD workload | Workers | Previous | Isolated build | Median change | p95 change |
-|---|---:|---:|---:|---:|---:|
-| Mixed | 1 | 7.148 / 8.425 | 7.169 / 8.810 | +0.29% | +4.57% |
-| Mixed | 4 | 4.460 / 5.529 | 4.316 / 5.435 | -3.23% | -1.69% |
-| Full | 4 | 19.007 / 21.216 | 18.490 / 19.822 | -2.72% | -6.57% |
-
-The final build reproduced both measured NativeAOT images and all four sets of JVM classes byte for byte. A further 64-tick Full replay passed for Pipeline, Serial and Joint with the separated images.
+```bash
+python3 diagnostics/simd_control.py "$BASE" --candidate target/resident-run --engine "$ENGINE" --scenario full --cpus 4,1,2,3 --runs 2 --warm 384 --ticks 128
+```
 
 ## Method and raw data
 
-All five modes use the same CPU affinity and protocol worker count per comparison. One worker uses CPU 4. Four workers use CPUs 4, 1, 2 and 3. The GPU dispatch size stays fixed. Each cell pools 128 ticks across two fresh JVMs, with the full order reversed for the second fork. Each JVM runs five setup ticks, 16 exercise and capture ticks, 192 warm-up ticks, 64 measured ticks and eight final capture ticks. The JVM uses `-Xbatch` and the matching active processor count. This is a single-machine latency comparison.
+Linux x64, Ryzen 9 5900X, RTX 3080, NVIDIA 620.85.02, JBR 25.0.3, .NET 10 NativeAOT and RSProt 243 desktop. One worker uses CPU 4. Four workers use CPUs 4, 1, 2 and 3. All modes use the same affinity, protocol worker implementation and matching JVM active processor count. GPU execution is additional to that CPU budget.
 
-Some compilation continued during measurement. Across four-worker forks the JVM reported 37–62 ms of compilation in Joint, 34–56 ms in Serial and 52–130 ms in Pipeline per 64 measured ticks. Full with one worker reported 2 ms in each resident fork. Keep the p95 uncertainty in mind, especially when comparing the two new modes. No slow ticks were removed.
+Each timing cell pools two fresh JVMs with five setup ticks, 16 exercise and capture ticks, 192 warm-ups, 64 measured ticks and eight final capture ticks each. The JVM uses `-Xbatch`. The resident comparison was staged in stock, CPU SIMD and GPU blocks, reversing the order within blocks for the second fork. The GPU block ran Pipeline followed by adjacent old/new pairs of separate and joint submissions in its first fork. The reversed fork ran the updated build first. The CPU blocks ran during development with some other work on the machine. The timed GPU matrix ran after the hardware and fallback replays finished. JVM compilation, OS scheduling, display use and GPU clock changes can affect the tails. No individual ticks were removed. The GPU traces are separate from the uninstrumented timings.
 
 | Evidence | Primary workloads | Full |
 |---|---|---|
 | Timings and byte counts | [CSV](results/resident/results.csv) | [CSV](results/resident/full.csv) |
+| Earlier resident build, same fixture | [CSV](results/resident/baseline.csv) | [CSV](results/resident/full-baseline.csv) |
 | Compiler time | [CSV](results/resident/compilation.csv) | [CSV](results/resident/full-compilation.csv) |
 | Neighbour counts and radii | [CSV](results/resident/density.csv) | [CSV](results/resident/full-density.csv) |
 | Stock reference digests | [CSV](results/gpu/parity.csv) | [CSV](results/gpu/full-parity.csv) |
 
 ## Reproduce
 
-Use the [Linux prerequisites](README.md#reproduce) and a physical Vulkan 1.3 GPU with compute timestamps. Run from `benchmarks/Rsprot`. Adjust CPU affinity to your machine. Rebuild checked-in SPIR-V after shader edits using glslc and spirv-val.
+Use the [Linux prerequisites](README.md#reproduce) and a physical Vulkan 1.3 GPU with compute timestamps. From a built copy of the previous revision, copy its `benchmarks/Rsprot/target/resident-run` directory with `cp -rL` to a separate location and set `BASE` to that copy. Run the commands below from the current `benchmarks/Rsprot`. Omit `--previous-resident "$BASE"` and the regression summary if only the stock and current engines are needed. The standard runner interleaves all engines and reverses the entire order on the second fork. Adjust CPU affinity for your hardware.
 
 ```bash
 bash native/Shaders/build.sh
-./build.sh
+bash build.sh
 for extra in '' '--full'; do
   for workers in 1 4; do
-    for warm in 0 192; do
-      python3 diagnostics/parity.py --engines Resident ResidentSerial --workers "$workers" --warm "$warm" $extra
-    done
+    python3 diagnostics/parity.py --engines Resident ResidentSerial --workers "$workers" $extra
   done
   VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json python3 diagnostics/parity.py --portable --engines Resident ResidentSerial $extra
 done
-python3 benchmark.py --resident --cpus 4,1,2,3 --workers 1 4 --warm 192 --ticks 64 --runs 2
-python3 benchmark.py --resident --scenario full --cpus 4,1,2,3 --workers 1 4 --warm 192 --ticks 64 --runs 2
+python3 benchmark.py --resident --cpus 4,1,2,3 --workers 1 4 --warm 192 --ticks 64 --runs 2 --previous-resident "$BASE"
+python3 benchmark.py --resident --scenario full --cpus 4,1,2,3 --workers 1 4 --warm 192 --ticks 64 --runs 2 --previous-resident "$BASE"
+python3 diagnostics/compare_resident.py target/resident target/resident-full
 python3 diagnostics/profile_resident.py --cpu 4
 python3 diagnostics/summarize_resident.py target/resident-profile/profile.csv
-python3 summarize.py target/resident/results.csv 2 64 --workers 1 4
-python3 summarize.py target/resident-full/results.csv 2 64 --workers 1 4 --scenario full
-python3 ../charts.py
+python3 diagnostics/profile_publication.py --cpu 4
+python3 diagnostics/tune_resident.py
 ```
 
-For the native controls, point `$BASE` at the previous built benchmark with its original NativeAOT library and the same stock and control JVM classes.
-
-```bash
-for case in 'IspcSharp mixed 4' 'IspcSharp mixed 4,1,2,3' 'IspcSharp full 4,1,2,3' 'Pipeline full 4' 'Pipeline full 4,1,2,3'; do
-  set -- $case
-  python3 diagnostics/simd_control.py "$BASE" --candidate target/resident-run --engine "$1" --scenario "$2" --cpus "$3" --runs 2 --warm 384 --ticks 128
-done
-for engine in Pipeline IspcSharp; do
-  python3 diagnostics/simd_control.py "$BASE" --candidate target/resident-run --engine "$engine" --scenario full --cpus 4,1,2,3 --runs 4 --warm 384 --ticks 256
-done
-python3 diagnostics/simd_control.py "$BASE" --engine Pipeline --scenario full --cpus 4,1,2,3 --runs 4 --warm 384 --ticks 256
-for case in 'mixed 4' 'mixed 4,1,2,3' 'full 4,1,2,3'; do
-  set -- $case
-  python3 diagnostics/simd_control.py "$BASE" --scenario "$1" --cpus "$2" --runs 2 --warm 384 --ticks 128
-done
-```
+The [diagnostics guide](diagnostics/README.md#hardware-counter-capture) includes the Nsight commands. After replacing the displayed tables from the benchmark summaries, regenerate the diagrams with `python3 ../charts.py`.

@@ -1,9 +1,0 @@
-build,fork,scenario,workers,engine,warm_ticks,warm_tail_compile_ms,measured_compile_ms,measured_wall_ms
-before,1,full,4,Pipeline,384,12,13,3004
-after,1,full,4,Pipeline,384,12,9,3031
-after,2,full,4,Pipeline,384,13,12,2939
-before,2,full,4,Pipeline,384,12,24,2952
-before,3,full,4,Pipeline,384,13,10,3048
-after,3,full,4,Pipeline,384,13,20,3075
-after,4,full,4,Pipeline,384,13,9,3058
-before,4,full,4,Pipeline,384,13,8,3184

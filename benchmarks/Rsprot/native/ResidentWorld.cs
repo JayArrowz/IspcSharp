@@ -19,13 +19,38 @@ internal sealed unsafe class ResidentWorld : IDisposable
     private readonly System.Collections.Generic.List<string> samples = new(600);
 #endif
 
-    private static GpuKernel Load(string name, int bindings, int uniforms = 1)
+    private static uint[] Read(string name)
     {
         using var stream = typeof(ResidentWorld).Assembly.GetManifestResourceStream(name + ".spv")
             ?? throw new InvalidOperationException(name);
         var code = new byte[stream.Length];
         stream.ReadExactly(code);
-        return new GpuKernel(MemoryMarshal.Cast<byte, uint>(code), bindings, uniforms, false);
+        return MemoryMarshal.Cast<byte, uint>(code).ToArray();
+    }
+
+    private static GpuKernel Load(string name, int bindings, int uniforms = 1)
+        => new(Read(name), bindings, uniforms, false);
+
+    private GpuKernel Packet(string name)
+    {
+        // Each workgroup owns one logical viewer, independent of its physical size.
+        uint width = name == "players" ? 256u : 128u;
+        string variant = "warp";
+#if SHADER_STUDY
+        variant = Environment.GetEnvironmentVariable("RSPROT_STUDY");
+        width = variant switch { "narrow" => 64, "wide" or "fused" => 256, _ => 128 };
+        if (!gpu.FullSubgroups32Enabled || gpu.MaxLinearGroupSize < width)
+            throw new PlatformNotSupportedException("Workgroup study requires full 32-lane subgroups.");
+#endif
+        var portable = Read("resident_" + name);
+        if (!gpu.FullSubgroups32Enabled || gpu.MaxLinearGroupSize < width)
+            return new GpuKernel(portable, 3, 1, false) { LogicalGroupWidth = 1 };
+        return new GpuKernel(portable, 3, 1, false)
+        {
+            LogicalGroupWidth = 1,
+            LocalSizeX = width,
+            FullSubgroupVariant = Read(variant + "_" + name)
+        };
     }
 
     private ResidentWorld()
@@ -34,9 +59,9 @@ internal sealed unsafe class ResidentWorld : IDisposable
         playerChanges = Load("player_changes", 3, 2);
         npcChanges = Load("npc_changes", 2, 2);
         zones = Load("zones", 1);
-        playerPacket = Load("resident_players", 3);
-        npcPacket = Load("resident_npcs", 3);
-        gpu = GpuDevice.Create();
+        gpu = GpuDevice.Create(enableSubgroupArithmetic: Environment.GetEnvironmentVariable("RSPROT_PORTABLE_CHECK") != "1");
+        playerPacket = Packet("players");
+        npcPacket = Packet("npcs");
         if (gpu.IsSoftware && Environment.GetEnvironmentVariable("RSPROT_PORTABLE_CHECK") != "1")
             throw new InvalidOperationException("Requires a physical GPU.");
 #if GPU_TIMING
@@ -49,8 +74,8 @@ internal sealed unsafe class ResidentWorld : IDisposable
         world = [gpu.Upload(new int[Slots * (24 + 120)]),
             gpu.Upload(new int[Slots * 12 + Npcs * 16 + 4096 * 516])];
         state = [gpu.Allocate<uint>(Viewers * Slots), gpu.Upload(new uint[Viewers * 10150])];
-        packets = [new(gpu, Viewers * 41024, mapped: true), new(gpu, Viewers * 41024, mapped: true)];
-        Console.Error.WriteLine($"Resident world on {gpu.Name}");
+        packets = [new(gpu, Viewers * 41088, mapped: true), new(gpu, Viewers * 41088, mapped: true)];
+        Console.Error.WriteLine($"Resident world on {gpu.Name}, full subgroups: {!playerPacket.FullSubgroupVariant.IsEmpty}/{!npcPacket.FullSubgroupVariant.IsEmpty}");
     }
 
     private void Stage(int phase, int n)
@@ -86,9 +111,9 @@ internal sealed unsafe class ResidentWorld : IDisposable
         // Bind disjoint resources. Recording NPCs first resolves the zone
         // dependency before the pair. No barrier separates the packet kernels.
         if (mode != 2)
-            commands.Dispatch(npcPacket, Viewers * 128, 1, [ticks[1] + 1], world[1], state[1], packets[1].Words);
+            commands.Dispatch(npcPacket, Viewers, 1, [ticks[1] + 1], world[1], state[1], packets[1].Words);
         if (mode != 3)
-            commands.Dispatch(playerPacket, Viewers * 128, 1, [ticks[0] == 0 ? 1u : 0u], world[0], state[0], packets[0].Words);
+            commands.Dispatch(playerPacket, Viewers, 1, [ticks[0] == 0 ? 1u : 0u], world[0], state[0], packets[0].Words);
 #if GPU_TIMING
         var profile = commands.SubmitAndWait();
         long host = System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks * 100;

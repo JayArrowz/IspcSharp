@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--candidate", type=Path, default=benchmark.ROOT,
                         help="Built candidate tree, defaults to the current checkout")
     parser.add_argument("--scenario", choices=[s for _, s in benchmark.CASES] + ["full"], default="mixed")
-    parser.add_argument("--engine", choices=["IspcSharp", "Pipeline"], default="IspcSharp")
+    parser.add_argument("--engine", choices=["IspcSharp", "Pipeline", "Resident", "ResidentSerial"], default="IspcSharp")
     parser.add_argument("--cpus", default="4,1,2,3")
     parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--warm", type=int, default=384)
@@ -39,13 +39,16 @@ def main():
         parser.error("Build two separate benchmark trees first")
     scene = args.scenario
     group, = [n for n, name in benchmark.CASES + [(256, "full")] if name == scene]
-    prefix = "simd" if args.engine == "IspcSharp" else "pipeline"
+    prefix = "simd" if args.engine == "IspcSharp" else args.engine.lower()
     dest = current / "target" / f"{prefix}-control-{scene}-{len(cpus)}"
     dest.mkdir(parents=True, exist_ok=True)
     samples = {key: [] for key in paths}
     with (dest / "results.csv").open("w", newline="") as out, (dest / "compilation.csv").open("w", newline="") as log:
         writer = csv.writer(out, lineterminator="\n")
-        writer.writerow("engine group scenario tick player_ns npc_ns player_bytes npc_bytes fork workers build".split())
+        headers = "engine group scenario tick player_ns npc_ns player_bytes npc_bytes fork workers build".split()
+        if args.engine.startswith("Resident"):
+            headers.append("combined_ns")
+        writer.writerow(headers)
         telemetry = csv.writer(log, lineterminator="\n")
         telemetry.writerow("build fork scenario workers engine warm_ticks warm_tail_compile_ms measured_compile_ms measured_wall_ms".split())
         for fork in range(1, args.runs + 1):
@@ -60,7 +63,11 @@ def main():
                                                 args.warm, args.ticks, counters, root=paths[build])
                 trial[build] = ([r[6:] for r in rows], density)
                 samples[build].extend((int(r[4]) + int(r[5])) / 1e6 for r in rows)
-                writer.writerows([*r, fork, len(cpus), build] for r in rows)
+                for r in rows:
+                    extra = [int(r[4]) + int(r[5])] if args.engine.startswith("Resident") else []
+                    if args.engine == "Resident":
+                        r[4:6] = ["", ""]
+                    writer.writerow([*r, fork, len(cpus), build, *extra])
             if trial["before"] != trial["after"]:
                 raise ValueError("Timed lengths or densities differ")
             for suffix in (".bin", "-end.bin"):

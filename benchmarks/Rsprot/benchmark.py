@@ -1,6 +1,7 @@
 """Run the same protocol worker and CPU assignments for every engine."""
 import argparse
 import csv
+from contextlib import nullcontext
 import filecmp
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ ENGINES = ["RSProt", "Scalar", "IspcSharp"]
 CASES = [(256, "packed"), (400, "resize"), (16, "mixed"), (25, "churn")]
 
 
-def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, choices=None, fork=None, root=ROOT):
+def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, choices=None, fork=None, root=ROOT, label=None):
     cp = ["target/classes", (root / "target/cp").read_text().strip()]
     if engine != "RSProt":
         cp.insert(0, "target/resident-classes" if engine in ("ResidentSerial", "Resident") else
@@ -30,7 +31,7 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, ch
         record, = [r for r in csv.reader(lines) if r and r[0] == "compilation"]
         if int(record[1]) != warm or len(record) != 5:
             raise ValueError("Missing JVM compilation counters")
-        telemetry.writerow([scenario, len(cpus), engine, *record[1:]])
+        telemetry.writerow([scenario, len(cpus), label or engine, *record[1:]])
         print(f"Compiler ms: warm tail={record[2]}, measured={record[3]}, elapsed={record[4]}", flush=True)
     if engine == "Auto":
         selected, = [r for r in csv.reader(lines) if r and r[0] == "selection"]
@@ -60,11 +61,14 @@ def run(args):
         engines = ["RSProt", "IspcSharp", "Pipeline", "ResidentSerial", "Resident"]
     elif args.pipeline:
         engines = ["RSProt", "IspcSharp", "GPU", "Pipeline"]
+    if args.previous_resident:
+        engines = ["RSProt", "IspcSharp", "Pipeline", "oldResidentSerial", "ResidentSerial", "oldResident", "Resident"]
     dest.mkdir(parents=True, exist_ok=True)
     cases = CASES[:2] if args.crowds else CASES
     if args.scenario:
         cases = [(256, "full")] if args.scenario == "full" else [case for case in CASES if case[1] == args.scenario]
-    with (open(dest / "results.csv", "w") as times,
+    control_file = open(dest / "baseline.csv", "w") if args.previous_resident else nullcontext()
+    with (control_file as previous, open(dest / "results.csv", "w") as times,
           open(dest / "density.csv", "w") as counts,
           open(dest / "selection.csv", "w") as routes,
           open(dest / "compilation.csv", "w") as compilers):
@@ -74,8 +78,13 @@ def run(args):
         telemetry.writerow("scenario workers engine warm_ticks warm_tail_compile_ms measured_compile_ms measured_wall_ms".split())
         samples = csv.writer(times, lineterminator="\n")
         density = csv.writer(counts, lineterminator="\n")
-        samples.writerow("engine group scenario tick player_ns npc_ns player_bytes npc_bytes fork workers".split()
-                         + (["combined_ns"] if args.resident else []))
+        columns = "engine group scenario tick player_ns npc_ns player_bytes npc_bytes fork workers".split()
+        if args.resident:
+            columns.append("combined_ns")
+        samples.writerow(columns)
+        if previous:
+            baseline = csv.writer(previous, lineterminator="\n")
+            baseline.writerow(columns)
         density.writerow("scenario fork capture min_others total_others max_others min_radius max_radius".split())
         for fork in range(1, args.runs + 1):
             for group, scenario in cases:
@@ -88,7 +97,9 @@ def run(args):
                 for n, engine in order:
                     print(f"Fork {fork} {scenario} workers={n} {engine}", flush=True)
                     folder = dest / str(n) / engine
-                    rows, stats = trial(folder, args.cpus[:n], engine, group, scenario, warm, args.ticks, telemetry, choices, fork, root=runtime)
+                    root = args.previous_resident if engine.startswith("old") else runtime
+                    rows, stats = trial(folder, args.cpus[:n], engine.removeprefix("old"), group, scenario, warm,
+                                        args.ticks, telemetry, choices, fork, root=root, label=engine)
                     compilers.flush()
                     routes.flush()
                     results[n, engine] = (folder, rows, stats)
@@ -103,9 +114,10 @@ def run(args):
                     for r in rows:
                         extra = [int(r[4]) + int(r[5])] if args.resident else []
                         # Joint submission moves NPC work inside the player interval.
-                        if engine == "Resident":
+                        if r[0] == "Resident":
                             r[4:6] = ["", ""]
-                        samples.writerow([*r, fork, n, *extra])
+                        target = baseline if engine.startswith("old") else samples
+                        target.writerow([*r, fork, n, *extra])
                 for i, row in enumerate(stats):
                     density.writerow([scenario, fork, i, *row])
                 times.flush()
@@ -125,6 +137,8 @@ def main():
     parser.add_argument("--warm", type=int, default=int(os.getenv("WARM", 192)))
     parser.add_argument("--ticks", type=int, default=int(os.getenv("TICKS", 64)))
     parser.add_argument("--runs", type=int, default=int(os.getenv("RUNS", 2)))
+    parser.add_argument("--previous-resident", type=Path,
+                        help="Interleave a saved target/resident-run tree in --resident comparisons")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--resident", action="store_true",
                       help="Compare stock, CPU SIMD, previous GPU pipeline, serial and joint resident GPU")
@@ -137,6 +151,12 @@ def main():
     selection.add_argument("--scenario", choices=[name for _, name in CASES] + ["full"],
                            help="Run one workload in a separate output directory")
     args = parser.parse_args()
+    if args.previous_resident:
+        old = args.previous_resident.resolve()
+        if not args.resident or old == (ROOT / "target/resident-run").resolve() or not all(
+                (old / "target" / name).exists() for name in ("cp", "classes", "resident-classes", "aot/Visibility.so")):
+            parser.error("Use --resident and a separate built target/resident-run directory")
+        args.previous_resident = old
     if (args.gpu or args.pipeline or args.resident) and os.getenv("RSPROT_PORTABLE_CHECK") == "1":
         parser.error("Portable verification is only available in diagnostics/parity.py")
     if args.workers is None:

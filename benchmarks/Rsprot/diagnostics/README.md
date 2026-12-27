@@ -54,3 +54,30 @@ The runner checks the ordered lists, packets, per-tick payload sizes, available 
 - `search` counts ordinary NPC visibility calls. `overflow` counts calls that also handled overflow selection. `native_npcs` sums both, `npc_pack` and `gpu_npcs` within each tick. Remaining time includes JVM work, transitions, preemption and instrumentation.
 - Wall time and thread CPU time span consecutive first player planning calls. Player and NPC stage times use the original JVM boundaries. C1 and C2 averages use Linux scheduler counters sampled about every 20 ms. Compiler thread counters can be noisy over short windows.
 - Instrumentation adds overhead. Use the full comparison for end-to-end timings. Medians of individual stages need not sum to the combined median.
+
+## Resident diagnostics
+
+Build the resident overlay with `bash build.sh` from `benchmarks/Rsprot`. Run the primary and Full resident benchmarks first so the diagnostics can compare pre- and post-run captures with stock. Keep the profiling jobs separate from GPU latency measurements.
+
+- `python3 diagnostics/profile_publication.py --cpu 4` compiles an instrumented copy of the overlay. It records mutation and resize work, native calls including ownership checks, worker publication and per-viewer cleanup, remaining global cleanup, and consumption and release. The two rows per tick must be added before aggregation. Joint mode charges both sets of mutations and the wait to its player phase.
+- `python3 diagnostics/tune_resident.py` uses CPU 8 for a diagnostic screen. It compiles full-subgroup modules with 64, 128 and 256 invocations and verifies every Full and Churn capture. Use hardware with fixed full 32-lane compute subgroups and a maximum group size of at least 256.
+- `python3 diagnostics/compare_resident.py target/resident target/resident-full` checks the previous and current series produced by `benchmark.py --resident --previous-resident /path/to/copied/resident-run`. It requires a built copy of the previous runtime with symlinks dereferenced, including the old JVM classes and native library. Negative changes mean lower latency.
+
+### Hardware counter capture
+
+From `target/resident-run`, with NVIDIA Nsight Systems on PATH and profiling counters enabled for your account, run the following on a GA10x GPU. Use separate output names for each build. The counter selection and sampling interval are specific to this run.
+
+```bash
+mkdir -p target/counters
+nsys profile --sample=none --cpuctxsw=none --trace=vulkan --vulkan-gpu-workload=individual \
+  --gpu-metrics-devices=0 --gpu-metrics-set=ga10x-gfxt --gpu-metrics-frequency=50000 \
+  --export=sqlite -o target/counters/current taskset -c 4 java -Xbatch \
+  --enable-native-access=ALL-UNNAMED -Xms1g -Xmx2g -XX:ActiveProcessorCount=1 \
+  -Dworkers=1 -Dengine=Resident -cp "target/resident-classes:target/classes:$(cat target/cp)" \
+  BenchKt 256 full target/counters 192 64
+python3 ../../diagnostics/hardware_counters.py target/counters/current.sqlite > target/counters/metrics.csv
+```
+
+The extractor accepts one or more SQLite paths and uses each filename stem as the build label. It expects a single GPU stream, three initial uploads and 285 joint submissions. Tick zero in this CSV is the first measured tick. The `GBs` column uses decimal gigabytes per second. The metrics are device-wide. Keep unrelated GPU work to a minimum.
+
+The optional [shared-base patch](shared-base.patch) records a slower register-lifetime experiment. To reproduce it, use a disposable checkout. From `benchmarks/Rsprot`, run `git apply -p1 diagnostics/shared-base.patch`, then rebuild the shaders and benchmark and repeat the counter capture. This patch targets the 256-lane player shader with empty-pass skipping enabled.

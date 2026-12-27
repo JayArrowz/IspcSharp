@@ -1,51 +1,31 @@
 device,workers,warm_ticks,engine,scenario,matched_ticks
-NVIDIA GeForce RTX 3080,1,0,Resident,churn,64
-NVIDIA GeForce RTX 3080,1,0,Resident,full,64
-NVIDIA GeForce RTX 3080,1,0,Resident,mixed,64
-NVIDIA GeForce RTX 3080,1,0,Resident,packed,64
-NVIDIA GeForce RTX 3080,1,0,Resident,resize,64
-NVIDIA GeForce RTX 3080,1,0,ResidentSerial,churn,64
-NVIDIA GeForce RTX 3080,1,0,ResidentSerial,full,64
-NVIDIA GeForce RTX 3080,1,0,ResidentSerial,mixed,64
-NVIDIA GeForce RTX 3080,1,0,ResidentSerial,packed,64
-NVIDIA GeForce RTX 3080,1,0,ResidentSerial,resize,64
-NVIDIA GeForce RTX 3080,1,192,Resident,churn,64
-NVIDIA GeForce RTX 3080,1,192,Resident,full,64
-NVIDIA GeForce RTX 3080,1,192,Resident,mixed,64
-NVIDIA GeForce RTX 3080,1,192,Resident,packed,64
-NVIDIA GeForce RTX 3080,1,192,Resident,resize,64
-NVIDIA GeForce RTX 3080,1,192,ResidentSerial,churn,64
-NVIDIA GeForce RTX 3080,1,192,ResidentSerial,full,64
-NVIDIA GeForce RTX 3080,1,192,ResidentSerial,mixed,64
-NVIDIA GeForce RTX 3080,1,192,ResidentSerial,packed,64
-NVIDIA GeForce RTX 3080,1,192,ResidentSerial,resize,64
-NVIDIA GeForce RTX 3080,4,0,Resident,churn,64
-NVIDIA GeForce RTX 3080,4,0,Resident,full,64
-NVIDIA GeForce RTX 3080,4,0,Resident,mixed,64
-NVIDIA GeForce RTX 3080,4,0,Resident,packed,64
-NVIDIA GeForce RTX 3080,4,0,Resident,resize,64
-NVIDIA GeForce RTX 3080,4,0,ResidentSerial,churn,64
-NVIDIA GeForce RTX 3080,4,0,ResidentSerial,full,64
-NVIDIA GeForce RTX 3080,4,0,ResidentSerial,mixed,64
-NVIDIA GeForce RTX 3080,4,0,ResidentSerial,packed,64
-NVIDIA GeForce RTX 3080,4,0,ResidentSerial,resize,64
-NVIDIA GeForce RTX 3080,4,192,Resident,churn,64
-NVIDIA GeForce RTX 3080,4,192,Resident,full,64
-NVIDIA GeForce RTX 3080,4,192,Resident,mixed,64
-NVIDIA GeForce RTX 3080,4,192,Resident,packed,64
-NVIDIA GeForce RTX 3080,4,192,Resident,resize,64
-NVIDIA GeForce RTX 3080,4,192,ResidentSerial,churn,64
-NVIDIA GeForce RTX 3080,4,192,ResidentSerial,full,64
-NVIDIA GeForce RTX 3080,4,192,ResidentSerial,mixed,64
-NVIDIA GeForce RTX 3080,4,192,ResidentSerial,packed,64
-NVIDIA GeForce RTX 3080,4,192,ResidentSerial,resize,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,Resident,churn,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,Resident,full,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,Resident,mixed,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,Resident,packed,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,Resident,resize,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,ResidentSerial,churn,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,ResidentSerial,full,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,ResidentSerial,mixed,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,ResidentSerial,packed,64
-"llvmpipe (LLVM 23.1.7, 256 bits)",4,0,ResidentSerial,resize,64
+NVIDIA,1,0,Resident,full,64
+NVIDIA,1,0,ResidentSerial,full,64
+NVIDIA,1,0,Resident,packed,64
+NVIDIA,1,0,Resident,resize,64
+NVIDIA,1,0,Resident,mixed,64
+NVIDIA,1,0,Resident,churn,64
+NVIDIA,1,0,ResidentSerial,packed,64
+NVIDIA,1,0,ResidentSerial,resize,64
+NVIDIA,1,0,ResidentSerial,mixed,64
+NVIDIA,1,0,ResidentSerial,churn,64
+NVIDIA,4,0,Resident,full,64
+NVIDIA,4,0,ResidentSerial,full,64
+NVIDIA,4,0,Resident,packed,64
+NVIDIA,4,0,Resident,resize,64
+NVIDIA,4,0,Resident,mixed,64
+NVIDIA,4,0,Resident,churn,64
+NVIDIA,4,0,ResidentSerial,packed,64
+NVIDIA,4,0,ResidentSerial,resize,64
+NVIDIA,4,0,ResidentSerial,mixed,64
+NVIDIA,4,0,ResidentSerial,churn,64
+lavapipe,4,0,Resident,full,64
+lavapipe,4,0,ResidentSerial,full,64
+lavapipe,4,0,Resident,packed,64
+lavapipe,4,0,Resident,resize,64
+lavapipe,4,0,Resident,mixed,64
+lavapipe,4,0,Resident,churn,64
+lavapipe,4,0,ResidentSerial,packed,64
+lavapipe,4,0,ResidentSerial,resize,64
+lavapipe,4,0,ResidentSerial,mixed,64
+lavapipe,4,0,ResidentSerial,churn,64

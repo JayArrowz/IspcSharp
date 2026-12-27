@@ -1,0 +1,61 @@
+--- a/native/Shaders/players.comp
++++ b/native/Shaders/players.comp
+@@ -9,6 +9,7 @@
+ shared uint events[2048];
+ #ifdef SKIP_EMPTY
+ shared uint activePasses;
++shared uvec4 bases[5];
+ #endif
+ #ifdef RESIDENT
+ // Spread strided tile reads across shared memory banks.
+@@ -34,7 +35,7 @@
+ }
+ void main() {
+ #ifdef SKIP_EMPTY
+-    if(lane==0) activePasses=1;
++    if(lane==0) { activePasses=1; bases[0]=uvec4(0); }
+     uint seen=0;
+ #endif
+     beginRow();
+@@ -74,10 +75,14 @@
+ #endif
+     barrier();
+     uint start=max(1u,lane*TILE), end=lane*TILE+TILE;
+-    uvec4 base=uvec4(0);
++
+     for(uint pass=0;pass<4;pass++) {
+ #ifdef SKIP_EMPTY
+-        if((activePasses&(1u<<pass))==0) continue;
++        if((activePasses&(1u<<pass))==0) {
++            if(lane==0) bases[pass+1]=bases[pass];
++            barrier();
++            continue;
++        }
+ #endif
+         // Merge adjacent skip runs across tile boundaries. A tile without
+         // events contributes its entire matching population to the next.
+@@ -117,7 +122,12 @@
+         }
+         if(lane==ISPC_GROUP_SIZE-1) size.x+=skipWidth(run);
+         uvec4 total;
+-        uvec4 at=base+prefix(size,total);
++        uvec4 at=bases[pass]+prefix(size,total);
++        if(lane==0) {
++            uvec4 next=bases[pass]+total;
++            next.x=(next.x+7)&~7u;
++            bases[pass+1]=next;
++        }
+         run=carry;
+         for(uint id=start;id<end;id++) {
+             uint e=eventAt(id), a=id*24;
+@@ -149,8 +159,7 @@
+             addMask(at,mask);
+         }
+         if(lane==ISPC_GROUP_SIZE-1) skipRun(at.x,run);
+-        base+=total;
+-        base.x=(base.x+7)&~7u;
++        barrier();
+     }
+-    publish(base);
++    publish(bases[4]);
+ }

@@ -1,0 +1,5 @@
+build,fork,scenario,workers,engine,warm_ticks,warm_tail_compile_ms,measured_compile_ms,measured_wall_ms
+before,1,full,4,IspcSharp,384,2,7,2594
+after,1,full,4,IspcSharp,384,2,7,2435
+after,2,full,4,IspcSharp,384,2,12,2312
+before,2,full,4,IspcSharp,384,19,18,2423

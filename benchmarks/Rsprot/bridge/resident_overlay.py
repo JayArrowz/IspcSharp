@@ -98,6 +98,10 @@ def add_resident(name, code):
         start = code.index("        lowResolutionCount = 0", code.index("internal fun postUpdate()"))
         end = code.index("        lowResolutionCount = PROTOCOL_CAPACITY", start)
         code = code[:start] + code[end:]
+        # GPU masks do not populate the CPU mask cache. Preserve the normal
+        # end-of-tick cleanup once instead of resetting the same blocks twice.
+        replace("        this.avatar.postUpdate()\n        avatar.extendedInfo.postUpdate()",
+                "        this.avatar.postUpdate()")
     elif name == "NpcInfo":
         replace("    internal fun prepareGpuView()", """
     internal fun publishResident() {
@@ -119,8 +123,12 @@ def add_resident(name, code):
         end = code.index("        cycleCount++", start)
         resize = "        for (i in 1..bench.Resident.VIEWERS) checkNotNull(getPlayerInfo(i)).resizeResident()\n" if player else ""
         code = code[:start] + resize + f"""        bench.Resident.submit({phase})
-        execute {{ publishResident() }}
         postUpdate()
         bench.Resident.next({phase})
 """ + code[end:]
+        # Both operations are viewer-local once the GPU fence has signalled.
+        # Do them in one worker traversal. Global cleanup remains after the join.
+        finish = "postUpdate()" if player else "afterUpdate()"
+        replace(f"        execute {{\n            {finish}\n        }}",
+                f"        execute {{\n            publishResident()\n            {finish}\n        }}")
     return code

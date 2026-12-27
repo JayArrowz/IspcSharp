@@ -63,11 +63,11 @@ The [latest CI benchmark report] compares generated kernels with scalar C# and e
 
 ### RSProt player and NPC updates
 
-With **2,000 players and 10,000 NPCs** moving and speaking every tick, the fastest median for all 4,000 packets was **2.618 ms** on a Ryzen 9 5900X and RTX 3080. Stock RSProt took **48.716 ms** with the same four workers. A separate Vulkan profile measured **1.126 ms on the GPU alone** with joint submission.
+With **2,000 players and 10,000 NPCs** moving and speaking every tick, joint GPU submission with four workers produced 4,000 packets in **2.175 ms** at the median on a Ryzen 9 5900X and RTX 3080. Stock RSProt took **50.866 ms** with the same worker count. A separate one-worker Vulkan profile measured **0.685 ms on the GPU alone** with joint submission.
 
 ![Player and NPC updates in milliseconds per tick, with median and p95 for one and four workers](benchmarks/Rsprot/results/resident/full-ms.svg)
 
-[Timings for all five workloads](benchmarks/Rsprot/README.md#player-and-npc-timings) · [RSProt maintainer handoff](benchmarks/Rsprot/README.md#how-gpu-execution-got-close-to-1-ms) · [Scope, byte parity and reproduction](benchmarks/Rsprot/Resident.md)
+[Timings for all five workloads](benchmarks/Rsprot/README.md#player-and-npc-timings) · [RSProt maintainer handoff](benchmarks/Rsprot/README.md#how-gpu-execution-fell-below-1-ms) · [Scope, byte parity and reproduction](benchmarks/Rsprot/Resident.md)
 
 ## Explore the wiki
 

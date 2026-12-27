@@ -1,21 +1,39 @@
 // One workgroup owns a viewer. Each field has an exclusive bit range. OR
 // permits adjacent writers to share a word, including unaligned boundaries.
-layout(local_size_x=128) in;
+#ifndef ISPC_GROUP_SIZE
+#define ISPC_GROUP_SIZE 128
+#endif
+#ifdef RESIDENT
+#include "Workgroup.glsl"
+#define lane ISPC_LANE
+#define prefix ispcExclusiveSum
+#else
+#define lane gl_LocalInvocationID.x
+#endif
+layout(local_size_x=ISPC_GROUP_SIZE) in;
 layout(binding=0,std430) readonly buffer Snapshot { int d[]; };
 layout(binding=1,std430) buffer History { uint state[]; };
 layout(binding=2,std430) writeonly buffer Result { uint rows[]; };
 layout(push_constant) uniform Params { uint first; } p;
 
-#define lane gl_LocalInvocationID.x
-#define viewer (gl_WorkGroupID.x+1u)
+// A bijection over the fixed 2,000 viewers. Interleave eight blocks of
+// viewers so groups publishing long rows can run alongside short rows.
+#ifdef INTERLEAVE
+#define viewerIndex ((gl_WorkGroupID.x%8u)*250u+gl_WorkGroupID.x/8u)
+#else
+#define viewerIndex gl_WorkGroupID.x
+#endif
+#define viewer (viewerIndex+1u)
 shared uint packet[2048];
 shared uint members[254];
 shared uint masks[508], starts[508];
+#ifndef RESIDENT
 shared uvec4 sums[128];
+#endif
 
 void beginRow() {
-    for(uint i=lane;i<2048;i+=128) packet[i]=0;
-    for(uint i=lane;i<254;i+=128) members[i]=0;
+    for(uint i=lane;i<2048;i+=ISPC_GROUP_SIZE) packet[i]=0;
+    for(uint i=lane;i<254;i+=ISPC_GROUP_SIZE) members[i]=0;
     barrier();
 }
 void member(uint index, uint id) {
@@ -28,6 +46,7 @@ bool inRange(uint v, uint a, int radius) {
 }
 // Exclusive offsets and inclusive workgroup totals. Components count
 // bitstream bits, extended bytes, extended blocks and published members.
+#ifndef RESIDENT
 uvec4 prefix(uvec4 v, out uvec4 total) {
     sums[lane]=v;
     barrier();
@@ -42,6 +61,7 @@ uvec4 prefix(uvec4 v, out uvec4 total) {
     barrier();
     return base;
 }
+#endif
 void put(inout uint bit, uint n, uint val) {
     if(n==0) return;
     uint i=bit>>5, rem=32-(bit&31);
@@ -67,21 +87,29 @@ void publish(uvec4 total) {
     barrier();
     uint header=(total.x+7)/8;
     uint bytes=header+total.y;
-    uint base=gl_WorkGroupID.x*10256;
+#ifdef RESIDENT
+    // First 2,000 contiguous 1 KiB headers, then 128-byte aligned
+    // packet starts. Each warp writes a full cache line at a time.
+    uint base=viewerIndex*256u;
+    uint payload=2000u*256u+viewerIndex*10016u;
+#else
+    uint base=viewerIndex*10256;
+    #define payload (base+256)
+#endif
     if(lane==0) {
         rows[base]=bytes<=40000 && header<=8192 && total.z<=508 ? bytes : 0xffffffffu;
         rows[base+1]=total.w;
     }
-    for(uint i=lane;i<min(254u,(total.w+1)/2);i+=128) rows[base+2+i]=members[i];
+    for(uint i=lane;i<min(254u,(total.w+1)/2);i+=ISPC_GROUP_SIZE) rows[base+2+i]=members[i];
     // Keep shared memory bounded even on resize ticks with 20+ KiB of
     // appearance data. A descriptor may straddle two transfer windows.
     for(uint window=0;window<min(bytes,40000u);window+=8192) {
         if(window!=0) {
             barrier();
-            for(uint i=lane;i<2048;i+=128) packet[i]=0;
+            for(uint i=lane;i<2048;i+=ISPC_GROUP_SIZE) packet[i]=0;
             barrier();
         }
-        for(uint i=lane;i<min(total.z,508u);i+=128) {
+        for(uint i=lane;i<min(total.z,508u);i+=ISPC_GROUP_SIZE) {
             uint dest=header+starts[i], size=masks[i]>>24, src=masks[i]&0xffffff;
             if(dest+size<=window || dest>=window+8192) continue;
             uint j=dest<window ? window-dest : 0;
@@ -97,7 +125,7 @@ void publish(uvec4 total) {
             }
         }
         barrier();
-        for(uint i=lane;i<min(2048u,(min(bytes,40000u)-window+3)/4);i+=128)
-            rows[base+256+window/4+i]=swapBytes(packet[i]);
+        for(uint i=lane;i<min(2048u,(min(bytes,40000u)-window+3)/4);i+=ISPC_GROUP_SIZE)
+            rows[payload+window/4+i]=swapBytes(packet[i]);
     }
 }

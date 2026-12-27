@@ -8,6 +8,12 @@
     <IlcInstructionSet>native</IlcInstructionSet>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(ShaderStudy)' == 'true'">
+    <DefineConstants>$(DefineConstants);SHADER_STUDY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ShaderStudy)' == 'true'">
+    <EmbeddedResource Include="../target/tuning/target/*.spv" LogicalName="%(Filename).spv" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(GpuTiming)' == 'true'">
     <DefineConstants>$(DefineConstants);GPU_TIMING</DefineConstants>
   </PropertyGroup>
