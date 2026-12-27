@@ -9,6 +9,42 @@ public static class Program
     public static void Main(string[] args)
     {
         PrintEnvironmentBanner();
+        if (args is ["--gpu-reductions"] or ["--gpu-reductions", "--shared"])
+        {
+            GpuBenchmarks.Reductions(enableSubgroupArithmetic: args.Length == 1);
+            return;
+        }
+
+        if (args is ["--gpu-api"])
+        {
+            GpuBenchmarks.Api();
+            return;
+        }
+
+        if (args is ["--gpu-manual"])
+        {
+            GpuBenchmarks.Manual();
+            return;
+        }
+
+        if (args is ["--gpu-parity"])
+        {
+            GpuBenchmarks.Parity();
+            return;
+        }
+
+        if (args is ["--gpu-features"])
+        {
+            GpuBenchmarks.Features();
+            return;
+        }
+
+        if (args is ["--gpu"])
+        {
+            GpuBenchmarks.Run();
+            return;
+        }
+
         if (args is ["--lookup-pairs", string path])
         {
             string half = HalfMath.IsAccelerated ? "FP16" : "managed";
@@ -72,7 +108,7 @@ public static partial class GeneratedKernels
     /// is independent, and <paramref name="half"/> is uniform so <c>prev[i + half]</c> is an affine
     /// index and stays a contiguous load rather than a gather. Math.Min on int lanes is pminsd.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SparseTableLevel(int[] prev, int[] cur, int half, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -90,10 +126,11 @@ public static partial class GeneratedKernels
     /// (ISPC101). Queries are embarrassingly parallel, but memory latency, not arithmetic, is what
     /// this loop is made of.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void RmqQueryBatch(
         int[] table, int[] logTable, int[] ls, int[] rs, int[] output, int stride, int count)
     {
+#pragma warning disable ISPC211 // Exercise non-contiguous GPU reads.
 #pragma warning disable ISPC101 // This benchmark measures indexed memory access.
         foreach (int q in Spmd.Range(count))
         {
@@ -104,6 +141,7 @@ public static partial class GeneratedKernels
             output[q] = Math.Min(table[(k * stride) + l], table[(k * stride) + r - span + 1]);
         }
 #pragma warning restore ISPC101
+#pragma warning restore ISPC211
     }
     /// <summary>
     /// Branchless saturate + scale, best case for SIMD.
@@ -112,9 +150,10 @@ public static partial class GeneratedKernels
     /// <param name="output"></param>
     /// <param name="scale"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ClampScale(float[] input, float[] output, float scale, int count)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             float x = input[i];
@@ -124,6 +163,7 @@ public static partial class GeneratedKernels
                 x = 1f;
             output[i] = x * scale;
         }
+#pragma warning restore ISPC210
     }
 
     /// <summary>
@@ -132,7 +172,7 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="result"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SumOfSquares(float[] input, float[] result, int count)
     {
         float sum = 0f;
@@ -152,7 +192,7 @@ public static partial class GeneratedKernels
     /// <param name="b"></param>
     /// <param name="result"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void DotProduct(float[] a, float[] b, float[] result, int count)
     {
         float sum = 0f;
@@ -172,7 +212,7 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="count"></param>
     /// <returns></returns>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static long WideSum(int[] input, int count)
     {
         long sum = 0;
@@ -192,7 +232,7 @@ public static partial class GeneratedKernels
     /// <param name="b"></param>
     /// <param name="c"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void VectorAdd(float[] a, float[] b, float[] c, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -209,7 +249,7 @@ public static partial class GeneratedKernels
     /// <param name="y"></param>
     /// <param name="alpha"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Saxpy(float[] x, float[] y, float alpha, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -225,7 +265,7 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void IntMix(int[] input, int[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -247,7 +287,7 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void LongHash(long[] input, long[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -268,7 +308,7 @@ public static partial class GeneratedKernels
     /// <param name="output"></param>
     /// <param name="exposure"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void DoubleTonemap(double[] input, double[] output, double exposure, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -284,7 +324,7 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="count"></param>
     /// <returns></returns>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static double PreciseSum(float[] input, int count)
     {
         double sum = 0d;
@@ -302,7 +342,7 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="count"></param>
     /// <returns></returns>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static float ArrayMax(float[] input, int count)
     {
         float mx = float.NegativeInfinity;
@@ -322,15 +362,15 @@ public static partial class GeneratedKernels
     /// <param name="indices"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void GatherRead(float[] table, int[] indices, float[] output, int count)
     {
-#pragma warning disable ISPC101 // This benchmark measures indexed memory access.
+#pragma warning disable ISPC101, ISPC211 // This benchmark measures indexed memory access.
         foreach (int i in Spmd.Range(count))
         {
             output[i] = table[indices[i]];
         }
-#pragma warning restore ISPC101
+#pragma warning restore ISPC101, ISPC211
     }
 
     /// <summary>
@@ -340,7 +380,7 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SinCos(float[] input, float[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -357,7 +397,7 @@ public static partial class GeneratedKernels
     /// <param name="output"></param>
     /// <param name="exposure"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Tonemap(float[] input, float[] output, float exposure, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -372,7 +412,7 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void AddOne(float[] input, float[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -387,9 +427,10 @@ public static partial class GeneratedKernels
     /// <param name="input"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void NewtonSqrt(float[] input, float[] output, int count)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             float x = input[i];
@@ -404,6 +445,7 @@ public static partial class GeneratedKernels
 
             output[i] = guess;
         }
+#pragma warning restore ISPC210
     }
 
     /// <summary>
@@ -419,9 +461,10 @@ public static partial class GeneratedKernels
     /// <param name="maxIter"></param>
     /// <param name="width"></param>
     /// <param name="height"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Mandelbrot(int[] iters, float minX, float minY, float dx, float dy, int maxIter, int width, int height)
     {
+#pragma warning disable ISPC210 // Intentional divergent GPU control flow.
         foreach (var (x, y) in Spmd.Range2D(width, height))
         {
             float cx = minX + (x * dx);
@@ -439,6 +482,7 @@ public static partial class GeneratedKernels
 
             iters[(y * width) + x] = i;
         }
+#pragma warning restore ISPC210
     }
 
     /// <summary>
@@ -450,7 +494,7 @@ public static partial class GeneratedKernels
     /// </summary>
     /// <param name="real"></param>
     /// <param name="imag"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Transform(float[] real, float[] imag)
     {
         int n = real.Length;
@@ -518,7 +562,7 @@ public static partial class GeneratedKernels
     /// <param name="start"></param>
     /// <param name="half"></param>
     /// <param name="angle"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void FftGroup(float[] real, float[] imag, int start, int half, float angle)
     {
         foreach (int k in Spmd.Range(half))
@@ -553,7 +597,7 @@ public static partial class GeneratedKernels
     /// <param name="n"></param>
     /// <param name="m"></param>
     /// <param name="p"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MatMulT(float[,] a, float[,] bT, float[,] c, int n, int m, int p)
     {
         for (int row = 0; row < n; row++)
@@ -580,7 +624,7 @@ public static partial class GeneratedKernels
     /// <param name="row"></param>
     /// <param name="m"></param>
     /// <param name="p"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MatMulTRow(float[,] a, float[,] bT, float[,] c, int row, int m, int p)
     {
         for (int col = 0; col < p; col++)
@@ -602,7 +646,7 @@ public static partial class GeneratedKernels
     /// <param name="output"></param>
     /// <param name="amount"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ByteBrighten(byte[] input, byte[] output, byte amount, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -618,7 +662,7 @@ public static partial class GeneratedKernels
     /// <param name="b"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ShortQ16(short[] a, short[] b, short[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -628,7 +672,7 @@ public static partial class GeneratedKernels
     }
 
     /// <summary>Sum a byte buffer into a wide accumulator.</summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static long ByteSum(byte[] input, int count)
     {
         long sum = 0;
@@ -639,7 +683,7 @@ public static partial class GeneratedKernels
     }
 
     /// <summary>Saturating signed addition at native short width.</summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ShortMix(short[] a, short[] b, short[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -1082,7 +1126,7 @@ public class FftBench
     }
 
     // Bit-reversal + stages serial; each stage's groups run in parallel over FftGroup_Simd.
-    private static void ParallelFft(float[] real, float[] imag, int n)
+    internal static void ParallelFft(float[] real, float[] imag, int n)
     {
         int j = 0;
         for (int i = 1; i < n; i++)

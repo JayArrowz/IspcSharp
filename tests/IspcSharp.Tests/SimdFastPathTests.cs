@@ -34,7 +34,7 @@ internal static partial class FastPathKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static float Max(float[] input, float seed, int start, int end)
     {
         float result = seed;

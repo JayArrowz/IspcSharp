@@ -18,14 +18,14 @@ internal static partial class FeatureKernels
             c[i] = a[i] + b[i];
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MultiplyStreams(short[] a, short[] b, short[] c, int n)
     {
         foreach (int i in Spmd.Range(n))
             c[i] = (short)((a[i] * b[i]) >> 16);
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static int Filter(float[] input, float[] output, float threshold, int n)
     {
         int written = 0;
@@ -38,7 +38,7 @@ internal static partial class FeatureKernels
         return written;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static int FilterInt(int[] input, int[] output, int n)
     {
         int written = 1;
@@ -64,11 +64,13 @@ internal static partial class FeatureKernels
         return written;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void PlainLookup(int[] table, int[] keys, int[] output, int start, int end)
     {
+#pragma warning disable ISPC211 // Exercise non-contiguous GPU reads.
         foreach (int i in Spmd.Range(start, end))
             output[i] = table[keys[i]];
+#pragma warning restore ISPC211
     }
 
     [Spmd]
@@ -98,9 +100,10 @@ internal static partial class FeatureKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void TileCountdown(int[] counts, int[] output, int width, int height)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (var (x, y) in Spmd.Range2DCompact(width, height))
         {
             int index = (y * width) + x;
@@ -114,6 +117,7 @@ internal static partial class FeatureKernels
 
             output[index] = sum;
         }
+#pragma warning restore ISPC210
     }
 
     [Spmd]
@@ -166,7 +170,7 @@ internal static partial class FeatureKernels
         }
     }
 
-    [Spmd(Instrument = true)]
+    [Spmd(GenerateGpu = true, Instrument = true)]
     public static int Spatial(int[] src, int[] dst, int width, int height)
     {
         int total = 0;
@@ -193,9 +197,10 @@ internal static partial class FeatureKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Histogram(int[] keys, int[] bins, int n)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(n))
         {
             if (keys[i] >= 0)
@@ -203,6 +208,7 @@ internal static partial class FeatureKernels
                 Atomic.Add(bins, keys[i], 1);
 #pragma warning restore IDE0058
         }
+#pragma warning restore ISPC210
     }
 
     [Spmd]
@@ -217,32 +223,34 @@ internal static partial class FeatureKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void HalfScale(ReadOnlySpan<Half> input, Span<Half> output, int n)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(n))
         {
             float x = (float)input[i];
             if (x >= 0f)
                 output[i] = (Half)(x * 1.25f);
         }
+#pragma warning restore ISPC210
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Unsigned(uint[] input, uint[] output, uint limit, int n)
     {
         foreach (int i in Spmd.Range(n))
             output[i] = input[i] > limit ? input[i] >> 1 : input[i] * 3u;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void UnsignedLong(ulong[] input, ulong[] output, int n)
     {
         foreach (int i in Spmd.Range(n))
             output[i] = (input[i] >> 32) ^ input[i];
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void UnsignedShort(ReadOnlySpan<ushort> a, Span<ushort> b, int n)
     {
         foreach (int i in Spmd.Range(n))

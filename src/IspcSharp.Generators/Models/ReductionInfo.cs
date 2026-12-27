@@ -1,8 +1,8 @@
-﻿namespace IspcSharp.Generators.Models;
+namespace IspcSharp.Generators.Models;
 
-internal sealed class ReductionInfo
+internal sealed record ReductionInfo
 {
-    public string Name { get; set; } = "";
-    public Kind LaneKind { get; set; }
-    public ReduceOp Op { get; set; }
+    public string Name { get; init; } = "";
+    public Kind LaneKind { get; init; }
+    public ReduceOp Op { get; init; }
 }

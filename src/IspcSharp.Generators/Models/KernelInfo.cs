@@ -14,13 +14,14 @@ internal sealed record KernelInfo(
     string TypeName,
     bool TypeIsPartial,
     string Namespace,
-    EquatableReadOnlyList<ConstInfo> Consts)
+    EquatableReadOnlyList<ConstInfo> Consts,
+    KernelPlan? Plan)
 {
-    public static KernelInfo From(MethodDeclarationSyntax m, SemanticModel? model = null)
+    public static KernelInfo From(MethodDeclarationSyntax m, SemanticModel model, KernelPlan? plan)
     {
         var (header, typeName, isPartial, ns) = DeclarationModel.ContainerOf(m);
         return new KernelInfo(
             m.Identifier.Text, m.ToFullString(), header, typeName, isPartial, ns,
-            ConstScan.From(m, model));
+            ConstScan.From(m, model), plan);
     }
 }

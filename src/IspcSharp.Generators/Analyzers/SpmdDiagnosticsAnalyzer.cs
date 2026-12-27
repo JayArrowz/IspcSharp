@@ -59,7 +59,7 @@ public sealed class SpmdDiagnosticsAnalyzer : DiagnosticAnalyzer
         {
             if (isKernel)
             {
-                var info = KernelInfo.From(method, ctx.SemanticModel);
+                var info = KernelInfo.From(method, ctx.SemanticModel, KernelIr.Lower(method, ctx.SemanticModel)?.Plan);
                 var fnMap = SpmdGenerator.ScopedFunctionMap(functions, info.Namespace, info.TypeName);
                 _ = SpmdGenerator.GenerateKernelSource(info, method, structMap, fnMap, ctx.ReportDiagnostic);
             }

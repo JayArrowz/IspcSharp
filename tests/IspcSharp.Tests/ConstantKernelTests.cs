@@ -95,7 +95,7 @@ public static partial class ConstKernels
     }
 
     /// <summary>A <c>static readonly</c> field: uniform at runtime, so it broadcasts too.</summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void StaticReadonlyBias(float[] input, float[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -157,7 +157,7 @@ public static partial class ConstKernels
     /// A constant used before the loop, inside it, and in the trailing scalar statement, so
     /// the companion's scalar tail has to resolve it as well as the vector body.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static float ConstWeightedSum(float[] input, int count)
     {
         float sum = 0f;
@@ -250,7 +250,7 @@ public static partial class ConstKernels
         return new Word2 { W0 = k0, W1 = k1 };
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ConstNameMatchesField(int[] a, int[] outW0, int[] outW1, int count)
     {
         foreach (int i in Spmd.Range(count))

@@ -1,5 +1,7 @@
 <Project>
   <PropertyGroup>
+    <LangVersion>14.0</LangVersion>
+    <VersionPrefix>2.0.0</VersionPrefix>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
   </PropertyGroup>
 </Project>

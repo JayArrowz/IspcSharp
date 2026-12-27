@@ -119,7 +119,7 @@ public partial class LaneFeatureBench
     [Benchmark, BenchmarkCategory("Shift")]
     public void ShiftSimd() => VariableShift_Simd(_data, _counts, _output, N);
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void VariableShift(long[] input, long[] shifts, long[] result, int count)
     {
         foreach (int i in Spmd.Range(count))

@@ -8,7 +8,7 @@ namespace IspcSharp.Benchmarks;
 
 public static partial class GeneratedKernels
 {
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static int Filter(float[] input, float[] output, float threshold, int n)
     {
         int written = 0;
@@ -21,16 +21,19 @@ public static partial class GeneratedKernels
         return written;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SharedLookup(float[] table, int[] indices, float[] output, int n)
     {
+#pragma warning disable ISPC211 // Exercise non-contiguous GPU reads.
         foreach (int i in Spmd.Range(n))
             output[i] = table[Spmd.CoherentIndex(indices[i])];
+#pragma warning restore ISPC211
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Branch(float[] input, float[] output, int n)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(n))
         {
             float x = input[i];
@@ -39,9 +42,10 @@ public static partial class GeneratedKernels
             else
                 output[i] = x - 1f;
         }
+#pragma warning restore ISPC210
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Unsigned(uint[] input, uint[] output, uint threshold, int n)
     {
         foreach (int i in Spmd.Range(n))
@@ -352,9 +356,10 @@ public class UnsignedBench
 
 public static partial class GeneratedKernels
 {
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void RowWork(int[] steps, int[] output, int width, int height)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (var (x, y) in Spmd.Range2D(width, height))
         {
             int index = (y * width) + x;
@@ -368,11 +373,13 @@ public static partial class GeneratedKernels
 
             output[index] = state;
         }
+#pragma warning restore ISPC210
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void TileWork(int[] steps, int[] output, int width, int height)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
 #pragma warning disable ISPC101, ISPC102 // This benchmark measures indexed memory access.
         foreach (var (x, y) in Spmd.Range2DCompact(width, height))
         {
@@ -388,6 +395,7 @@ public static partial class GeneratedKernels
             output[index] = state;
         }
 #pragma warning restore ISPC101, ISPC102
+#pragma warning restore ISPC210
     }
 }
 

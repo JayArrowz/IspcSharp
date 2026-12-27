@@ -9,9 +9,6 @@ permissions:
   contents: write # required to upload assets to the release
   id-token: write
 
-env:
-  CONFIGURATION: Release
-
 jobs:
   version:
     name: Resolve version
@@ -22,8 +19,9 @@ jobs:
     steps:
       - id: v
         shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          TAG="${{ github.event.release.tag_name }}"
           VERSION="${TAG#v}"
           if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$'; then
             echo "::error::Release tag '$TAG' is not of the form vX.X.X"
@@ -51,34 +49,29 @@ jobs:
             10.0.x
             11.0.x
 
+      - name: Pack and verify IspcSharp, IspcSharp.Generators and IspcSharp.Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+          bash .github/scripts/pack.sh "$VERSION"
+
       - name: NuGet login (OIDC → temp API key)
         uses: NuGet/login@v1
         id: login
         with:
           user: JayArrowz
 
-      - name: Pack IspcSharp
-        run: >
-          dotnet pack src/IspcSharp/IspcSharp.csproj
-          -c "$CONFIGURATION"
-          -p:MinVerVersionOverride="$VERSION"
-          -o artifacts/nuget
-
-      - name: Pack IspcSharp.Generators
-        run: >
-          dotnet pack src/IspcSharp.Generators/IspcSharp.Generators.csproj
-          -c "$CONFIGURATION"
-          -p:MinVerVersionOverride="$VERSION"
-          -o artifacts/nuget
-
       - name: Push to NuGet.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: >
           dotnet nuget push "artifacts/nuget/*.nupkg"
-          --api-key ${{steps.login.outputs.NUGET_API_KEY}}
+          --api-key "$NUGET_API_KEY"
           --source https://api.nuget.org/v3/index.json
           --skip-duplicate
 
       - name: Attach packages to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.version.outputs.tag }}" artifacts/nuget/*.nupkg --clobber
+          TAG: ${{ needs.version.outputs.tag }}
+        run: gh release upload "$TAG" artifacts/nuget/*.nupkg artifacts/nuget/*.snupkg --clobber

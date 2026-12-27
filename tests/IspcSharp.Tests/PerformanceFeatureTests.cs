@@ -55,15 +55,17 @@ internal static partial class PerformanceKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Lookup(ulong[] source, ulong[] indices, ulong[] output, int n)
     {
+#pragma warning disable ISPC210, ISPC211 // Intentional GPU coverage of varying lanes.
         foreach (int i in Spmd.Range(n))
         {
             ulong k = indices[i];
             if (k != ulong.MaxValue)
                 output[k] = Math.Max(source[k], 7UL) ^ (k * 3UL);
         }
+#pragma warning restore ISPC210, ISPC211
     }
 
     [Spmd]

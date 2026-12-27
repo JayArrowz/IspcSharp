@@ -293,7 +293,7 @@ public static partial class StructKernels
     /// Kernel returning a [SpmdStruct] built from three reduction accumulators after the loop
     /// (sum / min / max), the ISPC 'export a struct' pattern.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static Stats Summarize(float[] a, int count)
     {
         float sum = 0f;
@@ -320,7 +320,7 @@ public static partial class StructKernels
     /// Kernel: build a struct with array members (array + sized-empty initializers), pass it to a
     /// helper that indexes the array members, ISPC's struct-with-array-members feature.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ApplyPoly(float[] c0, float[] c1, float[] c2, float[] bias, float[] x, float[] o, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -333,7 +333,7 @@ public static partial class StructKernels
     /// <summary>
     /// Kernel: allocate a struct with array members, write each element (float and int arrays), read back.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void PolyTags(float[] x, float[] o, int[] tag, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -352,7 +352,7 @@ public static partial class StructKernels
     /// Uniform [SpmdStruct] kernel parameter (ISPC's 'uniform struct' export arg): scalar
     /// field, literal-indexed array members (float AND int), all broadcast per gang.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void EvalUniformPoly(float[] xs, float[] ys, Poly p, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -367,7 +367,7 @@ public static partial class StructKernels
     /// param (it's an ordinary scalar array), unlike varying struct locals which need a
     /// compile-time literal.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ScaleBySelectedCoef(float[] xs, float[] ys, Poly p, int idx, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -380,7 +380,7 @@ public static partial class StructKernels
     /// Uniform→varying struct broadcast: assigning the uniform param to a struct local
     /// splats every field gang (ISPC's implicit uniform→varying struct conversion).
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void PolyThroughLocal(float[] xs, float[] ys, Poly p, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -393,7 +393,7 @@ public static partial class StructKernels
     /// <summary>
     /// Uniform struct passed straight into a [SpmdFunction] helper's struct parameter.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MulByUniformComplex(float[] re, float[] im, float[] outRe, float[] outIm, Complex w, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -410,7 +410,7 @@ public static partial class StructKernels
     /// itself (the loop variable indexes it), lowered to a gather like ISPC. The 3-element
     /// range is narrower than any gang, so this exercises the scalar tail too.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static float SumCoefs(Poly poly)
     {
         float sum = 0;
@@ -426,7 +426,7 @@ public static partial class StructKernels
     /// Lane-varying gather from a uniform array member in a full-width data loop: each
     /// element selects a coefficient (float member) and a tag (int member) per lane.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SelectCoefPerLane(int[] sel, float[] o, int[] tags, Poly p, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -440,7 +440,7 @@ public static partial class StructKernels
     /// Lane-varying gathers from 64-bit (double/long) array members inside a 32-bit kernel:
     /// values come back as full-gang-width VDouble2/VLong2 pairs (widened two-part gathers).
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SelectWide32(int[] sel, float[] o, int[] o2, Wide64 w, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -454,7 +454,7 @@ public static partial class StructKernels
     /// Double kernel: lane-varying gathers from a double member (native) and a float member
     /// (widening gather) of a uniform struct.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SelectInDoubleKernel(double[] sel, double[] o, double[] o2, double[] o3, Wide64 w, Poly p, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -469,7 +469,7 @@ public static partial class StructKernels
     /// Long kernel: lane-varying gathers from a long member (native) and an int member
     /// (widening gather) of a uniform struct.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SelectInLongKernel(long[] sel, long[] o, long[] o2, long[] o3, Wide64 w, Poly p, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -484,7 +484,7 @@ public static partial class StructKernels
     /// Narrow struct fields as a uniform param: gathered byte/short array members plus
     /// broadcast byte/short scalar fields, all computing in int lanes.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void NarrowStructUniform(int[] sel, int[] o, NarrowFields n, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -497,9 +497,10 @@ public static partial class StructKernels
     /// Narrow struct fields on a varying local: uniform→varying broadcast, literal
     /// array-member indexing, and a masked narrow-cast field write.
     /// </summary>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void NarrowStructLocal(int[] sel, int[] o, NarrowFields n, int count)
     {
+#pragma warning disable ISPC210 // Intentional GPU coverage of varying lanes.
         foreach (int i in Spmd.Range(count))
         {
             NarrowFields q = n;
@@ -507,6 +508,7 @@ public static partial class StructKernels
                 q.Flag = (byte)(q.Flag + 200);
             o[i] = q.B[1] + q.S[2] + q.Flag;
         }
+#pragma warning restore ISPC210
     }
 }
 

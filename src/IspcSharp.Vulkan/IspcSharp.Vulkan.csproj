@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PackageId>IspcSharp.Vulkan</PackageId>
+    <PackageTags>vulkan;spir-v;gpu;compute;spmd;simd</PackageTags>
+    <PackageProjectUrl>https://github.com/JayArrowz/IspcSharp</PackageProjectUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>false</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <Description>Persistent Vulkan compute buffers and dispatch for IspcSharp generated SPIR-V kernels.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Authors>JayArrowz</Authors>
+    <RepositoryUrl>https://github.com/JayArrowz/IspcSharp</RepositoryUrl>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../IspcSharp.Generators/IspcSharp.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <PackageReference Include="MinVer" Version="7.0.0" PrivateAssets="all" />
+    <InternalsVisibleTo Include="IspcSharp.Tests" />
+    <PackageReference Include="Silk.NET.Vulkan" Version="2.23.0" />
+  </ItemGroup>
+</Project>

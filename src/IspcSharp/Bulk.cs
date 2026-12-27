@@ -1,6 +1,9 @@
 using System;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -15,44 +18,225 @@ public static partial class Memory
            end <= a.Length && end <= b.Length && end <= output.Length &&
            !a.Overlaps(output) && !b.Overlaps(output);
 
-    /// <summary>Add large disjoint float streams and return the first unprocessed index.</summary>
-    public static unsafe int AddStreaming(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
+    /// <summary>Add disjoint float streams and return the first unprocessed index.</summary>
+    public static int AddBlocks(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
         Span<float> output, int start, int end)
+        => FloatBlocks<Sum>(a, b, output, start, end, 0);
+
+    /// <summary>Compute a * gain + b for disjoint streams. Returns the first unprocessed index.</summary>
+    public static int MultiplyAddBlocks(ReadOnlySpan<float> a, float gain, ReadOnlySpan<float> b,
+        Span<float> output, int start, int end)
+        => FloatBlocks<ScaledSum>(a, b, output, start, end, gain);
+
+    // Value-type specialization lets the JIT inline the arithmetic without
+    // branching on the operation or invoking delegates in the inner loop.
+    private interface IFloatOperation
     {
-        // Avoid a read for ownership on large, write-only destinations.
-        // Parallel workers receive smaller slices of the iteration range
-        // over the same buffers. Gate on the stream size as well as the chunk.
-        if (!Avx.IsSupported || output.Length < 1 << 21 || !CanProcess(a, b, output, start, end, 16384))
+        static abstract Vector<float> Apply(Vector<float> a, Vector<float> gain, Vector<float> b);
+        static abstract Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b);
+    }
+
+    private readonly struct Sum : IFloatOperation
+    {
+        public static Vector<float> Apply(Vector<float> a, Vector<float> gain, Vector<float> b) => a + b;
+        public static Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b) => a + b;
+    }
+
+    private readonly struct ScaledSum : IFloatOperation
+    {
+        public static Vector<float> Apply(Vector<float> a, Vector<float> gain, Vector<float> b)
+            => VFloat.MulAdd(new(a), new(gain), new(b)).V;
+        public static Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b)
+            => Fma.IsSupported || VFloat.LaneCount == 16 ? Avx512F.FusedMultiplyAdd(a, gain, b) : (a * gain) + b;
+    }
+
+    // All three slices start at the same index and have equal byte lengths.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool OverlapsRange(ref float source, ref float destination, nuint bytes)
+    {
+        nint delta = Unsafe.ByteOffset(ref source, ref destination);
+        return (nuint)delta < bytes || (nuint)(-delta) < bytes;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FloatBlocks<TOp>(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
+        Span<float> output, int start, int end, float gain) where TOp : struct, IFloatOperation
+    {
+        int w = Vector<float>.Count;
+        // For short SSE sums the simple vector loop was faster in testing.
+        // Avoid the extra alias checks and unrolled loop setup.
+        if (Sse.IsSupported && w == 4 && typeof(TOp) == typeof(Sum) && end - start < 2048)
+            return start;
+        if (!Vector.IsHardwareAccelerated || start < 0 || end <= start || end - start < 8 * w ||
+            end > a.Length || end > b.Length || end > output.Length)
+        {
+            return start;
+        }
+
+        ref float x = ref MemoryMarshal.GetReference(a);
+        ref float y = ref MemoryMarshal.GetReference(b);
+        ref float dst = ref MemoryMarshal.GetReference(output);
+        nuint bytes = (nuint)(end - start) * sizeof(float);
+        if (OverlapsRange(ref x, ref dst, bytes) || OverlapsRange(ref y, ref dst, bytes))
             return start;
 
-        int i = start;
+        // A parallel worker may own just one chunk of a much larger output.
+        bool stream = output.Length >= 1 << 21 && end - start >= 16384 && (Sse.IsSupported || AdvSimd.Arm64.IsSupported);
+        // Vector<float> can stay at 256 bits even when the CPU supports AVX-512.
+        // Use whole cache lines for cached output as well on wide targets.
+        if (stream || (Avx512F.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams))
+            return AlignedBlocks<TOp>(a, b, output, start, end, gain, stream);
+
+        return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CachedBlocks<TOp>(ref float x, ref float y, ref float dst, int start, int end, float gain)
+        where TOp : struct, IFloatOperation
+    {
+        int w = Vector<float>.Count;
+        var scale = new Vector<float>(gain);
+        x = ref Unsafe.Add(ref x, start);
+        y = ref Unsafe.Add(ref y, start);
+        dst = ref Unsafe.Add(ref dst, start);
+        // Advance the three bases together so the unrolled loads and stores
+        // use constant offsets on 128-, 256- and 512-bit targets.
+        int remaining = end - start;
+        nuint width = (uint)w;
+        do
+        {
+            StoreFour<TOp>(ref x, ref y, ref dst, scale);
+            StoreFour<TOp>(ref Unsafe.Add(ref x, 4 * width), ref Unsafe.Add(ref y, 4 * width),
+                ref Unsafe.Add(ref dst, 4 * width), scale);
+            x = ref Unsafe.Add(ref x, 8 * width);
+            y = ref Unsafe.Add(ref y, 8 * width);
+            dst = ref Unsafe.Add(ref dst, 8 * width);
+            remaining -= 8 * w;
+        } while (remaining >= 8 * w);
+
+        return end - remaining;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StoreFour<TOp>(ref float x, ref float y, ref float dst, Vector<float> gain)
+        where TOp : struct, IFloatOperation
+    {
+        nuint w = (uint)Vector<float>.Count;
+        var v0 = TOp.Apply(Vector.LoadUnsafe(ref x), gain, Vector.LoadUnsafe(ref y));
+        var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, w), gain, Vector.LoadUnsafe(ref y, w));
+        var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, 2 * w), gain, Vector.LoadUnsafe(ref y, 2 * w));
+        var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, 3 * w), gain, Vector.LoadUnsafe(ref y, 3 * w));
+        v0.StoreUnsafe(ref dst);
+        v1.StoreUnsafe(ref dst, w);
+        v2.StoreUnsafe(ref dst, 2 * w);
+        v3.StoreUnsafe(ref dst, 3 * w);
+    }
+
+    /// <summary>Add large disjoint float streams and return the first unprocessed index.</summary>
+    public static int AddStreaming(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
+        Span<float> output, int start, int end)
+    {
+        if ((!Sse.IsSupported && !AdvSimd.Arm64.IsSupported) || output.Length < 1 << 21 ||
+            !CanProcess(a, b, output, start, end, 16384))
+        {
+            return start;
+        }
+
+        return AlignedBlocks<Sum>(a, b, output, start, end, 0, stream: true);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe void WideBlock<TOp>(float* x, float* y, float* dst, Vector512<float> scale, bool stream)
+        where TOp : struct, IFloatOperation
+    {
+        var v0 = TOp.Apply(Vector512.Load(x), scale, Vector512.Load(y));
+        var v1 = TOp.Apply(Vector512.Load(x + 16), scale, Vector512.Load(y + 16));
+        var v2 = TOp.Apply(Vector512.Load(x + 32), scale, Vector512.Load(y + 32));
+        var v3 = TOp.Apply(Vector512.Load(x + 48), scale, Vector512.Load(y + 48));
+        if (stream)
+        {
+            v0.StoreAlignedNonTemporal(dst);
+            v1.StoreAlignedNonTemporal(dst + 16);
+            v2.StoreAlignedNonTemporal(dst + 32);
+            v3.StoreAlignedNonTemporal(dst + 48);
+        }
+        else
+        {
+            v0.StoreAligned(dst);
+            v1.StoreAligned(dst + 16);
+            v2.StoreAligned(dst + 32);
+            v3.StoreAligned(dst + 48);
+        }
+    }
+
+    private static unsafe int AlignedBlocks<TOp>(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
+        Span<float> output, int start, int end, float gain, bool stream) where TOp : struct, IFloatOperation
+    {
+        int w = Vector<float>.Count;
+        var scale = new Vector<float>(gain);
+        // Preserve the generated loop's scalar tail, including its separate rounding.
+        int stop = end - ((end - start) % w);
         fixed (float* x = a, y = b, dst = output)
         {
-            // Only stream whole cache lines. Keep the destination pinned
-            // from the alignment check through the last aligned store.
-            if (((nuint)(dst + i) & 3) != 0)
+            if (((nuint)(dst + start) & 3) != 0)
                 return start;
-            for (; ((nuint)(dst + i) & 63) != 0; i++)
-                dst[i] = x[i] + y[i];
+            int i = start + ((int)((0 - (nuint)(dst + start)) & 63) / sizeof(float));
+            // Inputs are disjoint, so partial boundary vectors can overlap the aligned
+            // interior. Use the same vector operation for all lanes, including the peel.
+            for (int j = start; j < i; j += w)
+                TOp.Apply(Vector.Load(x + j), scale, Vector.Load(y + j)).Store(dst + j);
 
             if (Avx512F.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams)
             {
-                for (; i <= end - 16; i += 16)
-                    Avx512F.StoreAlignedNonTemporal(dst + i, Vector512.Load(x + i) + Vector512.Load(y + i));
+                var wide = Vector512.Create(gain);
+                if (stream)
+                {
+                    for (; i <= stop - 64; i += 64)
+                        WideBlock<TOp>(x + i, y + i, dst + i, wide, stream: true);
+                }
+                else
+                {
+                    for (; i <= stop - 64; i += 64)
+                        WideBlock<TOp>(x + i, y + i, dst + i, wide, stream: false);
+                    for (; i <= stop - 16; i += 16)
+                        TOp.Apply(Vector512.Load(x + i), wide, Vector512.Load(y + i)).StoreAligned(dst + i);
+                }
             }
             else
             {
-                for (; i <= end - 16; i += 16)
+                for (; i <= stop - (4 * w); i += 4 * w)
                 {
-                    Avx.StoreAlignedNonTemporal(dst + i, Vector256.Load(x + i) + Vector256.Load(y + i));
-                    Avx.StoreAlignedNonTemporal(dst + i + 8, Vector256.Load(x + i + 8) + Vector256.Load(y + i + 8));
+                    var v0 = TOp.Apply(Vector.Load(x + i), scale, Vector.Load(y + i));
+                    var v1 = TOp.Apply(Vector.Load(x + i + w), scale, Vector.Load(y + i + w));
+                    var v2 = TOp.Apply(Vector.Load(x + i + (2 * w)), scale, Vector.Load(y + i + (2 * w)));
+                    var v3 = TOp.Apply(Vector.Load(x + i + (3 * w)), scale, Vector.Load(y + i + (3 * w)));
+                    if (AdvSimd.Arm64.IsSupported && w == 4)
+                    {
+                        AdvSimd.Arm64.StorePairNonTemporal(dst + i, v0.AsVector128(), v1.AsVector128());
+                        AdvSimd.Arm64.StorePairNonTemporal(dst + i + 8, v2.AsVector128(), v3.AsVector128());
+                    }
+                    else
+                    {
+                        v0.StoreAlignedNonTemporal(dst + i);
+                        v1.StoreAlignedNonTemporal(dst + i + w);
+                        v2.StoreAlignedNonTemporal(dst + i + (2 * w));
+                        v3.StoreAlignedNonTemporal(dst + i + (3 * w));
+                    }
                 }
             }
 
-            StoreFence();
+            if (stream)
+                StoreFence();
+            for (; i <= stop - w; i += w)
+                TOp.Apply(Vector.Load(x + i), scale, Vector.Load(y + i)).Store(dst + i);
+            if (i < stop)
+            {
+                int last = stop - w;
+                TOp.Apply(Vector.Load(x + last), scale, Vector.Load(y + last)).Store(dst + last);
+            }
         }
 
-        return i;
+        return stop;
     }
 
     /// <summary>Multiply signed short streams, keeping the high halves, and return the first unprocessed index.</summary>

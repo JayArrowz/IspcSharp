@@ -202,7 +202,7 @@ public static partial class ByteShortKernels
     /// <param name="idx"></param>
     /// <param name="vals"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ByteScatterWrite(byte[] dest, int[] idx, int[] vals, int count)
     {
         foreach (int i in Spmd.Range(count))
