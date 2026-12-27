@@ -1,0 +1,13 @@
+build,fork,scenario,workers,engine,warm_ticks,warm_tail_compile_ms,measured_compile_ms,measured_wall_ms
+before,1,mixed,1,IspcSharp,384,1,16,930
+after,1,mixed,1,IspcSharp,384,1,16,943
+after,2,mixed,1,IspcSharp,384,2,17,969
+before,2,mixed,1,IspcSharp,384,1,17,957
+before,1,mixed,4,IspcSharp,384,1,14,609
+after,1,mixed,4,IspcSharp,384,2,35,612
+after,2,mixed,4,IspcSharp,384,2,22,582
+before,2,mixed,4,IspcSharp,384,1,18,582
+before,1,full,4,IspcSharp,384,2,8,2385
+after,1,full,4,IspcSharp,384,1,7,2367
+after,2,full,4,IspcSharp,384,1,7,2415
+before,2,full,4,IspcSharp,384,1,7,2551

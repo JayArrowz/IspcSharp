@@ -15,7 +15,8 @@ CASES = [(256, "packed"), (400, "resize"), (16, "mixed"), (25, "churn")]
 def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, choices=None, fork=None, root=ROOT):
     cp = ["target/classes", (root / "target/cp").read_text().strip()]
     if engine != "RSProt":
-        cp.insert(0, "target/stream-classes" if engine == "Pipeline" else "target/patched")
+        cp.insert(0, "target/resident-classes" if engine in ("ResidentSerial", "Resident") else
+                  "target/stream-classes" if engine == "Pipeline" else "target/patched")
     folder.mkdir(parents=True, exist_ok=True)
     # A missing capture must fail the comparison even after a prior run.
     for suffix in (".bin", "-end.bin"):
@@ -51,10 +52,13 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, ch
 
 
 def run(args):
-    name = "pipeline" if args.pipeline else "gpu" if args.gpu else "benchmark"
+    name = "resident" if args.resident else "pipeline" if args.pipeline else "gpu" if args.gpu else "benchmark"
     dest = ROOT / "target" / (f"{name}-{args.scenario}" if args.scenario else name)
+    runtime = ROOT / "target/resident-run" if args.resident else ROOT
     engines = ["RSProt", "IspcSharp", "GPU", "Auto"] if args.gpu else ENGINES
-    if args.pipeline:
+    if args.resident:
+        engines = ["RSProt", "IspcSharp", "Pipeline", "ResidentSerial", "Resident"]
+    elif args.pipeline:
         engines = ["RSProt", "IspcSharp", "GPU", "Pipeline"]
     dest.mkdir(parents=True, exist_ok=True)
     cases = CASES[:2] if args.crowds else CASES
@@ -70,7 +74,8 @@ def run(args):
         telemetry.writerow("scenario workers engine warm_ticks warm_tail_compile_ms measured_compile_ms measured_wall_ms".split())
         samples = csv.writer(times, lineterminator="\n")
         density = csv.writer(counts, lineterminator="\n")
-        samples.writerow("engine group scenario tick player_ns npc_ns player_bytes npc_bytes fork workers".split())
+        samples.writerow("engine group scenario tick player_ns npc_ns player_bytes npc_bytes fork workers".split()
+                         + (["combined_ns"] if args.resident else []))
         density.writerow("scenario fork capture min_others total_others max_others min_radius max_radius".split())
         for fork in range(1, args.runs + 1):
             for group, scenario in cases:
@@ -83,7 +88,7 @@ def run(args):
                 for n, engine in order:
                     print(f"Fork {fork} {scenario} workers={n} {engine}", flush=True)
                     folder = dest / str(n) / engine
-                    rows, stats = trial(folder, args.cpus[:n], engine, group, scenario, warm, args.ticks, telemetry, choices, fork)
+                    rows, stats = trial(folder, args.cpus[:n], engine, group, scenario, warm, args.ticks, telemetry, choices, fork, root=runtime)
                     compilers.flush()
                     routes.flush()
                     results[n, engine] = (folder, rows, stats)
@@ -95,7 +100,12 @@ def run(args):
                         path = f"{group}-{scenario}{suffix}"
                         if not filecmp.cmp(stock / path, folder / path, shallow=False):
                             raise ValueError(f"Capture mismatch for {n} {engine} in {path}")
-                    samples.writerows([*r, fork, n] for r in rows)
+                    for r in rows:
+                        extra = [int(r[4]) + int(r[5])] if args.resident else []
+                        # Joint submission moves NPC work inside the player interval.
+                        if engine == "Resident":
+                            r[4:6] = ["", ""]
+                        samples.writerow([*r, fork, n, *extra])
                 for i, row in enumerate(stats):
                     density.writerow([scenario, fork, i, *row])
                 times.flush()
@@ -116,6 +126,8 @@ def main():
     parser.add_argument("--ticks", type=int, default=int(os.getenv("TICKS", 64)))
     parser.add_argument("--runs", type=int, default=int(os.getenv("RUNS", 2)))
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resident", action="store_true",
+                      help="Compare stock, CPU SIMD, previous GPU pipeline, serial and joint resident GPU")
     mode.add_argument("--pipeline", action="store_true",
                       help="Compare stock, CPU SIMD, GPU visibility and resident packet generation")
     mode.add_argument("--gpu", action="store_true",
@@ -125,7 +137,7 @@ def main():
     selection.add_argument("--scenario", choices=[name for _, name in CASES] + ["full"],
                            help="Run one workload in a separate output directory")
     args = parser.parse_args()
-    if (args.gpu or args.pipeline) and os.getenv("RSPROT_PORTABLE_CHECK") == "1":
+    if (args.gpu or args.pipeline or args.resident) and os.getenv("RSPROT_PORTABLE_CHECK") == "1":
         parser.error("Portable verification is only available in diagnostics/parity.py")
     if args.workers is None:
         args.workers = [1, 4] if len(args.cpus) >= 4 else [1]

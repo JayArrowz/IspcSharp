@@ -1,5 +1,7 @@
 # RSProt packet generation on Vulkan
 
+**[Latest resident GPU comparison](Resident.md)** reruns this pipeline alongside GPU mask encoding, incremental state and joint submission. The measurements below describe the original pipeline.
+
 **2,000 viewers · 10,000 NPCs · RSProt 243 desktop · Ryzen 9 5900X · GeForce RTX 3080**
 
 **The resident pipeline had the lowest combined median in nine of ten comparisons.** It beat CPU SIMD by 1.58–4.63× with one worker. With four workers, the gains ranged from 1.22× to 1.71× except in mixed rooms, where SIMD finished in 4.805 ms and the pipeline in 5.346 ms.

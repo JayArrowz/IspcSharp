@@ -88,9 +88,8 @@ def protocol():
         chart.save(ROOT / "Rsprot" / "results" / f"speedup-{workers}.svg")
 
 
-def gpu_chart(pipeline=False):
-    report = REPORT.with_name("Pipeline.md" if pipeline else "GPU.md")
-    label = "Pipeline" if pipeline else "GPU"
+def gpu_chart(label="GPU"):
+    report = REPORT.with_name(f"{label}.md")
     values = {}
     for workers, heading in [(1, "## Single thread"), (4, "## Parallel (4 workers)")]:
         for row in table(report, heading):
@@ -103,11 +102,20 @@ def gpu_chart(pipeline=False):
         chart.text(x + 29, 36, legend, bold=True)
     chart.guide(790, 19, 40, True)
     chart.text(802, 36, "CPU SIMD = 1×", color=MUTED)
-    unit = 208 / max(1.2, max(values.values()))
+    limit = max(1.2, max(values.values()))
+    unit = 208 / limit
+    if limit > 8:
+        step = ceil(limit / 5)
+        ticks = [1, *range(step, ceil(limit), step)]
+    else:
+        ticks = range(ceil(limit)) if label != "GPU" else (0, 0.5, 1)
     for i, stage in enumerate(("Players", "NPCs", "Combined")):
         x = 126 + 289 * i
-        chart.text(x, 76, stage, 18, bold=True)
-        for tick in (range(ceil(max(values.values()))) if pipeline else (0, 0.5, 1)):
+        suffix = ""
+        if label == "Resident":
+            suffix = " (joint)" if stage == "Combined" else " (serial)"
+        chart.text(x, 76, stage + suffix, 18, bold=True)
+        for tick in ticks:
             chart.guide(x + unit * tick, 111, end, tick == 1)
             chart.text(x + unit * tick, 101, f"{tick}×", 14, MUTED, anchor="middle")
         for j, case in enumerate(cases):
@@ -143,7 +151,8 @@ def scalar_chart(title, values, left, path):
 if __name__ == "__main__":
     protocol()
     gpu_chart()
-    gpu_chart(pipeline=True)
+    gpu_chart("Pipeline")
+    gpu_chart("Resident")
     features = table(ROOT / "FeatureResults.md", "## Bit packing and lane operations")
     scalar_chart("IspcSharp vs scalar  ·  4,096 inputs",
                  {r["Operation"]: ratio(r["Speedup"]) for r in features},

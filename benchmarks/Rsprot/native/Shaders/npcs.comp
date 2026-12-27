@@ -9,15 +9,25 @@
 shared uint candidates[1024], chosen[149], prior[149], keep[149];
 shared uint items[298];
 shared uint processed, itemCount;
+#ifdef RESIDENT
+#include "select.glsl"
+#endif
 void main() {
     beginRow();
     uint v=viewer*12;
     uint n=uint(d[v+10]), cap=uint(d[v+11]);
+#ifdef RESIDENT
+    uint count=p.first==1 ? 0 : state[row+10000];
+#else
     uint count=p.first!=0 ? 0 : state[row+10000];
+#endif
     for(uint i=lane;i<count;i+=128) {
         prior[i]=state[row+10001+i];
         keep[i]=0;
     }
+#ifdef RESIDENT
+    selectMembers(v,count);
+#else
     for(uint i=lane;i<n;i+=128) {
         uint id=uint(d[uint(d[v+9])+i]), a=actor(id);
         bool hit=inRange(v,a,max(d[a+3],d[v+7]));
@@ -53,6 +63,7 @@ void main() {
         }
     }
     barrier();
+#endif
     for(uint i=lane;i<count;i+=128) state[row+prior[i]]=0;
     memoryBarrierBuffer();
     barrier();
@@ -107,5 +118,8 @@ void main() {
         if(lane==0) put(bit,16,65535);
         total.x+=16;
     }
+#ifdef RESIDENT
+    if(d[0]!=0 || offsets[49]>1024) total.z=509;
+#endif
     publish(total);
 }

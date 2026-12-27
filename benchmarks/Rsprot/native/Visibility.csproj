@@ -15,7 +15,9 @@
     <Compile Include="../diagnostics/GpuTiming.cs" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Shaders/*.spv" LogicalName="%(Filename).spv" />
+    <EmbeddedResource Include="Shaders/*.spv" LogicalName="%(Filename).spv" Condition="'$(IncludeResident)' == 'true'" />
+    <EmbeddedResource Include="Shaders/players.spv;Shaders/npcs.spv" LogicalName="%(Filename).spv" Condition="'$(IncludeResident)' != 'true'" />
+    <Compile Remove="ResidentWorld.cs" Condition="'$(IncludeResident)' != 'true'" />
     <ProjectReference Include="../../../src/IspcSharp/IspcSharp.csproj" />
     <ProjectReference Include="../../../src/IspcSharp.Vulkan/IspcSharp.Vulkan.csproj" />
     <ProjectReference Include="../../../src/IspcSharp.Generators/IspcSharp.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

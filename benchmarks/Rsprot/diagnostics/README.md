@@ -1,5 +1,7 @@
 # Single-worker update diagnostics
 
+For the [resident GPU comparison](../Resident.md), run `python3 diagnostics/profile_resident.py --cpu 4` from `benchmarks/Rsprot` after both resident benchmarks. It builds a separate instrumented library, verifies captures against stock and writes per-command Vulkan timings and host durations to `target/resident-profile/profile.csv`.
+
 The [main comparison](../README.md) runs stock RSProt, Scalar and IspcSharp in separate JVMs. Use this diagnostic to isolate a change inside one warmed JVM. A [native shim](stages.c) in a separate working directory forwards calls to the benchmark's existing NativeAOT build. It selects a mode once per complete eight-tick cycle and times individual native calls. The regular benchmark never loads the shim.
 
 | Mode | Player planning and lists | Player packing | NPCs |

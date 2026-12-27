@@ -14,4 +14,15 @@ mvn -q -Dkotlin.compiler.daemon=false -Poverlay -Dmodel="$model" compile
 python3 bridge/attach.py --pipeline
 mvn -q -Dkotlin.compiler.daemon=false -Poverlay -Dmodel="$model" \
     -Dsources=target/stream-overlay -Dclasses=target/stream-classes compile
-dotnet publish native/Visibility.csproj -c Release -r linux-x64 -m:1 -p:UseSharedCompilation=false -o target/aot
+python3 bridge/attach.py --resident
+mvn -q -Dkotlin.compiler.daemon=false -Poverlay -Dmodel="$model" \
+    -Dsources=target/resident-overlay -Dclasses=target/resident-classes compile
+# Keep the larger NativeAOT image out of the existing modes. Use the same
+# experimental image for all contenders in the resident comparison.
+publish=(dotnet publish native/Visibility.csproj -c Release -r linux-x64 -m:1 -p:UseSharedCompilation=false)
+"${publish[@]}" -p:IncludeResident=false -o target/aot
+mkdir -p target/resident-run/target
+for name in cp classes patched stream-classes resident-classes; do
+    ln -sfn "../../$name" "target/resident-run/target/$name"
+done
+"${publish[@]}" -p:IncludeResident=true -o target/resident-run/target/aot

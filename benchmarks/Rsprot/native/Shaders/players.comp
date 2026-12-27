@@ -32,7 +32,11 @@ void main() {
         uint old=p.first!=0 ? uint(id==viewer) : state[pos];
         bool high=(old&1)!=0, stationary=(old&2)!=0;
         uint pass=high ? uint(stationary) : 3-uint(stationary);
+#ifdef RESIDENT
+        bool preferred=d[a+9]==1 || uint(d[v+23])==id;
+#else
         bool preferred=d[a+9]==1 || (uint(d[49152+viewer*64+id/32])&(1u<<(id&31)))!=0;
+#endif
         int radius=d[v+(preferred ? 8 : 7)];
         bool visible=id==viewer || (d[a+9]!=0 && (radius==2147483647 || inRange(v,a,radius)));
         uint version=old>>2;
@@ -61,12 +65,25 @@ void main() {
         }
         tails[lane]=run|(uint(found)<<16);
         barrier();
+#ifdef RESIDENT
+        // Inclusive segmented sum of suffixes. The exclusive carry is
+        // the preceding tile's suffix, with events acting as resets.
+        for(uint stride=1;stride<128;stride<<=1) {
+            uint prev=lane<stride ? 0 : tails[lane-stride];
+            uint local=tails[lane];
+            barrier();
+            if(local<65536) tails[lane]=local+prev;
+            barrier();
+        }
+        uint carry=lane==0 ? 0 : tails[lane-1]&65535;
+#else
         uint carry=0;
         for(uint i=lane;i>0;i--) {
             uint t=tails[i-1];
             carry+=t&65535;
             if(t>=65536) break;
         }
+#endif
         barrier();
         uvec4 size=uvec4(0);
         run=carry;

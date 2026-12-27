@@ -33,10 +33,20 @@ with open(args.csv_path, newline="") as source:
         if integrated and key in seen[tick]:
             raise ValueError(f"Duplicate sample for {key} at {tick}")
         seen[tick].add(key)
-        p, n = int(row["player_ns"]) / 1e6, int(row["npc_ns"]) / 1e6
-        samples[case, workers, row["engine"]].append((p, n, p + n))
+        if row["engine"] == "Resident":
+            if row["player_ns"] or row["npc_ns"]:
+                raise ValueError("Joint dispatch has no separate stage durations")
+            sample = (None, None, int(row["combined_ns"]) / 1e6)
+        else:
+            p, n = int(row["player_ns"]), int(row["npc_ns"])
+            if int(row.get("combined_ns", p + n)) != p + n:
+                raise ValueError(f"Inconsistent total at {tick}")
+            sample = (p / 1e6, n / 1e6, (p + n) / 1e6)
+        samples[case, workers, row["engine"]].append(sample)
 
-if any(key[2] == "Pipeline" for key in samples):
+if "combined_ns" in reader.fieldnames:
+    engines = ("RSProt", "IspcSharp", "Pipeline", "ResidentSerial", "Resident")
+elif any(key[2] == "Pipeline" for key in samples):
     engines = ("RSProt", "IspcSharp", "GPU", "Pipeline")
 elif any(key[2] == "GPU" for key in samples):
     engines = ("RSProt", "IspcSharp", "GPU", "Auto")
@@ -93,9 +103,32 @@ def gpu_table(count):
     print()
 
 
+def resident_table(count):
+    print("| Workload | Stage | Stock | SIMD | Pipeline | Serial | Joint | Resident vs SIMD | "
+          "Resident vs stock | Resident vs Pipeline |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for case in cases:
+        for i, stage in enumerate(("Players", "NPCs", "Combined")):
+            cells = [case[1].capitalize(), stage]
+            medians = []
+            for engine in engines:
+                if engine == "Resident" and i != 2:
+                    cells.append("—")
+                    continue
+                median, p95 = timings([tick[i] for tick in samples[case, count, engine]])
+                cells.append(f"{median:.3f} / {p95:.3f}")
+                medians.append(median)
+            cells.extend(f"{medians[index] / medians[-1]:.2f}×" for index in (1, 0, 2))
+            print("| " + " | ".join(cells) + " |")
+    print()
+
+
 for count in counts:
     title = "Single thread" if count == 1 else f"Parallel ({count} workers)"
     print(f"## {title}\n")
+    if "Resident" in engines:
+        resident_table(count)
+        continue
     if "GPU" in engines:
         gpu_table(count)
         continue

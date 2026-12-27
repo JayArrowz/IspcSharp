@@ -1,5 +1,7 @@
 # RSProt player and NPC updates with IspcSharp Vulkan
 
+**[Latest resident GPU comparison](Resident.md)** includes separate Vulkan timings and the all-actor workload.
+
 **2,000 players · 10,000 NPCs · Ryzen 9 5900X · GeForce RTX 3080**
 
 **[See the newer end-to-end GPU pipeline results](Pipeline.md)** for GPU membership, movement, packet packing and mask assembly. The results below cover the earlier visibility-only implementation and its automatic selector.

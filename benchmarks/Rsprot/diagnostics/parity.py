@@ -14,12 +14,14 @@ from benchmark import CASES
 def replay(engine, workers, group, scene, portable, warm=0):
     cp = ["target/classes", Path("target/cp").read_text().strip()]
     if engine != "RSProt":
-        cp.insert(0, "target/stream-classes" if engine == "Pipeline" else "target/patched")
+        cp.insert(0, "target/resident-classes" if engine in ("ResidentSerial", "Resident") else
+                  "target/stream-classes" if engine == "Pipeline" else "target/patched")
     cmd = ["java", "--enable-native-access=ALL-UNNAMED", "-Xms512m", "-Xmx2g",
            f"-Dworkers={workers}", f"-Dengine={engine}", f"-DparityWarm={warm}", "-cp", os.pathsep.join(cp),
            "ParityKt", str(group), scene]
     env = dict(os.environ, RSPROT_PORTABLE_CHECK="1" if portable else "0")
-    log = subprocess.check_output(cmd, text=True, env=env)
+    runtime = ROOT / "target/resident-run" if engine in ("Resident", "ResidentSerial") else ROOT
+    log = subprocess.check_output(cmd, text=True, env=env, cwd=runtime)
     data = [r[1:] for r in csv.reader(log.splitlines()) if r and r[0] == "parity"]
     if [int(r[0]) for r in data] != list(range(64)) or any(len(r[1]) != 64 for r in data):
         raise ValueError(f"Incomplete replay for {scene}, {engine}")
@@ -35,7 +37,7 @@ def main():
     parser.add_argument("--full", action="store_true", help="Replay the separate all-actor workload")
     parser.add_argument("--portable", action="store_true", help="Disable subgroups and permit software Vulkan")
     parser.add_argument("--engines", nargs="+", default=["Scalar", "IspcSharp", "GPU", "Auto"],
-                        choices=["Scalar", "IspcSharp", "GPU", "Auto", "Pipeline"])
+                        choices=["Scalar", "IspcSharp", "GPU", "Auto", "Pipeline", "ResidentSerial", "Resident"])
     parser.add_argument("--write-reference", action="store_true", help="Create the stock digest file under target")
     args = parser.parse_args()
     if args.warm < 0 or (args.warm and args.write_reference):
