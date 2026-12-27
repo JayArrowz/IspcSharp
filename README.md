@@ -47,6 +47,8 @@ The result is `-4, 0, 2, 6, 10, 16, 26, 42, 68`. Use `Scale` to debug the scalar
 
 ## GPU compute
 
+[Transfer buffers, command replay and automatic CPU/GPU selection](benchmarks/SubmissionResults.md) describes the current source build, with an RTX 3080 comparison against 2.0.0.
+
 On .NET 10 or later, add `IspcSharp.Vulkan` 2.0.0 and change the attribute to `[Spmd(GenerateGpu = true)]`. The generated `Scale_Gpu` accepts device buffers you can reuse across calls. See the [Vulkan quickstart](https://github.com/JayArrowz/IspcSharp/wiki/GPU-compute) for a runnable example.
 
 ## Performance

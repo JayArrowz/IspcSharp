@@ -22,7 +22,7 @@ public sealed record GpuProfile(TimeSpan HostElapsed, TimeSpan SubmissionElapsed
     public double GpuMicroseconds => CommandMicroseconds.Sum();
 }
 
-internal sealed record Transfer(GpuBuffer Staging, int Offset, Action<Span<byte>>? Readback);
+internal sealed record Transfer(GpuBuffer Staging, int Offset, int Bytes, Action<Span<byte>>? Readback);
 internal readonly record struct PendingDispatch(GpuKernel? Kernel, int Width, int Height, uint[] Uniforms,
     GpuBuffer[] Buffers, Transfer? Copy = null);
 
@@ -43,8 +43,7 @@ public sealed class GpuCommandList : IGpuDispatcher, IDisposable
     private void Clear()
     {
         _pending.Clear();
-        foreach (var buffer in _scratch)
-            buffer.Dispose();
+        _device.ReturnScratch(CollectionsMarshal.AsSpan(_scratch));
         _scratch.Clear();
     }
 
@@ -70,25 +69,36 @@ public sealed class GpuCommandList : IGpuDispatcher, IDisposable
         var staging = _device.CreateStaging(destination, checked(data.Length * GpuLayout<T>.Stride));
         _scratch.Add(staging);
         _device.Stage(staging, data);
-        _pending.Add(new(null, 0, 0, [], [destination], new(staging, start, null)));
+        _pending.Add(new(null, 0, 0, [], [destination], new(staging, start, data.Length * GpuLayout<T>.Stride, null)));
     }
 
     /// <summary>Copy into a host array after the GPU fence signals. Await submission before using the array.</summary>
     public void Download<T>(GpuBuffer<T> source, T[] destination, int offset = 0) where T : unmanaged
     {
+        ArgumentNullException.ThrowIfNull(destination);
+        Download(source, destination, offset, 0, destination.Length);
+    }
+
+    /// <summary>Copy count elements into a slice of a reusable host array after completion.</summary>
+    public void Download<T>(GpuBuffer<T> source, T[] destination, int sourceOffset, int destinationOffset, int count)
+        where T : unmanaged
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(destination);
-        int start = source.ByteOffset(offset, destination.Length);
-        if (destination.Length == 0)
+        _ = destination.AsSpan(destinationOffset, count);
+        int start = source.ByteOffset(sourceOffset, count);
+        if (count == 0)
             return;
-        var staging = _device.CreateStaging(source, checked(destination.Length * GpuLayout<T>.Stride));
+        int length = checked(count * GpuLayout<T>.Stride);
+        var staging = _device.CreateStaging(source, length);
         _scratch.Add(staging);
-        _pending.Add(new(null, 0, 0, [], [source], new(staging, start, bytes =>
+        _pending.Add(new(null, 0, 0, [], [source], new(staging, start, length, bytes =>
         {
+            var target = destination.AsSpan(destinationOffset, count);
             if (GpuLayout<T>.RequiresPacking)
-                GpuLayout<T>.Pack(MemoryMarshal.Cast<byte, int>(bytes), destination);
+                GpuLayout<T>.Pack(MemoryMarshal.Cast<byte, int>(bytes), target);
             else
-                bytes.CopyTo(MemoryMarshal.AsBytes(destination.AsSpan()));
+                bytes.CopyTo(MemoryMarshal.AsBytes(target));
         })));
     }
 
@@ -106,8 +116,7 @@ public sealed class GpuCommandList : IGpuDispatcher, IDisposable
         }
         finally
         {
-            foreach (var buffer in scratch)
-                buffer.Dispose();
+            _device.ReturnScratch(scratch);
         }
     }
 
@@ -135,8 +144,7 @@ public sealed class GpuCommandList : IGpuDispatcher, IDisposable
 public sealed unsafe partial class GpuDevice
 {
     private uint _timestampBits;
-    private QueryPool _queries;
-    private uint _queryCapacity;
+    private QueryPool Queries => _current._queries;
 
     public bool SupportsTimestamps => _timestampBits != 0 && _limits.TimestampPeriod > 0;
 
@@ -157,91 +165,6 @@ public sealed unsafe partial class GpuDevice
             throw new NotSupportedException("The Vulkan compute queue does not support timestamps.");
     }
 
-    private Task<GpuProfile?>? _inFlight;
-
-    // One command pool, fence and timestamp pool. The completion worker never
-    // acquires _gate, so queue reuse or disposal can safely wait under that lock.
-    private void Drain()
-    {
-        var pending = _inFlight;
-        _inFlight = null;
-        _ = pending?.GetAwaiter().GetResult();
-    }
-
-    internal Task<GpuProfile?> Execute(ReadOnlySpan<PendingDispatch> batch, bool profile, bool background)
-    {
-        lock (_gate)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            Drain();
-            int count = batch.Length;
-            if (count == 0)
-                return Task.FromResult(profile ? GpuProfile.Empty : null);
-
-            long start = profile ? Stopwatch.GetTimestamp() : 0;
-            List<Transfer>? downloads = null;
-            foreach (ref readonly var call in batch)
-            {
-                if (call.Copy is { } copy)
-                {
-                    Validate(call.Buffers[0]);
-                    Validate(copy.Staging);
-                    if (copy.Readback != null)
-                        (downloads ??= []).Add(copy);
-                }
-                else
-                {
-                    ValidateDispatch(call.Kernel!, call.Width, call.Height, call.Uniforms, call.Buffers);
-                }
-            }
-
-            Begin();
-            if (profile)
-                StartQueries((uint)count + 1);
-            var active = new HashSet<GpuBuffer>();
-            bool reduction = false;
-            for (int i = 0; i < count; i++)
-            {
-                ref readonly var call = ref batch[i];
-                // Independent transfers and kernels can overlap. A repeated buffer
-                // or shared reduction scratch requires execution and memory ordering.
-                if ((reduction && call.Kernel?.Reduction != null) || call.Buffers.Any(active.Contains))
-                {
-                    BatchBarrier();
-                    active.Clear();
-                    reduction = false;
-                }
-
-                active.UnionWith(call.Buffers);
-                reduction |= call.Kernel?.Reduction != null;
-                if (call.Copy is { } copy)
-                    RecordCopy(call.Buffers[0], copy);
-                else
-                    Record(call.Kernel!, call.Width, call.Height, call.Uniforms, call.Buffers);
-                if (profile)
-                    _vk.CmdWriteTimestamp(_commands, PipelineStageFlags.BottomOfPipeBit, _queries, (uint)i + 1);
-            }
-
-            var submitted = Enqueue(profile);
-            GpuProfile? Complete()
-            {
-                var timing = Wait(submitted);
-                if (downloads != null)
-                {
-                    foreach (var transfer in downloads)
-                        ReadStaging(transfer);
-                }
-
-                return profile ? ReadProfile(start, count, timing) : null;
-            }
-
-            if (!background)
-                return Task.FromResult(Complete());
-            _inFlight = Task.Run(Complete);
-            return _inFlight;
-        }
-    }
-
     private void BatchBarrier()
     {
         var barrier = new MemoryBarrier
@@ -250,16 +173,16 @@ public sealed unsafe partial class GpuDevice
             SrcAccessMask = AccessFlags.MemoryWriteBit,
             DstAccessMask = AccessFlags.MemoryReadBit | AccessFlags.MemoryWriteBit
         };
-        _vk.CmdPipelineBarrier(_commands, PipelineStageFlags.AllCommandsBit,
+        _vk.CmdPipelineBarrier(Commands, PipelineStageFlags.AllCommandsBit,
             PipelineStageFlags.AllCommandsBit, 0, 1, &barrier, 0, null, 0, null);
     }
 
-    private GpuProfile ReadProfile(long start, int count, (TimeSpan Submission, TimeSpan Wait) timing)
+    private GpuProfile ReadProfile(Slot slot, long start, int count, (TimeSpan Submission, TimeSpan Wait) timing)
     {
         ulong[] ticks = new ulong[count + 1];
         fixed (ulong* results = ticks)
         {
-            Check(_vk.GetQueryPoolResults(_device, _queries, 0, (uint)ticks.Length,
+            Check(_vk.GetQueryPoolResults(_device, slot._queries, 0, (uint)ticks.Length,
                 (nuint)ticks.Length * sizeof(ulong), results, sizeof(ulong), QueryResultFlags.Result64Bit));
         }
 
@@ -277,7 +200,7 @@ public sealed unsafe partial class GpuDevice
 
     private void StartQueries(uint count)
     {
-        if (_queryCapacity < count)
+        if (_current._queryCapacity < count)
         {
             var info = new QueryPoolCreateInfo
             {
@@ -286,13 +209,13 @@ public sealed unsafe partial class GpuDevice
                 QueryCount = count
             };
             Check(_vk.CreateQueryPool(_device, in info, null, out var pool));
-            _vk.DestroyQueryPool(_device, _queries, null);
-            _queries = pool;
-            _queryCapacity = count;
+            _vk.DestroyQueryPool(_device, Queries, null);
+            _current._queries = pool;
+            _current._queryCapacity = count;
         }
 
-        _vk.CmdResetQueryPool(_commands, _queries, 0, count);
-        _vk.CmdWriteTimestamp(_commands, PipelineStageFlags.TopOfPipeBit, _queries, 0);
+        _vk.CmdResetQueryPool(Commands, Queries, 0, count);
+        _vk.CmdWriteTimestamp(Commands, PipelineStageFlags.TopOfPipeBit, Queries, 0);
     }
 
     private void ComputeBarrier()
@@ -303,7 +226,7 @@ public sealed unsafe partial class GpuDevice
             SrcAccessMask = AccessFlags.ShaderWriteBit,
             DstAccessMask = AccessFlags.ShaderReadBit | AccessFlags.ShaderWriteBit
         };
-        _vk.CmdPipelineBarrier(_commands, PipelineStageFlags.ComputeShaderBit,
+        _vk.CmdPipelineBarrier(Commands, PipelineStageFlags.ComputeShaderBit,
             PipelineStageFlags.ComputeShaderBit, 0, 1, &barrier, 0, null, 0, null);
     }
 }

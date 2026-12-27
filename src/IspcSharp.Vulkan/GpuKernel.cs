@@ -77,11 +77,17 @@ public sealed unsafe partial class GpuDevice
     private sealed class ComputePipeline
     {
         public DescriptorSetLayout _setLayout;
-        public readonly List<(DescriptorPool Pool, DescriptorSet Set)> Sets = [];
-        public int _used;
+        public readonly DescriptorBank?[] Descriptors = new DescriptorBank[MaxPending + 1];
         public PipelineLayout _layout;
         public Pipeline _pipeline;
     }
+
+    // The primary command buffer can replay a resident dispatch without
+    // retaining caller-owned spans or allocating arrays on each rebind.
+    private GpuKernel? _resident;
+    private int _residentWidth, _residentHeight;
+    private readonly GpuBuffer[] _bindings = new GpuBuffer[32];
+    private readonly uint[] _constants = new uint[32];
 
     /// <summary>Entry point for generated methods. Only pass trusted shader binaries.</summary>
     public void Dispatch(GpuKernel kernel, int width, int height, ReadOnlySpan<uint> uniforms,
@@ -92,9 +98,27 @@ public sealed unsafe partial class GpuDevice
             ValidateDispatch(kernel, width, height, uniforms, buffers);
             if (kernel.Reduction == null && (width == 0 || height == 0))
                 return;
-            Begin();
-            Record(kernel, width, height, uniforms, buffers);
-            _ = Submit(profile: false);
+            Drain();
+            _current = _primary;
+            if (_resident == kernel && width == _residentWidth && height == _residentHeight &&
+                uniforms.SequenceEqual(_constants.AsSpan(0, uniforms.Length)) &&
+                buffers.SequenceEqual(_bindings.AsSpan(0, buffers.Length)))
+            {
+                Replays++;
+            }
+            else
+            {
+                StartRecording(_primary, reusable: true);
+                Record(kernel, width, height, uniforms, buffers);
+                EndRecording();
+                uniforms.CopyTo(_constants);
+                buffers.CopyTo(_bindings);
+                _resident = kernel;
+                _residentWidth = width;
+                _residentHeight = height;
+            }
+
+            _ = Wait(_primary, Enqueue(profile: false));
         }
     }
 
@@ -223,7 +247,7 @@ public sealed unsafe partial class GpuDevice
             uniforms.CopyTo(constants);
             GpuBuffer[] bindings = [.. buffers, _tickets!];
             BatchBarrier();
-            _vk.CmdFillBuffer(_commands, _tickets!.Storage.Buffer, 0, (ulong)buffers[kernel.ScatterOutput].Length * 4, 0);
+            _vk.CmdFillBuffer(Commands, _tickets!.Storage.Buffer, 0, (ulong)buffers[kernel.ScatterOutput].Length * 4, 0);
             BatchBarrier();
             constants[^1] = 0;
             RecordPass(kernel, x, y, constants, bindings);
@@ -286,19 +310,27 @@ public sealed unsafe partial class GpuDevice
         }
 
         _vk.UpdateDescriptorSets(_device, (uint)buffers.Length, writes, 0, null);
-        _vk.CmdBindPipeline(_commands, PipelineBindPoint.Compute, p._pipeline);
-        _vk.CmdBindDescriptorSets(_commands, PipelineBindPoint.Compute, p._layout, 0, 1, &set, 0, null);
+        _vk.CmdBindPipeline(Commands, PipelineBindPoint.Compute, p._pipeline);
+        _vk.CmdBindDescriptorSets(Commands, PipelineBindPoint.Compute, p._layout, 0, 1, &set, 0, null);
         fixed (uint* data = uniforms)
-            _vk.CmdPushConstants(_commands, p._layout, ShaderStageFlags.ComputeBit, 0, (uint)uniforms.Length * 4, data);
-        _vk.CmdDispatch(_commands, x, y, 1);
+            _vk.CmdPushConstants(Commands, p._layout, ShaderStageFlags.ComputeBit, 0, (uint)uniforms.Length * 4, data);
+        _vk.CmdDispatch(Commands, x, y, 1);
+    }
+
+    private sealed class DescriptorBank
+    {
+        internal readonly List<(DescriptorPool Pool, DescriptorSet Set)> Sets = [];
+        internal int _used;
+        internal void Reset() => _used = 0;
     }
 
     // A set cannot be rewritten while another recorded dispatch still references it.
     // Reuse the high-water mark across submissions once the previous submission has completed.
     private DescriptorSet GetSet(ComputePipeline p, GpuKernel kernel)
     {
-        if (p._used < p.Sets.Count)
-            return p.Sets[p._used++].Set;
+        var bank = p.Descriptors[_current.Index] ??= new DescriptorBank();
+        if (bank._used < bank.Sets.Count)
+            return bank.Sets[bank._used++].Set;
 
         DescriptorPool pool = default;
         try
@@ -322,8 +354,8 @@ public sealed unsafe partial class GpuDevice
             };
             Check(_vk.AllocateDescriptorSets(_device, in alloc, out var set));
 
-            p.Sets.Add((pool, set));
-            p._used++;
+            bank.Sets.Add((pool, set));
+            bank._used++;
             return set;
         }
         catch
@@ -413,8 +445,14 @@ public sealed unsafe partial class GpuDevice
     {
         _vk.DestroyPipeline(_device, p._pipeline, null);
         _vk.DestroyPipelineLayout(_device, p._layout, null);
-        foreach (var (pool, _) in p.Sets)
-            _vk.DestroyDescriptorPool(_device, pool, null);
+        foreach (var bank in p.Descriptors)
+        {
+            if (bank == null)
+                continue;
+            foreach (var (pool, _) in bank.Sets)
+                _vk.DestroyDescriptorPool(_device, pool, null);
+        }
+
         _vk.DestroyDescriptorSetLayout(_device, p._setLayout, null);
     }
 }

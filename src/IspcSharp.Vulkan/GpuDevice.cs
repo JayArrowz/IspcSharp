@@ -15,9 +15,8 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
     private Instance _instance;
     private Device _device;
     private Queue _queue;
-    private Fence _completed;
-    private CommandPool _pool;
-    private CommandBuffer _commands;
+    private uint _family;
+    private CommandBuffer Commands => _current._commands;
     private PhysicalDeviceMemoryProperties _memory;
     private PhysicalDeviceLimits _limits;
     private Allocation _staging;
@@ -36,7 +35,7 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
     public bool SupportsInt64 { get; private set; }
     public bool SupportsFloat64 { get; private set; }
 
-    private GpuDevice() { }
+    private GpuDevice() => _current = _primary;
 
     public static GpuDevice Create() => Create(enableSubgroupArithmetic: true);
 
@@ -147,18 +146,8 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
         };
         Check(_vk.CreateDevice(selected, in deviceInfo, null, out _device));
         _vk.GetDeviceQueue(_device, family, 0, out _queue);
-        var fenceInfo = new FenceCreateInfo { SType = StructureType.FenceCreateInfo };
-        Check(_vk.CreateFence(_device, in fenceInfo, null, out _completed));
-        var poolInfo = new CommandPoolCreateInfo { SType = StructureType.CommandPoolCreateInfo, QueueFamilyIndex = family };
-        Check(_vk.CreateCommandPool(_device, in poolInfo, null, out _pool));
-        var allocate = new CommandBufferAllocateInfo
-        {
-            SType = StructureType.CommandBufferAllocateInfo,
-            CommandPool = _pool,
-            CommandBufferCount = 1,
-            Level = CommandBufferLevel.Primary
-        };
-        Check(_vk.AllocateCommandBuffers(_device, in allocate, out _commands));
+        _family = family;
+        InitializeSlot(_primary);
     }
 
     /// <summary>Allocate uninitialized storage. Subword elements use a 32-bit slot on the device.</summary>
@@ -227,7 +216,10 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
             };
             Check(_vk.AllocateMemory(_device, in alloc, null, out memory));
             Check(_vk.BindBufferMemory(_device, buffer, memory, 0));
-            return new Allocation(buffer, memory, bytes);
+            void* address = null;
+            if (staging)
+                Check(_vk.MapMemory(_device, memory, 0, (ulong)bytes, 0, &address));
+            return new Allocation(buffer, memory, bytes, (nint)address);
         }
         catch
         {
@@ -269,9 +261,7 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
             _staging = AllocateStorage(bytes, staging: true);
         }
 
-        void* address;
-        Check(_vk.MapMemory(_device, _staging.Memory, 0, (ulong)bytes, 0, &address));
-        return new Span<byte>(address, bytes);
+        return new Span<byte>((void*)_staging.Mapped, bytes);
     }
 
     internal GpuProfile? Upload(GpuBuffer buffer, ReadOnlySpan<byte> source, int offset, bool profile = false)
@@ -285,9 +275,8 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
                 return profile ? GpuProfile.Empty : null;
             long start = profile ? Stopwatch.GetTimestamp() : 0;
             source.CopyTo(Map(source.Length));
-            _vk.UnmapMemory(_device, _staging.Memory);
             var timing = Copy(_staging.Buffer, buffer.Storage.Buffer, 0, offset, source.Length, profile);
-            return profile ? ReadProfile(start, 1, timing) : null;
+            return profile ? ReadProfile(_primary, start, 1, timing) : null;
         }
     }
 
@@ -301,16 +290,10 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
             if (destination.IsEmpty)
                 return profile ? GpuProfile.Empty : null;
             long start = profile ? Stopwatch.GetTimestamp() : 0;
-            (TimeSpan, TimeSpan) timing;
             var mapped = Map(destination.Length);
-            try
-            {
-                timing = Copy(buffer.Storage.Buffer, _staging.Buffer, offset, 0, destination.Length, profile);
-                mapped.CopyTo(destination);
-            }
-            finally { _vk.UnmapMemory(_device, _staging.Memory); }
-
-            return profile ? ReadProfile(start, 1, timing) : null;
+            var timing = Copy(buffer.Storage.Buffer, _staging.Buffer, offset, 0, destination.Length, profile);
+            mapped.CopyTo(destination);
+            return profile ? ReadProfile(_primary, start, 1, timing) : null;
         }
     }
 
@@ -320,29 +303,42 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
         if (profile)
             StartQueries(2);
         var region = new BufferCopy { SrcOffset = (ulong)from, DstOffset = (ulong)to, Size = (ulong)bytes };
-        _vk.CmdCopyBuffer(_commands, src, dst, 1, &region);
+        _vk.CmdCopyBuffer(Commands, src, dst, 1, &region);
         if (profile)
-            _vk.CmdWriteTimestamp(_commands, PipelineStageFlags.BottomOfPipeBit, _queries, 1);
+            _vk.CmdWriteTimestamp(Commands, PipelineStageFlags.BottomOfPipeBit, Queries, 1);
         return Submit(profile);
     }
 
     private void Begin()
     {
         Drain();
+        StartRecording(_primary, reusable: false);
+    }
+
+    private void StartRecording(Slot slot, bool reusable)
+    {
+        if (slot == _primary)
+            _resident = null;
+        _current = slot;
+        slot._recording = null;
         foreach (var pipeline in _pipelines.Values)
-            pipeline._used = 0;
-        Check(_vk.ResetCommandPool(_device, _pool, 0));
+            pipeline.Descriptors[slot.Index]?.Reset();
+        Check(_vk.ResetCommandPool(_device, slot._pool, 0));
         var begin = new CommandBufferBeginInfo
         {
             SType = StructureType.CommandBufferBeginInfo,
-            Flags = CommandBufferUsageFlags.OneTimeSubmitBit
+            Flags = reusable ? 0 : CommandBufferUsageFlags.OneTimeSubmitBit
         };
-        Check(_vk.BeginCommandBuffer(_commands, in begin));
+        Check(_vk.BeginCommandBuffer(Commands, in begin));
     }
 
-    private (TimeSpan Submission, TimeSpan Wait) Submit(bool profile) => Wait(Enqueue(profile));
+    private (TimeSpan Submission, TimeSpan Wait) Submit(bool profile)
+    {
+        EndRecording();
+        return Wait(_current, Enqueue(profile));
+    }
 
-    private (long Start, long Submitted) Enqueue(bool profile)
+    private void EndRecording()
     {
         // Publish transfer and compute writes to subsequent dispatches, copies and coherent host reads.
         var barrier = new MemoryBarrier
@@ -351,28 +347,34 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
             SrcAccessMask = AccessFlags.MemoryWriteBit,
             DstAccessMask = AccessFlags.MemoryReadBit | AccessFlags.MemoryWriteBit | AccessFlags.HostReadBit
         };
-        _vk.CmdPipelineBarrier(_commands, PipelineStageFlags.AllCommandsBit,
+        _vk.CmdPipelineBarrier(Commands, PipelineStageFlags.AllCommandsBit,
             PipelineStageFlags.AllCommandsBit | PipelineStageFlags.HostBit, 0, 1, &barrier, 0, null, 0, null);
-        Check(_vk.EndCommandBuffer(_commands));
-        var cmd = _commands;
+        Check(_vk.EndCommandBuffer(Commands));
+    }
+
+    private (long Start, long Submitted) Enqueue(bool profile)
+    {
+        var cmd = Commands;
         var submit = new SubmitInfo { SType = StructureType.SubmitInfo, CommandBufferCount = 1, PCommandBuffers = &cmd };
         long start = profile ? Stopwatch.GetTimestamp() : 0;
-        var fence = _completed;
+        var fence = _current._fence;
         Check(_vk.ResetFences(_device, 1, &fence));
         Check(_vk.QueueSubmit(_queue, 1, &submit, fence));
         return (start, profile ? Stopwatch.GetTimestamp() : 0);
     }
 
-    private (TimeSpan Submission, TimeSpan Wait) Wait((long Start, long Submitted) timing)
+    private (TimeSpan Submission, TimeSpan Wait) Wait(Slot slot, (long Start, long Submitted) timing)
     {
         var (start, submitted) = timing;
-        var fence = _completed;
+        var fence = slot._fence;
         Check(_vk.WaitForFences(_device, 1, &fence, true, ulong.MaxValue));
         return submitted != 0 ? (Stopwatch.GetElapsedTime(start, submitted), Stopwatch.GetElapsedTime(submitted)) : default;
     }
 
     private void Free(Allocation storage)
     {
+        if (storage.Mapped != 0)
+            _vk.UnmapMemory(_device, storage.Memory);
         if (storage.Buffer.Handle != 0)
             _vk.DestroyBuffer(_device, storage.Buffer, null);
         if (storage.Memory.Handle != 0)
@@ -383,9 +385,12 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
     {
         lock (_gate)
         {
+            if (!_buffers.Contains(buffer))
+                return;
             Drain();
-            if (_buffers.Remove(buffer))
-                Free(buffer.Storage);
+            InvalidateRecordings();
+            _ = _buffers.Remove(buffer);
+            Free(buffer.Storage);
         }
     }
 
@@ -403,13 +408,17 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
                 foreach (var pipeline in _pipelines.Values)
                     Destroy(pipeline);
                 _pipelines.Clear();
-                _vk.DestroyFence(_device, _completed, null);
-                _vk.DestroyQueryPool(_device, _queries, null);
+                _completions?.CompleteAdding();
+                _worker?.Join();
+                _completions?.Dispose();
+                foreach (var slot in _slots)
+                    Destroy(slot);
+                Destroy(_primary);
+                _idle.Clear();
                 foreach (var buffer in _buffers)
                     Free(buffer.Storage);
                 _buffers.Clear();
                 Free(_staging);
-                _vk.DestroyCommandPool(_device, _pool, null);
                 _vk.DestroyDevice(_device, null);
             }
 

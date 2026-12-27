@@ -82,7 +82,7 @@ public sealed class GpuBuffer<T> : GpuBuffer where T : unmanaged
     }
 }
 
-internal readonly record struct Allocation(Silk.NET.Vulkan.Buffer Buffer, DeviceMemory Memory, int Bytes);
+internal readonly record struct Allocation(Silk.NET.Vulkan.Buffer Buffer, DeviceMemory Memory, int Bytes, nint Mapped = 0);
 
 // Subword storage uses one word per element so independent writes never share a word.
 // Half is represented by its exactly representable float value.
