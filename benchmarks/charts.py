@@ -88,6 +88,38 @@ def protocol():
         chart.save(ROOT / "Rsprot" / "results" / f"speedup-{workers}.svg")
 
 
+def gpu_chart():
+    report = REPORT.with_name("GPU.md")
+    values = {}
+    for workers, heading in [(1, "## Single thread"), (4, "## Parallel (4 workers)")]:
+        for row in table(report, heading):
+            values[row["Workload"], row["Stage"], workers] = ratio(row["GPU vs SIMD"])
+    cases = list(dict.fromkeys(case for case, _, _ in values))
+    end = 118 + 68 * len(cases)
+    chart = Chart("GPU speedup over CPU SIMD", "One worker above four workers. Higher is faster.", end + 16)
+    for x, label, color in [(465, "1 worker", SCALAR), (610, "4 workers", SIMD)]:
+        chart.bar(x, 30, 21, color)
+        chart.text(x + 29, 36, label, bold=True)
+    chart.guide(790, 19, 40, True)
+    chart.text(802, 36, "CPU SIMD = 1×", color=MUTED)
+    unit = 208 / max(1.2, max(values.values()))
+    for i, stage in enumerate(("Players", "NPCs", "Combined")):
+        x = 126 + 289 * i
+        chart.text(x, 76, stage, 18, bold=True)
+        for tick in (0, 0.5, 1):
+            chart.guide(x + unit * tick, 111, end, tick == 1)
+            chart.text(x + unit * tick, 101, f"{tick}×", 14, MUTED, anchor="middle")
+        for j, case in enumerate(cases):
+            y = 145 + j * 68
+            if i == 0:
+                chart.text(24, y + 6, case, 18, bold=True)
+            for workers, color, cy in ((1, SCALAR, y - 11), (4, SIMD, y + 11)):
+                value = values[case, stage, workers]
+                chart.bar(x, cy, unit * value, color)
+                chart.text(x + 269, cy + 5, f"{value:.2f}×", bold=True, anchor="end")
+    chart.save(report.parent / "results/gpu/speedup.svg")
+
+
 def scalar_chart(title, values, left, path):
     end = 76 + 35 * len(values)
     chart = Chart(title, "Scalar equals 1×. Values below 1× are slower.", end + 16)
@@ -109,6 +141,7 @@ def scalar_chart(title, values, left, path):
 
 if __name__ == "__main__":
     protocol()
+    gpu_chart()
     features = table(ROOT / "FeatureResults.md", "## Bit packing and lane operations")
     scalar_chart("IspcSharp vs scalar  ·  4,096 inputs",
                  {r["Operation"]: ratio(r["Speedup"]) for r in features},

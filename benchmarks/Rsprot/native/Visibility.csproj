@@ -8,7 +8,15 @@
     <IlcInstructionSet>native</IlcInstructionSet>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(GpuTiming)' == 'true'">
+    <DefineConstants>$(DefineConstants);GPU_TIMING</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(GpuTiming)' == 'true'">
+    <Compile Include="../diagnostics/GpuTiming.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../../src/IspcSharp/IspcSharp.csproj" />
+    <ProjectReference Include="../../../src/IspcSharp.Vulkan/IspcSharp.Vulkan.csproj" />
+    <ProjectReference Include="../../../src/IspcSharp.Generators/IspcSharp.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

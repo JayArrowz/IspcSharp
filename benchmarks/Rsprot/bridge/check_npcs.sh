@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 dest=target/npc-check
 mkdir -p "$dest"
-for engine in RSProt Scalar IspcSharp; do
+engines=(RSProt Scalar IspcSharp)
+if [[ ${1:-} == --gpu ]]; then engines+=(GPU); fi
+for engine in "${engines[@]}"; do
     cp="target/classes:$(cat target/cp)"
     workers=1
     if [[ $engine != RSProt ]]; then

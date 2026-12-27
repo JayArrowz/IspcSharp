@@ -1,5 +1,6 @@
 """Exercise native batch boundaries that are uncommon on the timed traces."""
 import ctypes as c
+import sys
 from random import Random
 
 lib = c.CDLL("target/aot/Visibility.so")
@@ -10,6 +11,9 @@ lib.plan_players.argtypes = [c.POINTER(t) for t in (
     c.c_int, c.c_int, c.c_uint64, c.c_ubyte, c.c_uint64, c.c_uint64, c.c_int64)] + [c.c_int]
 lib.pack.argtypes = [c.POINTER(c.c_uint), c.POINTER(c.c_ubyte), c.POINTER(c.c_ubyte), c.c_int, c.c_int, c.c_int]
 lib.npcs.argtypes = [c.POINTER(c.c_int)] * 3 + [c.c_int]
+gpu = "--gpu" in sys.argv
+if gpu:
+    lib.gpu_batch.argtypes = [c.c_int, c.POINTER(c.c_int), c.c_int, c.c_int]
 lib.rebuild.argtypes = [c.POINTER(t) for t in (c.c_ubyte, c.c_uint64, c.c_ushort, c.c_ushort)] + [c.c_int]
 rng = Random(243)
 slots = 2048
@@ -29,6 +33,21 @@ def snapshot(tick):
         changes[97 + word] = sum(data[4 * slots + word * 64 + j] << j
                                  for j in range(64) if word or j)
     return changes
+
+
+def player_gpu(flags):
+    prefix, words = 13 * slots, slots * 64
+    block = (c.c_int * (prefix + words))()
+    viewer = view[10]
+    offset = (prefix + viewer * 64) * 4
+    c.memmove(c.byref(block, offset), flags, c.sizeof(flags))
+    assert lib.gpu_batch(0, block, len(block), words) == words
+    # The next tick updates coordinates and view, retaining overrides on device.
+    c.memset(c.byref(block, offset), 0, c.sizeof(flags))
+    block[:4 * slots] = data[:4 * slots]
+    start = 4 * slots + viewer * 9
+    block[start:start + 9] = view[:9]
+    assert lib.gpu_batch(0, block, prefix, words) == words
 
 
 def player_case(radius, preferred, move_every=11, high_probability=0.3):
@@ -70,7 +89,9 @@ def player_case(radius, preferred, move_every=11, high_probability=0.3):
                 skips += 1
                 state[i] |= 2
         expected[which].append(skips << 12)
-    for mode in (0, 1):
+    if gpu:
+        player_gpu(flags)
+    for mode in ((0, 1, 2) if gpu else (0, 1)):
         stationary = (c.c_ubyte * slots)()
         for entry in order:
             stationary[entry & 2047] = entry >> 15
@@ -113,6 +134,24 @@ def quiet_pass(mode, prior):
             assert flags[1:-1] == [prior | 2] * 2046 and flags[-1] == prior
 
 
+def npc_gpu(count):
+    blocks = (count + 31) // 32
+    queries = 9 * slots + blocks * 128
+    block = (c.c_int * (queries + blocks + 1))()
+    viewer = slots - 1
+    block[viewer * 9:viewer * 9 + 9] = view[:9]
+    # A different viewer occupies the first mask. Check nonzero offsets.
+    block[queries] = 9 * slots
+    for b in range(blocks):
+        start = 9 * slots + b * 128
+        block[queries + 1 + b] = (viewer << 20) | start
+        for column in range(4):
+            src = slots * column + b * 32
+            dest = start + 32 * column
+            block[dest:dest + 32] = data[src:src + 32]
+    assert lib.gpu_batch(1, block, len(block), blocks + 1) == blocks + 1
+
+
 def npc_case(count):
     # Cover signed JVM shorts, including indices above 32,767.
     ids = rng.sample(range(65535), count)
@@ -129,7 +168,9 @@ def npc_case(count):
         hit = level == 1 and 87 <= x <= 114 and 185 <= z <= 215
         hit = hit and max(abs(x - 100), abs(z - 200)) <= max(12, radius)
         expected.append(0 if not hit else 2 if index in tracked else 1)
-    for mode in (0, 1):
+    if gpu and count:
+        npc_gpu(count)
+    for mode in ((0, 1, 3) if gpu and count else (0, 1)):
         view[11:11+count] = [-1] * count
         assert lib.npcs(data, view, previous, mode) == count
         assert view[11:11+count] == expected
@@ -304,11 +345,14 @@ player_case(5, 15, move_every=1)
 for ratio in (0, 0.01, 0.5, 0.99, 1):
     player_case(15, 15, move_every=slots, high_probability=ratio)
 player_case(6, 2147483647)
-for n in (0, 1, 7, 8, 9, 15, 16, 17, 80, 125, 149, slots):
+for n in (0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 80, 125, 149, slots):
     npc_case(n)
 for limit in (1, 3, 8, 16, 33, 149):
     for excess in (1, 4, 8, 16, 17):
         overflow(limit, excess)
         overflow(limit, excess, 0)
         overflow(limit, excess, limit)
+if gpu:
+    assert lib.gpu_batch(-1, None, 0, 0) == 0
+    print("GPU visibility and device data reuse checks passed")
 print("Scalar and IspcSharp batch checks passed")

@@ -2,6 +2,8 @@
 
 **2,000 player sessions and 10,000 NPCs** on one Ryzen 9 5900X. Each comparison uses the same number of protocol workers, the same scheduler and the same CPU affinity for every engine. The baseline is RSProt revision 243 desktop. The accelerated builds reuse its movement decisions, mask writers, priority rules and packet lifecycle. They implement the desktop NPC addition bit layout in a buffered writer.
 
+**[IspcSharp 2.0 GPU results](GPU.md)** compare RTX 3080 visibility with CPU SIMD and stock RSProt in a separate matched run. The CPU-only tables below retain their original library revision.
+
 **For RSProt maintainers** — [Implementation map and porting order](#rsprot-maintainer-guide) · [Player updates](#what-changed-for-players) · [NPCs, masks and buffers](#scheduling-npcs-and-masks) · [Correctness checks](#validation-and-timing)
 
 - **RSProt** uses the unmodified published library.
@@ -62,11 +64,11 @@ The benchmark builds a Kotlin overlay against `osrs-243-model:1.0.0-ALPHA-202612
 
 | RSProt code | Change to review | Implementation |
 |---|---|---|
-| `PlayerInfoProtocol.update`, `WorldEntityInfo` | Publish player columns and change masks after preparation. Expose the root build area to the planner. | [Kotlin changes](bridge/attach.py#L117-L144) · [Batch.snapshot](bridge/Batch.kt) |
-| `PlayerInfo.prepareBitcodes`, `pBitcodes`, `postUpdate` | Reuse movement values, plan low-resolution events, batch both high-resolution passes and rebuild ordered lists. | [Kotlin changes](bridge/attach.py#L129-L198) · [List rebuild hook](bridge/attach.py#L25-L34) · [Visibility](native/Visibility.cs) |
-| `NpcInfoProtocol.update`, `NpcInfo` world lifecycle | Visit allocated worlds in order and publish zone data once per tick on demand. | [World loops](bridge/attach.py#L35-L45) · [World tracking](bridge/attach.py#L199-L223) · [Zones](bridge/Zones.kt) |
-| `NpcInfo.compute`, `searchZones`, `isSelected` | Replace repeated membership scans, batch spatial tests, handle small priority overflows and reuse unchanged movement streams. | [Membership](bridge/attach.py#L224-L264) · [Search](bridge/attach.py#L283) · [RetainedNpcs](bridge/RetainedNpcs.kt) |
-| `NpcInfo.processHighResolution` and additions | Combine movement codes and removals, then write revision-specific addition fields. | [Movement chunks](bridge/attach.py#L265-L282) · [NpcBits](bridge/NpcBits.kt) |
+| `PlayerInfoProtocol.update`, `WorldEntityInfo` | Publish player columns and change masks after preparation. Expose the root build area to the planner. | [Kotlin changes](bridge/attach.py#L117-L131) · [Batch.snapshot](bridge/Batch.kt) |
+| `PlayerInfo.prepareBitcodes`, `pBitcodes`, `postUpdate` | Reuse movement values, plan low-resolution events, batch both high-resolution passes and rebuild ordered lists. | [Kotlin changes](bridge/attach.py#L132-L210) · [List rebuild hook](bridge/attach.py#L25-L34) · [Visibility](native/Visibility.cs) |
+| `NpcInfoProtocol.update`, `NpcInfo` world lifecycle | Visit allocated worlds in order and publish zone data once per tick on demand. | [World loops](bridge/attach.py#L35-L45) · [World tracking](bridge/attach.py#L211-L247) · [Zones](bridge/Zones.kt) |
+| `NpcInfo.compute`, `searchZones`, `isSelected` | Replace repeated membership scans, batch spatial tests, handle small priority overflows and reuse unchanged movement streams. | [Membership](bridge/attach.py#L248-L288) · [Search](bridge/attach.py#L307) · [RetainedNpcs](bridge/RetainedNpcs.kt) |
+| `NpcInfo.processHighResolution` and additions | Combine movement codes and removals, then write revision-specific addition fields. | [Movement chunks](bridge/attach.py#L289-L306) · [NpcBits](bridge/NpcBits.kt) |
 | `PlayerAvatarExtendedInfo`, `NpcAvatarExtendedInfo` | Reuse eligible encoded blocks and cache NPC promotion flags. | [Eligibility checks](bridge/attach.py#L65-L115) · [MaskCache](bridge/Batch.kt) |
 | `ByteBufRecycler.cycle`, player and NPC allocation | Transfer exclusively owned buffers to bounded queues. | [Recycler hook](bridge/attach.py#L53-L63) · [Batch.recycle and acquire](bridge/Batch.kt) |
 
@@ -252,7 +254,7 @@ Use Linux x64, JDK 25, Maven 3.9, Python 3, curl, taskset, the .NET 11 SDK and .
 ./compare.sh --cpus 4,1,2,3 --workers 1 4
 ```
 
-Use `--no-build` as the first argument to reuse a current build. The [runner](benchmark.py) accepts `--crowds`, `--warm`, `--runs`, `--ticks` and individual worker counts. Generated samples and captures go to `target/benchmark/`. Regenerate the tables from the [committed timings](results/benchmark.csv) with Python alone.
+Use `--no-build` as the first argument to reuse a current build. The [runner](benchmark.py) accepts `--crowds`, `--warm`, `--runs`, `--ticks` and individual worker counts. Generated samples and captures go to `target/benchmark/`. The optional [`--gpu` run](GPU.md#reproduce) writes to `target/gpu/` and requires a hardware Vulkan device. Regenerate the tables from the [committed timings](results/benchmark.csv) with Python alone.
 
 ```sh
 python3 summarize.py results/benchmark.csv 2 64 --workers 1 4

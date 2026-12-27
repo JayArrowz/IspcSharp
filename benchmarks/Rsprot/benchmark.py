@@ -43,9 +43,13 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None):
 
 
 def run(args):
-    dest = ROOT / "target" / "benchmark"
+    name = "gpu" if args.gpu else "benchmark"
+    dest = ROOT / "target" / (f"{name}-{args.scenario}" if args.scenario else name)
+    engines = ["RSProt", "IspcSharp", "GPU"] if args.gpu else ENGINES
     dest.mkdir(parents=True, exist_ok=True)
     cases = CASES[:2] if args.crowds else CASES
+    if args.scenario:
+        cases = [case for case in cases if case[1] == args.scenario]
     with (open(dest / "results.csv", "w") as times,
           open(dest / "density.csv", "w") as counts,
           open(dest / "compilation.csv", "w") as compilers):
@@ -59,7 +63,7 @@ def run(args):
             for group, scenario in cases:
                 warm = args.warm
                 # Even forks reverse the full order, including worker counts.
-                order = [(n, engine) for n in args.workers for engine in ENGINES]
+                order = [(n, engine) for n in args.workers for engine in engines]
                 if fork % 2 == 0:
                     order.reverse()
                 results = {}
@@ -84,7 +88,8 @@ def run(args):
                 counts.flush()
                 print("Packets, lists, radii and timed sizes match", flush=True)
     subprocess.run([sys.executable, str(ROOT / "summarize.py"), str(dest / "results.csv"),
-                    str(args.runs), str(args.ticks), "--workers", *map(str, args.workers)], check=True)
+                    str(args.runs), str(args.ticks), "--workers", *map(str, args.workers),
+                    *(["--scenario", args.scenario] if args.scenario else [])], check=True)
 
 
 def main():
@@ -96,7 +101,12 @@ def main():
     parser.add_argument("--warm", type=int, default=int(os.getenv("WARM", 192)))
     parser.add_argument("--ticks", type=int, default=int(os.getenv("TICKS", 64)))
     parser.add_argument("--runs", type=int, default=int(os.getenv("RUNS", 2)))
-    parser.add_argument("--crowds", action="store_true")
+    parser.add_argument("--gpu", action="store_true",
+                        help="Compare stock, CPU SIMD and hardware Vulkan visibility plus CPU SIMD")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--crowds", action="store_true")
+    selection.add_argument("--scenario", choices=[name for _, name in CASES],
+                           help="Run one workload in a separate output directory")
     args = parser.parse_args()
     if args.workers is None:
         args.workers = [1, 4] if len(args.cpus) >= 4 else [1]

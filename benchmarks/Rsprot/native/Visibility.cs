@@ -193,7 +193,23 @@ internal static unsafe class Visibility
     {
         if ((uint)view[9] >= Slots || (uint)view[10] >= Slots)
             return -1;
-        Classify(new ReadOnlySpan<int>(columns, Slots * 4), view, priority, state, changes, simd != 0);
+        if (simd == 2)
+        {
+            if (GpuVisibility.Stage != 0)
+                return -1;
+
+            int id = view[10];
+            MemoryMarshal.Cast<int, ulong>(GpuVisibility.Masks.AsSpan(id * 64, 64))
+                .CopyTo(new Span<ulong>(state, Words));
+            state[0] &= ~1UL;
+            state[id >> 6] &= ~(1UL << (id & 63));
+            state[Key + 10] = 0; // A later CPU classification must rebuild its cache.
+        }
+        else
+        {
+            Classify(new ReadOnlySpan<int>(columns, Slots * 4), view, priority, state, changes, simd != 0);
+        }
+
         // Read membership before either high-resolution pass mutates it.
         int first = Header, second = Header + Slots, run0 = 0, run1 = 0, count = 0;
         for (int w = 0; w < Words; w++)
@@ -337,7 +353,30 @@ internal static unsafe class Visibility
         var tracked = new ReadOnlySpan<int>(previous, 65536);
         int x = view[0], z = view[1], plane = view[2], radius = view[7];
         int i = 0;
-        if (simd != 0)
+        // GPU mode encodes the first 32-bit ballot offset plus two. Selection
+        // weights still depend on this observer's previous membership epoch.
+        if (simd >= 2)
+        {
+            int offset = simd - 2;
+            if (GpuVisibility.Stage != 1 || offset > GpuVisibility.Available - ((count + 31) >> 5))
+                return -1;
+            var lanes = VInt.ShiftLeftVariable(VInt.One, VInt.ProgramIndex);
+            for (; i <= count - VInt.LaneCount; i += VInt.LaneCount)
+            {
+                int bits = GpuVisibility.Masks[offset + (i >> 5)] >>> (i & 31);
+                var seen = Memory.Gather(tracked, VInt.Load(data, Slots * 4 + i));
+                var weight = VInt.Select(VInt.Eq(seen, epoch), 2, 1);
+                VInt.Select(VInt.Eq(lanes & bits, VInt.Zero), VInt.Zero, weight).Store(result, i);
+            }
+
+            for (; i < count; i++)
+            {
+                int bits = GpuVisibility.Masks[offset + (i >> 5)];
+                result[i] = (bits & (1 << (i & 31))) == 0 ? 0 :
+                    tracked[data[4 * Slots + i]] == epoch ? 2 : 1;
+            }
+        }
+        else if (simd != 0)
         {
             for (; i <= count - VInt.LaneCount; i += VInt.LaneCount)
             {

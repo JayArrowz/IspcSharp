@@ -9,6 +9,9 @@ The [main comparison](../README.md) runs stock RSProt, Scalar and IspcSharp in s
 | 2 | SIMD | SIMD | Scalar |
 | 3 | SIMD | SIMD | SIMD |
 | 4 | SIMD | Scalar | SIMD |
+| 5 | GPU visibility, SIMD planning and lists | SIMD | GPU visibility, SIMD selection and packing |
+
+Use `python3 diagnostics/stages.py mixed --gpu` for [GPU profiling](../GPU.md). Mode 5 runs throughout the JVM because both dispatches happen before the corresponding viewer jobs. The shim times each entire native GPU call, including upload, dispatch, synchronization and readback. JVM input preparation stays in the remaining time. The runner requires one batch per stage per measured tick and compares the instrumented output with single-worker stock. Run `./compare.sh --gpu` first to reuse the stock captures from that experiment.
 
 ## Native player packing
 

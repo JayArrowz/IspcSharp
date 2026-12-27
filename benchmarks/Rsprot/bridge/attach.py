@@ -9,7 +9,7 @@ if hashlib.sha256(source.read_bytes()).hexdigest() != "f9146e87c4c207281af2beb1f
     raise SystemExit("Unexpected RSProt sources")
 out = Path("target/overlay")
 out.mkdir(exist_ok=True)
-for path in ("bridge/Batch.kt", "bridge/Bits.kt", "bridge/Zones.kt", "bridge/NpcBits.kt",
+for path in ("bridge/GpuBatch.kt", "bridge/Batch.kt", "bridge/Bits.kt", "bridge/Zones.kt", "bridge/NpcBits.kt",
              "bridge/RetainedNpcs.kt", "jvm/ViewerWorker.kt"):
     shutil.copy(path, out)
 jar = zipfile.ZipFile(source)
@@ -121,16 +121,28 @@ patch("PlayerInfoProtocol", [
     ("        prepare()\n        putBitcodes()", """        prepare()
         bench.Batch.beginPlayers()
         for (i in 1 until PROTOCOL_CAPACITY) {
-            bench.Batch.snapshot(i, getPlayerInfo(i), worldEntityIndices[i],
+            val info = getPlayerInfo(i)
+            if (bench.Batch.gpu) info?.prepareGpuView()
+            bench.Batch.snapshot(i, info, worldEntityIndices[i],
                 lowResolutionPositionRepository.getBuffer(i))
         }
+        bench.Batch.dispatchPlayers()
         putBitcodes()"""),
 ])
 patch("PlayerInfo", [
     allocation,
     # 32 visibility words, 32 priority words, 11 view/tick fields.
     ("    private val stationary = ByteArray(PROTOCOL_CAPACITY)", """    private val stationary = ByteArray(PROTOCOL_CAPACITY)
-    private val visibilityState = LongArray(2 * (PROTOCOL_CAPACITY ushr 6) + 11)"""),
+    private val visibilityState = LongArray(2 * (PROTOCOL_CAPACITY ushr 6) + 11)
+
+    internal fun prepareGpuView() {
+        avatar.resize(highResolutionCount)
+        bench.GpuBatch.player(localIndex, avatar.currentCoord, checkNotNull(worldEntityInfo).rootBuildArea,
+            avatar.resizeRange, avatar.preferredResizeRange, highPriorityPlayers)
+    }"""),
+    # GPU visibility needs this tick's radius before dispatch. Resize exactly once.
+    ("        avatar.resize(highResolutionCount)\n        val worldEntityInfo =",
+     "        if (!bench.Batch.gpu) avatar.resize(highResolutionCount)\n        val worldEntityInfo ="),
     ("        val bitBuf = buffer.toBitBuf()", """        val bitBuf = bench.Batch.scratch.bits
         if (bench.Batch.rootOnly) {
             bench.Batch.plan(this, worldEntityInfo.rootBuildArea, highResolutionPlayers, lowResolutionCount,
@@ -199,11 +211,23 @@ patch("PlayerInfo", [
 patch("NpcInfoProtocol", [
     ("        prepareBitcodes()\n        putBitcodes()", """        prepareBitcodes()
         bench.Zones.begin()
+        if (bench.Batch.gpu) {
+            bench.GpuBatch.beginNpcs()
+            for (i in 1..<PROTOCOL_CAPACITY) npcInfoRepository.getOrNull(i)?.prepareGpuView()
+            bench.GpuBatch.npcs()
+        }
         putBitcodes()"""),
 ])
 patch("NpcInfo", [
     allocation,
     ("    override fun isDestroyed()", """    internal val activeWorlds = ArrayList<NpcInfoWorldDetails>(1)
+
+    private var gpuCursor = 0
+
+    internal fun prepareGpuView() {
+        val root = details[ROOT_WORLD] ?: return
+        searchRootWorld(root, renderDistance, zoneSearchRadius, true)
+    }
 
     private fun track(world: NpcInfoWorldDetails) {
         val pos = activeWorlds.binarySearchBy(world.worldId) { it.worldId }
@@ -280,12 +304,25 @@ patch("NpcInfo", [
             used += width"""),
     ("        return processedCount != details.highResolutionNpcIndexCount", """        if (used != 0) buffer.pBits(used, chunk)
         return processedCount != details.highResolutionNpcIndexCount"""),
+    ("        zoneSearchRadius: Int,\n    ) {\n        if (zoneSearchRadius < 0) {",
+     "        zoneSearchRadius: Int,\n        prepareGpu: Boolean = false,\n    ) {\n        if (zoneSearchRadius < 0) {"),
+    ("        searchZones(details, center.level, startX, startZ, endX, endZ, center, true, renderDistance)", """
+        if (prepareGpu) {
+            gpuCursor = bench.GpuBatch.npcView(localPlayerIndex, center, worldEntityInfo.rootBuildArea, renderDistance)
+            for (x in startX..<endX) for (z in startZ..<endZ) {
+                val ids = zoneIndexStorage.get(center.level, x, z) ?: continue
+                if (ids.size <= bench.Batch.SLOTS) bench.GpuBatch.enqueue(localPlayerIndex, bench.Zones.snapshot(ids, repository))
+            }
+            return
+        }
+        searchZones(details, center.level, startX, startZ, endX, endZ, center, true, renderDistance)"""),
     ("                for (k in 0..<npcs.size) {", """                val batch = checkDistance && npcs.size <= bench.Batch.SLOTS
                 if (batch) {
                     val cap = if (filter == null && !RSProtFlags.npcInfoPreferClosestNpcs &&
                         normalPriorityTopKArray.size == 0) details.lowPriorityCap + details.normalPrioritySoftCap else 0
                     val zone = bench.Batch.zone(center, worldEntityInfo.rootBuildArea, renderDistance,
-                        npcs, repository, cap, AVATAR_NORMAL_PRIORITY_FLAG)
+                        npcs, repository, cap, AVATAR_NORMAL_PRIORITY_FLAG, localPlayerIndex, gpuCursor)
+                    if (bench.Batch.gpu) gpuCursor += (zone.count + 31) ushr 5
                     val preselected = bench.Batch.scratch.result[8]
                     if (preselected > 0) {
                         val slots = bench.Batch.scratch.result

@@ -11,13 +11,14 @@ static int (*native_lanes)(void);
 static int (*plan)(int *, int *, uint64_t *, uint8_t *, uint64_t *, uint64_t *, int64_t *, int);
 static int (*lists)(uint8_t *, uint64_t *, int16_t *, int16_t *, int);
 static int (*zones)(int *, int *, int *, int);
+static int (*batch)(int, int *, int, int);
 static int (*bits)(uint32_t *, uint8_t *, uint8_t *, int, int, int);
 static const char *order;
 static int warm, mode, player_simd, npc_simd, phase = -1;
 static unsigned long paired;
 static uint64_t wall, cpu, process;
 static FILE *profile;
-enum { PLAN, REBUILD, PLAY_BITS, SEARCH, OVERFLOW, NPC_BITS, STAGES };
+enum { PLAN, REBUILD, PLAY_BITS, SEARCH, OVERFLOW, NPC_BITS, GPU_PLAYERS, GPU_NPCS, STAGES };
 static unsigned long elapsed[STAGES], calls[STAGES], items[STAGES];
 
 static uint64_t now(clockid_t clock) {
@@ -36,6 +37,7 @@ int lanes(void) {
     plan = dlsym(lib, "plan_players");
     lists = dlsym(lib, "rebuild");
     zones = dlsym(lib, "npcs");
+    batch = dlsym(lib, "gpu_batch");
     bits = dlsym(lib, "pack");
     order = getenv("ORDER");
     warm = atoi(getenv("WARM"));
@@ -43,7 +45,8 @@ int lanes(void) {
     if (!native_lanes || !plan || !lists || !zones || !bits || !profile || !order || !*order)
         abort();
     fprintf(profile, "tick,mode,start,wall,cpu,process,paired");
-    const char *names[] = {"plan", "rebuild", "player_pack", "search", "overflow", "npc_pack"};
+    const char *names[] = {"plan", "rebuild", "player_pack", "search", "overflow", "npc_pack",
+                           "gpu_players", "gpu_npcs"};
     for (int i = 0; i < STAGES; i++)
         fprintf(profile, ",%s,%s_calls,%s_items", names[i], names[i], names[i]);
     fprintf(profile, "\n");
@@ -80,6 +83,18 @@ static inline void add(int stage, uint64_t start, int count) {
     items[stage] += count;
 }
 
+int gpu_batch(int kind, int *data, int length, int words) {
+    static int updates;
+    if (!batch) abort();
+    if (kind < 0) return batch(kind, data, length, words);
+    // Player dispatch precedes the first plan call in GPU runs.
+    if (kind == 0) tick(++updates - 22 - warm);
+    uint64_t start = now(CLOCK_MONOTONIC);
+    int result = batch(kind, data, length, words);
+    add(kind == 0 ? GPU_PLAYERS : GPU_NPCS, start, words);
+    return result;
+}
+
 int plan_players(int *data, int *view, uint64_t *members, uint8_t *flags, uint64_t *priority,
                  uint64_t *state, int64_t *changes, int simd) {
     // 5 stationary + 16 capture/setup ticks precede the warm-up.
@@ -87,7 +102,7 @@ int plan_players(int *data, int *view, uint64_t *members, uint8_t *flags, uint64
     if (index != phase)
         tick(index);
     uint64_t start = now(CLOCK_MONOTONIC);
-    int n = plan(data, view, members, flags, priority, state, changes, player_simd);
+    int n = plan(data, view, members, flags, priority, state, changes, mode == 5 ? simd : player_simd);
     add(PLAN, start, n);
     return n;
 }
@@ -101,7 +116,7 @@ int rebuild(uint8_t *flags, uint64_t *members, int16_t *low, int16_t *high, int 
 
 int npcs(int *data, int *view, int *seen, int simd) {
     uint64_t start = now(CLOCK_MONOTONIC);
-    int n = zones(data, view, seen, npc_simd);
+    int n = zones(data, view, seen, mode == 5 ? simd : npc_simd);
     add(view[8] ? OVERFLOW : SEARCH, start, n);
     return n;
 }

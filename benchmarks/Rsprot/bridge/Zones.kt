@@ -26,7 +26,9 @@ internal object Zones {
     }
 
     class Zone {
-        private val data = IntArray(5 * Batch.SLOTS)
+        var gpuTick = -1L
+        var gpuBase = 0
+        val data = IntArray(5 * Batch.SLOTS)
         val input = MemorySegment.ofArray(data)
         val priority = IntArray(Batch.SLOTS)
         var commonPriority = 0

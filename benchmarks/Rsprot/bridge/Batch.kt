@@ -56,11 +56,12 @@ internal object Batch {
     private val playerData = IntArray(4 * SLOTS)
     private val lowWidths = ByteArray(SLOTS)
     private val lowCodes = IntArray(SLOTS)
-    private val lib = SymbolLookup.libraryLookup(Path.of("target/aot/Visibility.so").toAbsolutePath(), Arena.global())
+    val lib = SymbolLookup.libraryLookup(Path.of("target/aot/Visibility.so").toAbsolutePath(), Arena.global())
     private val linker = Linker.nativeLinker()
+    val gpu = System.getProperty("engine") == "GPU"
     private val mode = when (System.getProperty("engine")) {
         "Scalar" -> 0
-        "IspcSharp" -> 1
+        "IspcSharp", "GPU" -> 1
         else -> error("Expected a native benchmark engine")
     }
     // The optional control trial holds player SIMD on while varying only NPCs.
@@ -110,6 +111,7 @@ internal object Batch {
     }
 
     fun drain() {
+        if (gpu) GpuBatch.close()
         for (local in shards) while (local.free.isNotEmpty()) local.free.removeLast().release()
         val buffers = shards.sumOf { it.buffers }
         val masks = shards.sumOf { it.masks }
@@ -176,6 +178,10 @@ internal object Batch {
         }
     }
 
+    fun dispatchPlayers() {
+        if (gpu && rootOnly) GpuBatch.players(playerData)
+    }
+
     fun lowMovement(output: Bits, index: Int) {
         output.pBits(lowWidths[index].toInt(), lowCodes[index])
     }
@@ -202,7 +208,7 @@ internal object Batch {
         local.visibility = state
         val n = players.invokeExact(playerInput, local.output, MemorySegment.ofArray(members),
             MemorySegment.ofArray(stationary), MemorySegment.ofArray(priority), MemorySegment.ofArray(state),
-            changeInput, mode) as Int
+            changeInput, if (gpu) 2 else mode) as Int
         check(n == count)
         local.players++
     }
@@ -214,7 +220,7 @@ internal object Batch {
             MemorySegment.ofArray(low), MemorySegment.ofArray(high), mode) as Int
 
     fun zone(center: CoordGrid, area: BuildArea, radius: Int, ids: ShortArray,
-             repository: NpcAvatarRepository, capacity: Int, normalFlag: Int): Zones.Zone {
+             repository: NpcAvatarRepository, capacity: Int, normalFlag: Int, viewer: Int, cursor: Int): Zones.Zone {
         val local = scratch
         val last = local.lastZone
         val zone = if (last != null && ids === local.lastIds && last.tick == Zones.tick) last else {
@@ -226,7 +232,8 @@ internal object Batch {
         // Only an empty normal-priority selector can accept the preselected slots.
         val cap = if (!zone.specific && zone.commonPriority and normalFlag != 0) capacity else 0
         header(center, area, radius, cap, zone.count, local.epoch)
-        val count = npcs.invokeExact(zone.input, local.output, local.membership, npcMode) as Int
+        val selection = if (gpu) 2 + GpuBatch.offset(viewer, zone, cursor) else npcMode
+        val count = npcs.invokeExact(zone.input, local.output, local.membership, selection) as Int
         check(count == zone.count)
         if (local.result[8] > 0) local.overflows++
         local.npcs++

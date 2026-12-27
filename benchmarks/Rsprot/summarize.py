@@ -10,6 +10,7 @@ parser.add_argument("csv_path")
 parser.add_argument("forks", nargs="?", type=int)
 parser.add_argument("ticks", nargs="?", type=int)
 parser.add_argument("--workers", nargs="+", type=int, help="Expected worker counts")
+parser.add_argument("--scenario", choices=["packed", "resize", "mixed", "churn"])
 args = parser.parse_args()
 if (args.forks is None) != (args.ticks is None):
     parser.error("Specify both forks and ticks or neither")
@@ -35,6 +36,8 @@ with open(args.csv_path, newline="") as source:
         p, n = int(row["player_ns"]) / 1e6, int(row["npc_ns"]) / 1e6
         samples[case, workers, row["engine"]].append((p, n, p + n))
 
+if any(key[2] == "GPU" for key in samples):
+    engines = ("RSProt", "IspcSharp", "GPU")
 counts = sorted(args.workers or {key[1] for key in samples})
 expected = {(n, engine) for n in counts for engine in engines}
 for tick, present in seen.items():
@@ -42,7 +45,9 @@ for tick, present in seen.items():
         raise ValueError(f"Missing or unexpected engines at {tick}: {present ^ expected}")
 
 cases = [(256, "packed"), (400, "resize")]
-if not integrated:
+if args.scenario:
+    cases = [case for case in cases + [(16, "mixed"), (25, "churn")] if case[1] == args.scenario]
+elif not integrated:
     cases = [(16, "idle"), (16, "mixed"), (25, "mixed")]
 elif any(case[0] == 16 for case, _, _ in samples):
     cases += [(16, "mixed"), (25, "churn")]
@@ -57,9 +62,34 @@ if args.forks is not None:
             if len(ids) != args.ticks or not ids or ids[-1] - ids[0] + 1 != args.ticks:
                 raise ValueError(f"Missing ticks for {case} fork {fork}")
 
+def timings(stage):
+    rank = math.ceil(.95 * len(stage)) - 1
+    return statistics.median(stage), sorted(stage)[rank]
+
+
+def gpu_table(count):
+    print("| Workload | Stage | Stock | Stock p95 | SIMD | SIMD p95 | GPU | GPU p95 | GPU vs SIMD | GPU vs stock |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for case in cases:
+        for i, stage in enumerate(("Players", "NPCs", "Combined")):
+            cells = [case[1].capitalize(), stage]
+            medians = []
+            for engine in engines:
+                median, p95 = timings([tick[i] for tick in samples[case, count, engine]])
+                cells.extend((f"{median:.3f}", f"{p95:.3f}"))
+                medians.append(median)
+            stock, simd, gpu = medians
+            cells.extend((f"{simd / gpu:.2f}×", f"{stock / gpu:.2f}×"))
+            print("| " + " | ".join(cells) + " |")
+    print()
+
+
 for count in counts:
     title = "Single thread" if count == 1 else f"Parallel ({count} workers)"
     print(f"## {title}\n")
+    if "GPU" in engines:
+        gpu_table(count)
+        continue
     print("| Workload | Engine | Players | Player p95 | Player speedup | NPCs | NPC p95 | NPC speedup | Combined | Combined p95 | Combined speedup |")
     print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for case in cases:
@@ -68,9 +98,8 @@ for count in counts:
         for engine in engines:
             cells = [label, engine]
             for baseline, stage in zip(stock, zip(*samples[case, count, engine])):
-                median = statistics.median(stage)
-                rank = math.ceil(.95 * len(stage)) - 1
+                median, p95 = timings(stage)
                 speedup = "—" if engine == "RSProt" else f"{baseline / median:.2f}×"
-                cells.extend((f"{median:.3f}", f"{sorted(stage)[rank]:.3f}", speedup))
+                cells.extend((f"{median:.3f}", f"{p95:.3f}", speedup))
             print("| " + " | ".join(cells) + " |")
     print()

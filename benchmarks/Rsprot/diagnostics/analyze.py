@@ -30,6 +30,21 @@ def window(rows, compilers, stamps):
     print(f"{first['tick']:3}-{last['tick']:3}", *(f"{v:8.3f}" for v in values))
 
 
+def vulkan(folder, warm, ticks):
+    # Skip five setup and sixteen priming/capture ticks before the warm-up.
+    first = 21 + warm
+    with (folder / "vulkan.csv").open() as stream:
+        rows = [row for row in csv.DictReader(stream) if first <= int(row["tick"]) < first + ticks]
+    print("stage operation host_us wait_us device_us")
+    for stage, name in enumerate(("players", "npcs")):
+        for op in ("upload", "dispatch", "download"):
+            group = [r for r in rows if int(r["stage"]) == stage and r["operation"] == op]
+            if [int(r["tick"]) for r in group] != list(range(first, first + ticks)):
+                raise ValueError(f"Missing {name} {op} timestamps")
+            print(name, op, *(f"{statistics.median(int(r[k]) for r in group) / 1000:.1f}"
+                              for k in ("host_ns", "wait_ns", "device_ns")))
+
+
 def show(folder):
     rows = read(folder / "ticks.csv")
     compilers = read(folder / "compiler.csv")
@@ -41,6 +56,8 @@ def show(folder):
 
     keys = ("players plan rebuild player_pack remaining_players npcs search "
             "overflow npc_pack native_npcs remaining_npcs").split()
+    if rows[0]["mode"] == 5:
+        keys += ["gpu_players", "gpu_npcs"]
     print("mode ticks", *keys)
     for mode in sorted({r["mode"] for r in rows}):
         sub = [r for r in rows if r["mode"] == mode]
