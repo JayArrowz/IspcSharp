@@ -1,0 +1,17 @@
+scenario,workers,engine,warm_ticks,warm_tail_compile_ms,measured_compile_ms,measured_wall_ms
+full,1,RSProt,192,0,32,8147
+full,1,IspcSharp,192,0,70,2271
+full,1,GPU,192,1,77,2330
+full,1,Pipeline,192,1,87,936
+full,4,RSProt,192,2,24,3163
+full,4,IspcSharp,192,12,88,1521
+full,4,GPU,192,8,58,1477
+full,4,Pipeline,192,1,106,924
+full,4,Pipeline,192,8,124,928
+full,4,GPU,192,8,76,1413
+full,4,IspcSharp,192,18,89,1424
+full,4,RSProt,192,10,24,3216
+full,1,Pipeline,192,1,79,788
+full,1,GPU,192,8,77,2349
+full,1,IspcSharp,192,1,71,2310
+full,1,RSProt,192,0,33,8042

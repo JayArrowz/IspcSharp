@@ -15,6 +15,7 @@
     <Compile Include="../diagnostics/GpuTiming.cs" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Shaders/*.spv" LogicalName="%(Filename).spv" />
     <ProjectReference Include="../../../src/IspcSharp/IspcSharp.csproj" />
     <ProjectReference Include="../../../src/IspcSharp.Vulkan/IspcSharp.Vulkan.csproj" />
     <ProjectReference Include="../../../src/IspcSharp.Generators/IspcSharp.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

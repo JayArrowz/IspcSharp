@@ -2,7 +2,9 @@
 
 **2,000 players · 10,000 NPCs · Ryzen 9 5900X · GeForce RTX 3080**
 
-**Use CPU SIMD by default on this machine.** Across the four primary workloads with one worker, churn was the one case where forcing the GPU improved combined time. Player time fell from 14.143 to 13.211 ms and combined time from 25.396 to 24.821 ms. Auto sent only players to the GPU in that case and reached 24.251 ms. CPU SIMD had a lower NPC median in all eight primary comparisons. See the [all-actor stress test](#when-all-12000-actors-change) for the separate 1 ms question.
+**[See the newer end-to-end GPU pipeline results](Pipeline.md)** for GPU membership, movement, packet packing and mask assembly. The results below cover the earlier visibility-only implementation and its automatic selector.
+
+**For the visibility-only implementation, use CPU SIMD by default on this machine.** Across the four primary workloads with one worker, churn was the one case where forcing the GPU improved combined time. Player time fell from 14.143 to 13.211 ms and combined time from 25.396 to 24.821 ms. Auto sent only players to the GPU in that case and reached 24.251 ms. CPU SIMD had a lower NPC median in all eight primary comparisons. See the [all-actor stress test](#when-all-12000-actors-change) for the separate 1 ms question.
 
 With four workers the rewritten GPU path reduced mixed time by **20.8%** versus the original GPU kernels on the same runtime. It still took 5.649 ms versus 4.379 ms for CPU SIMD. Four-worker churn regressed against the original kernels and varied considerably across JVMs. See the [control comparison](#kernel-comparison) and [longer runs](#longer-runs).
 

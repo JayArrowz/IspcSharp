@@ -2,6 +2,8 @@
 
 **2,000 player sessions and 10,000 NPCs** on one Ryzen 9 5900X. Each comparison uses the same number of protocol workers, the same scheduler and the same CPU affinity for every engine. The baseline is RSProt revision 243 desktop. The accelerated builds reuse its movement decisions, mask writers, priority rules and packet lifecycle. They implement the desktop NPC addition bit layout in a buffered writer.
 
+**[Latest GPU packet pipeline results](Pipeline.md)** cover the full viewer update, including persistent state, bit packing and mask assembly. The comparison includes stock RSProt, CPU SIMD and the earlier GPU visibility path with equal worker counts.
+
 **[Vulkan and automatic selection results](GPU.md)** compare the updated IspcSharp runtime with stock RSProt and CPU SIMD at one and four workers. The [all-actor stress test](GPU.md#when-all-12000-actors-change) moves all 2,000 players and 10,000 NPCs every tick. The CPU-only tables below retain their original library revision.
 
 **For RSProt maintainers** — [Implementation map and porting order](#rsprot-maintainer-guide) · [Player updates](#what-changed-for-players) · [NPCs, masks and buffers](#scheduling-npcs-and-masks) · [Correctness checks](#validation-and-timing)

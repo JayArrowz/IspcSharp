@@ -12,10 +12,10 @@ ENGINES = ["RSProt", "Scalar", "IspcSharp"]
 CASES = [(256, "packed"), (400, "resize"), (16, "mixed"), (25, "churn")]
 
 
-def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, choices=None, fork=None):
-    cp = ["target/classes", (ROOT / "target/cp").read_text().strip()]
+def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, choices=None, fork=None, root=ROOT):
+    cp = ["target/classes", (root / "target/cp").read_text().strip()]
     if engine != "RSProt":
-        cp.insert(0, "target/patched")
+        cp.insert(0, "target/stream-classes" if engine == "Pipeline" else "target/patched")
     folder.mkdir(parents=True, exist_ok=True)
     # A missing capture must fail the comparison even after a prior run.
     for suffix in (".bin", "-end.bin"):
@@ -24,7 +24,7 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, ch
            "-Xms1g", "-Xmx2g", f"-XX:ActiveProcessorCount={len(cpus)}", f"-Dworkers={len(cpus)}",
            f"-Dengine={engine}", "-cp", os.pathsep.join(cp), "BenchKt", str(group), scenario,
            str(folder), str(warm), str(ticks)]
-    lines = subprocess.check_output(cmd, cwd=ROOT, text=True).splitlines()
+    lines = subprocess.check_output(cmd, cwd=root, text=True).splitlines()
     if telemetry is not None:
         record, = [r for r in csv.reader(lines) if r and r[0] == "compilation"]
         if int(record[1]) != warm or len(record) != 5:
@@ -51,9 +51,11 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, ch
 
 
 def run(args):
-    name = "gpu" if args.gpu else "benchmark"
+    name = "pipeline" if args.pipeline else "gpu" if args.gpu else "benchmark"
     dest = ROOT / "target" / (f"{name}-{args.scenario}" if args.scenario else name)
     engines = ["RSProt", "IspcSharp", "GPU", "Auto"] if args.gpu else ENGINES
+    if args.pipeline:
+        engines = ["RSProt", "IspcSharp", "GPU", "Pipeline"]
     dest.mkdir(parents=True, exist_ok=True)
     cases = CASES[:2] if args.crowds else CASES
     if args.scenario:
@@ -113,14 +115,17 @@ def main():
     parser.add_argument("--warm", type=int, default=int(os.getenv("WARM", 192)))
     parser.add_argument("--ticks", type=int, default=int(os.getenv("TICKS", 64)))
     parser.add_argument("--runs", type=int, default=int(os.getenv("RUNS", 2)))
-    parser.add_argument("--gpu", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pipeline", action="store_true",
+                      help="Compare stock, CPU SIMD, GPU visibility and resident packet generation")
+    mode.add_argument("--gpu", action="store_true",
                         help="Compare stock, CPU SIMD, forced hardware Vulkan and automatic selection")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--crowds", action="store_true")
     selection.add_argument("--scenario", choices=[name for _, name in CASES] + ["full"],
                            help="Run one workload in a separate output directory")
     args = parser.parse_args()
-    if args.gpu and os.getenv("RSPROT_PORTABLE_CHECK") == "1":
+    if (args.gpu or args.pipeline) and os.getenv("RSPROT_PORTABLE_CHECK") == "1":
         parser.error("Portable verification is only available in diagnostics/parity.py")
     if args.workers is None:
         args.workers = [1, 4] if len(args.cpus) >= 4 else [1]

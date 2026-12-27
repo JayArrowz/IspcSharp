@@ -1,0 +1,111 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "packet.glsl"
+
+// Persistent row contains reverse membership (one-based position for each
+// NPC), followed by the ordered list size and up to 149 previous IDs.
+#define row (gl_WorkGroupID.x*10150u)
+#define actor(id) (24576u+12u*(id))
+shared uint candidates[1024], chosen[149], prior[149], keep[149];
+shared uint items[298];
+shared uint processed, itemCount;
+void main() {
+    beginRow();
+    uint v=viewer*12;
+    uint n=uint(d[v+10]), cap=uint(d[v+11]);
+    uint count=p.first!=0 ? 0 : state[row+10000];
+    for(uint i=lane;i<count;i+=128) {
+        prior[i]=state[row+10001+i];
+        keep[i]=0;
+    }
+    for(uint i=lane;i<n;i+=128) {
+        uint id=uint(d[uint(d[v+9])+i]), a=actor(id);
+        bool hit=inRange(v,a,max(d[a+3],d[v+7]));
+        uint rank=p.first!=0 ? 0 : state[row+id];
+        candidates[i]=hit ? (id|(rank<<16)) : 0xffffffffu;
+    }
+    barrier();
+    // The unsorted RSProt queue replaces its first lowest-weight slot.
+    // Preserve zone order and the position of replacements on overflow.
+    if(lane==0) {
+        uint used=0, cursor=0;
+        for(uint i=0;i<n;i++) {
+            uint e=candidates[i];
+            if(e==0xffffffffu) continue;
+            if(used<cap) chosen[used++]=e;
+            else if(e>=65536) {
+                while(cursor<used && chosen[cursor]>=65536) cursor++;
+                if(cursor==used) break;
+                chosen[cursor++]=e;
+            }
+        }
+        for(uint i=0;i<used;i++) {
+            uint e=chosen[i], id=e&65535;
+            if(e>=65536 && d[v+8]==0 && d[actor(id)+4]==0) keep[(e>>16)-1]=1;
+        }
+        processed=count;
+        while(processed>0 && keep[processed-1]==0) processed--;
+        for(uint i=0;i<processed;i++) items[i]=keep[i]!=0 ? prior[i] : 65535;
+        itemCount=processed;
+        for(uint i=0;i<used;i++) {
+            uint e=chosen[i];
+            if(e<65536 || keep[(e>>16)-1]==0) items[itemCount++]=e&65535;
+        }
+    }
+    barrier();
+    for(uint i=lane;i<count;i+=128) state[row+prior[i]]=0;
+    memoryBarrierBuffer();
+    barrier();
+    // Each lane encodes a consecutive triple. Offsets are computed before
+    // writing so movement, 48-bit additions and masks can share boundaries.
+    uvec4 size=uvec4(0);
+    uint start=lane*3, end=min(start+3,itemCount);
+    for(uint i=start;i<end;i++) {
+        uint id=items[i];
+        if(id==65535) { size.x+=3; continue; }
+        uint a=actor(id);
+        size.x+=i<processed ? uint(d[a+6]) : 48;
+        uint mask=uint(d[a+(i<processed ? 8 : 9)]);
+        size.y+=mask>>24;
+        size.z+=uint(mask!=0);
+        size.w++;
+    }
+    uvec4 total;
+    uvec4 at=prefix(size,total);
+    at.x+=8;
+    total.x+=8;
+    if(lane==0) {
+        state[row+10000]=total.w;
+        uint zero=0;
+        put(zero,8,processed);
+    }
+    for(uint i=start;i<end;i++) {
+        uint id=items[i];
+        if(id==65535) { put(at.x,3,7); continue; }
+        uint a=actor(id);
+        state[row+id]=at.w+1;
+        state[row+10001+at.w]=id;
+        member(at.w++,id);
+        uint mask=uint(d[a+(i<processed ? 8 : 9)]);
+        if(i<processed) {
+            uint width=uint(d[a+6]), steps=uint(d[a+7]), flag=uint(mask!=0);
+            uint code=width==11 ? (13u<<7)|(steps<<1)|flag :
+                      width==8 ? (12u<<4)|((steps>>3)<<1)|flag :
+                      width==7 ? (5u<<4)|((steps>>3)<<1)|flag :
+                      width==3 ? 4u : 0u;
+            put(at.x,width,code);
+        }
+        else {
+            uint dx=uint(d[a]-d[v])&63, dz=uint(d[a+1]-d[v+1])&63;
+            put(at.x,16,id);
+            put(at.x,32,uint(d[a+5])|(uint(mask!=0)<<16)|(dx<<7)|dz);
+        }
+        addMask(at,mask);
+    }
+    if(total.z>0) {
+        uint bit=total.x;
+        if(lane==0) put(bit,16,65535);
+        total.x+=16;
+    }
+    publish(total);
+}

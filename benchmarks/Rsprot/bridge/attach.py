@@ -1,17 +1,29 @@
 """Build an overlay from the exact Maven sources, leaving the stock jar unchanged."""
+import argparse
 import hashlib
 from pathlib import Path
 import shutil
 import zipfile
 
+from stream_overlay import add_stream
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--pipeline", action="store_true", help="Generate the separate GPU packet overlay")
+pipeline = parser.parse_args().pipeline
+
 source = Path("target/model-sources.jar")
 if hashlib.sha256(source.read_bytes()).hexdigest() != "f9146e87c4c207281af2beb1f7027554a7e7f9287fc9954009dd632195333665":
     raise SystemExit("Unexpected RSProt sources")
-out = Path("target/overlay")
+out = Path("target/stream-overlay" if pipeline else "target/overlay")
 out.mkdir(exist_ok=True)
 for path in ("bridge/GpuBatch.kt", "bridge/Batch.kt", "bridge/Bits.kt", "bridge/Zones.kt", "bridge/NpcBits.kt",
              "bridge/RetainedNpcs.kt", "jvm/ViewerWorker.kt"):
-    shutil.copy(path, out)
+    if pipeline and path == "bridge/Batch.kt":
+        (out / "Batch.kt").write_text(add_stream("Batch", Path(path).read_text()))
+    else:
+        shutil.copy(path, out)
+if pipeline:
+    shutil.copy("bridge/Stream.kt", out)
 jar = zipfile.ZipFile(source)
 
 
@@ -47,7 +59,7 @@ def patch(name, changes):
         start = code.index("        val topKArray =", code.index("private fun isSelected("))
         end = code.index("    }\n", code.index("return topKArray.contains", start))
         code = code[:start] + "        return bench.Batch.scratch.contains(avatar.details.index)\n" + code[end:]
-    (out / (name + ".kt")).write_text(code)
+    (out / (name + ".kt")).write_text(add_stream(name, code) if pipeline else code)
 
 
 # Recycle only when the recycler owns the last reference. Timeout and

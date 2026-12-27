@@ -19,6 +19,8 @@ Run `CPU=4 bash diagnostics/profile_gpu.sh` for all four scenarios. This builds 
 
 Run `python3 diagnostics/parity.py` after building. It compares SHA-256 digests from a separate JVM per workload and engine with [the stock digests](../results/gpu/parity.csv). Each digest covers all player payloads, all NPC payloads, then list contents and crowd radii for one tick. Lengths and list indices are big-endian unsigned 16-bit values. The Auto replay forces all four CPU/GPU stage combinations in a repeating four-tick cycle. Timed Auto trials calibrate normally.
 
+For the [GPU packet pipeline](../Pipeline.md), run `python3 diagnostics/parity.py --engines Pipeline` and repeat with `--full`. Add `--warm 192` to compute a fresh stock reference after the same number of warm-up ticks used by the timed comparison. The default replay starts after 5 setup and 16 movement ticks. Use `--workers 1` for inline scheduling.
+
 Use `--portable --engines GPU Auto` to force shared-memory collectives. This also permits software Vulkan for correctness testing. To independently verify the reference, run `python3 diagnostics/parity.py --write-reference` with the pinned stock jar and compare `target/parity.csv` to `results/gpu/parity.csv`. This leaves the committed reference intact. Add `--full` to either command to check the separate all-actor workload against [full-parity.csv](../results/gpu/full-parity.csv) or regenerate its reference under `target/`.
 
 ## Native player packing
