@@ -1,4 +1,4 @@
-"""Render the published speedup tables as standalone SVGs using Python 3."""
+"""Render the published timing and speedup tables as standalone SVGs using Python 3."""
 from html import escape
 from math import ceil
 from pathlib import Path
@@ -88,6 +88,79 @@ def protocol():
         chart.save(ROOT / "Rsprot" / "results" / f"speedup-{workers}.svg")
 
 
+def update_timings():
+    """Use the same matched comparison for both README diagrams."""
+    engines = [("Stock", "Stock RSProt", SCALAR), ("SIMD", "CPU SIMD", "#3465a4"),
+               ("Pipeline", "GPU pipeline", "#7957a2"), ("Serial", "GPU separate", SIMD),
+               ("Joint", "GPU joint", "#0a6676")]
+    reports = [(1, "## Single thread"), (4, "## Parallel (4 workers)")]
+    times = {}
+    for workers, heading in reports:
+        for row in table(REPORT.with_name("Resident.md"), heading):
+            for engine, _, _ in engines:
+                if engine == "Joint" and row["Stage"] != "Combined":
+                    continue
+                median, p95 = map(float, row[engine].split(" / "))
+                times[workers, row["Workload"], row["Stage"], engine] = median, p95
+
+    dest = REPORT.parent / "results/resident"
+    chart = Chart("All 12,000 actors changing  ·  ms per tick",
+                  "Bars show combined player and NPC medians on a shared linear scale. "
+                  "The adjacent columns give the median and 95th percentile in milliseconds.", 343)
+    chart.text(974, 36, "Lower is faster", 17, MUTED, anchor="end")
+    chart.text(24, 66, "2,000 players   /   10,000 NPCs   /   4,000 packets per tick", 17, MUTED)
+    peak = max(v[0] for k, v in times.items() if k[1:3] == ("Full", "Combined"))
+    step = 5 * ceil(peak / 20)
+    unit = 222 / (4 * step)
+    for i, (workers, _) in enumerate(reports):
+        x = 181 + i * 408
+        chart.text(x, 105, "1 worker" if workers == 1 else "4 workers", 19, bold=True)
+        for tick in range(0, 4 * step + 1, step):
+            chart.text(x + tick * unit, 130, str(tick), 14, MUTED, anchor="middle")
+            chart.guide(x + tick * unit, 140, 322)
+        chart.text(x + 308, 130, "Median", 15, MUTED, True, "end")
+        chart.text(x + 384, 130, "p95", 15, MUTED, True, "end")
+        for j, (engine, name, color) in enumerate(engines):
+            median, p95 = times[workers, "Full", "Combined", engine]
+            y = 157 + j * 37
+            if i == 0:
+                chart.text(24, y + 6, name, 18, bold=True)
+            chart.bar(x, y, median * unit, color, 17)
+            chart.text(x + 308, y + 6, f"{median:.3f}", 17, INK, True, "end")
+            chart.text(x + 384, y + 6, f"{p95:.3f}", 17, MUTED, anchor="end")
+    chart.save(dest / "full-ms.svg")
+
+    cases = list(dict.fromkeys(k[1] for k in times))
+    chart = Chart("Update medians  ·  ms per tick",
+                  "Players, NPCs and combined times. Highlighted cells are the lowest in each "
+                  "workload and column. Joint submissions have only a combined time.", 144 + 190 * len(cases))
+    chart.text(974, 36, "Lowest time in each group highlighted", 16, SIMD, True, "end")
+    for i, title in enumerate(("1 worker", "4 workers")):
+        chart.text(456 + i * 354, 77, title, 20, bold=True, anchor="middle")
+    for i, label in enumerate(("Workload", "Engine")):
+        chart.text(24 + i * 110, 109, label, 16, MUTED, True)
+    for group, case in enumerate(cases):
+        y = 146 + 190 * group
+        chart.text(24, y + 6, case, 18, bold=True)
+        for j, (_, name, color) in enumerate(engines):
+            chart.text(134, y + 34 * j + 6, name, 17, color, True)
+        for i, (workers, _) in enumerate(reports):
+            for col, stage in enumerate(("Players", "NPCs", "Combined")):
+                x = 348 + 354 * i + 110 * col
+                if group == 0:
+                    chart.text(x, 109, stage, 16, MUTED, True, "middle")
+                values = [times.get((workers, case, stage, key), (None,))[0] for key, _, _ in engines]
+                best = min(v for v in values if v is not None)
+                for j, value in enumerate(values):
+                    cy = y + j * 34
+                    if value == best:
+                        chart.bar(x - 48, cy, 96, "#ccefe5", 29)
+                    label = "—" if value is None else f"{value:.3f}"
+                    chart.text(x, cy + 6, label, 18, INK, value == best, "middle")
+        chart.parts.append(f'<path d="M24 {y - 24}H976" stroke="#d3dee8"/>')
+    chart.save(dest / "stages-ms.svg")
+
+
 def gpu_chart(label="GPU"):
     report = REPORT.with_name(f"{label}.md")
     values = {}
@@ -150,6 +223,7 @@ def scalar_chart(title, values, left, path):
 
 if __name__ == "__main__":
     protocol()
+    update_timings()
     gpu_chart()
     gpu_chart("Pipeline")
     gpu_chart("Resident")

@@ -1,0 +1,234 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1094" viewBox="0 0 1000 1094" role="img" aria-labelledby="title description">
+<title id="title">Update medians  ·  ms per tick</title>
+<desc id="description">Players, NPCs and combined times. Highlighted cells are the lowest in each workload and column. Joint submissions have only a combined time.</desc>
+<rect width="100%" height="100%" rx="12" fill="#f6f9fc"/>
+<g font-family="Arial, Liberation Sans, sans-serif">
+<text x="24.0" y="37" fill="#142b45" font-size="23" font-weight="700" text-anchor="start">Update medians  ·  ms per tick</text>
+<text x="974.0" y="36" fill="#007e73" font-size="16" font-weight="700" text-anchor="end">Lowest time in each group highlighted</text>
+<text x="456.0" y="77" fill="#142b45" font-size="20" font-weight="700" text-anchor="middle">1 worker</text>
+<text x="810.0" y="77" fill="#142b45" font-size="20" font-weight="700" text-anchor="middle">4 workers</text>
+<text x="24.0" y="109" fill="#475f76" font-size="16" font-weight="700" text-anchor="start">Workload</text>
+<text x="134.0" y="109" fill="#475f76" font-size="16" font-weight="700" text-anchor="start">Engine</text>
+<text x="24.0" y="152" fill="#142b45" font-size="18" font-weight="700" text-anchor="start">Packed</text>
+<text x="134.0" y="152" fill="#647da3" font-size="17" font-weight="700" text-anchor="start">Stock RSProt</text>
+<text x="134.0" y="186" fill="#3465a4" font-size="17" font-weight="700" text-anchor="start">CPU SIMD</text>
+<text x="134.0" y="220" fill="#7957a2" font-size="17" font-weight="700" text-anchor="start">GPU pipeline</text>
+<text x="134.0" y="254" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">GPU separate</text>
+<text x="134.0" y="288" fill="#0a6676" font-size="17" font-weight="700" text-anchor="start">GPU joint</text>
+<text x="348.0" y="109" fill="#475f76" font-size="16" font-weight="700" text-anchor="middle">Players</text>
+<text x="348.0" y="152" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">72.430</text>
+<text x="348.0" y="186" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">21.843</text>
+<text x="348.0" y="220" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">4.873</text>
+<rect x="300" y="233.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="348.0" y="254" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.593</text>
+<text x="348.0" y="288" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="458.0" y="109" fill="#475f76" font-size="16" font-weight="700" text-anchor="middle">NPCs</text>
+<text x="458.0" y="152" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">29.316</text>
+<text x="458.0" y="186" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.417</text>
+<text x="458.0" y="220" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.206</text>
+<rect x="410" y="233.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="458.0" y="254" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.860</text>
+<text x="458.0" y="288" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="568.0" y="109" fill="#475f76" font-size="16" font-weight="700" text-anchor="middle">Combined</text>
+<text x="568.0" y="152" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">101.613</text>
+<text x="568.0" y="186" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">25.210</text>
+<text x="568.0" y="220" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">8.119</text>
+<text x="568.0" y="254" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.471</text>
+<rect x="520" y="267.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="568.0" y="288" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">2.304</text>
+<text x="702.0" y="109" fill="#475f76" font-size="16" font-weight="700" text-anchor="middle">Players</text>
+<text x="702.0" y="152" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">26.268</text>
+<text x="702.0" y="186" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">8.374</text>
+<text x="702.0" y="220" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">4.256</text>
+<rect x="654" y="233.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="702.0" y="254" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.537</text>
+<text x="702.0" y="288" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="812.0" y="109" fill="#475f76" font-size="16" font-weight="700" text-anchor="middle">NPCs</text>
+<text x="812.0" y="152" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">8.281</text>
+<text x="812.0" y="186" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.475</text>
+<text x="812.0" y="220" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.955</text>
+<rect x="764" y="233.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="812.0" y="254" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.914</text>
+<text x="812.0" y="288" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="922.0" y="109" fill="#475f76" font-size="16" font-weight="700" text-anchor="middle">Combined</text>
+<text x="922.0" y="152" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">34.720</text>
+<text x="922.0" y="186" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">10.865</text>
+<text x="922.0" y="220" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">8.230</text>
+<text x="922.0" y="254" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.449</text>
+<rect x="874" y="267.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="922.0" y="288" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">2.294</text>
+<path d="M24 122H976" stroke="#d3dee8"/>
+<text x="24.0" y="342" fill="#142b45" font-size="18" font-weight="700" text-anchor="start">Resize</text>
+<text x="134.0" y="342" fill="#647da3" font-size="17" font-weight="700" text-anchor="start">Stock RSProt</text>
+<text x="134.0" y="376" fill="#3465a4" font-size="17" font-weight="700" text-anchor="start">CPU SIMD</text>
+<text x="134.0" y="410" fill="#7957a2" font-size="17" font-weight="700" text-anchor="start">GPU pipeline</text>
+<text x="134.0" y="444" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">GPU separate</text>
+<text x="134.0" y="478" fill="#0a6676" font-size="17" font-weight="700" text-anchor="start">GPU joint</text>
+<text x="348.0" y="342" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">98.694</text>
+<text x="348.0" y="376" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">32.650</text>
+<text x="348.0" y="410" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">4.757</text>
+<rect x="300" y="423.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="348.0" y="444" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.515</text>
+<text x="348.0" y="478" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="458.0" y="342" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">33.493</text>
+<text x="458.0" y="376" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">4.542</text>
+<text x="458.0" y="410" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.084</text>
+<rect x="410" y="423.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="458.0" y="444" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.887</text>
+<text x="458.0" y="478" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="568.0" y="342" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">132.272</text>
+<text x="568.0" y="376" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">37.201</text>
+<text x="568.0" y="410" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">7.876</text>
+<text x="568.0" y="444" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.407</text>
+<rect x="520" y="457.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="568.0" y="478" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">2.206</text>
+<text x="702.0" y="342" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">30.847</text>
+<text x="702.0" y="376" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">11.553</text>
+<text x="702.0" y="410" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">4.584</text>
+<rect x="654" y="423.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="702.0" y="444" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.424</text>
+<text x="702.0" y="478" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="812.0" y="342" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">9.565</text>
+<text x="812.0" y="376" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.090</text>
+<text x="812.0" y="410" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.989</text>
+<rect x="764" y="423.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="812.0" y="444" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.905</text>
+<text x="812.0" y="478" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="922.0" y="342" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">40.611</text>
+<text x="922.0" y="376" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">14.642</text>
+<text x="922.0" y="410" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">8.592</text>
+<rect x="874" y="423.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="922.0" y="444" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">2.339</text>
+<text x="922.0" y="478" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.346</text>
+<path d="M24 312H976" stroke="#d3dee8"/>
+<text x="24.0" y="532" fill="#142b45" font-size="18" font-weight="700" text-anchor="start">Mixed</text>
+<text x="134.0" y="532" fill="#647da3" font-size="17" font-weight="700" text-anchor="start">Stock RSProt</text>
+<text x="134.0" y="566" fill="#3465a4" font-size="17" font-weight="700" text-anchor="start">CPU SIMD</text>
+<text x="134.0" y="600" fill="#7957a2" font-size="17" font-weight="700" text-anchor="start">GPU pipeline</text>
+<text x="134.0" y="634" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">GPU separate</text>
+<text x="134.0" y="668" fill="#0a6676" font-size="17" font-weight="700" text-anchor="start">GPU joint</text>
+<text x="348.0" y="532" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">40.381</text>
+<text x="348.0" y="566" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.883</text>
+<text x="348.0" y="600" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">1.569</text>
+<rect x="300" y="613.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="348.0" y="634" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.827</text>
+<text x="348.0" y="668" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="458.0" y="532" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">20.599</text>
+<text x="458.0" y="566" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.971</text>
+<text x="458.0" y="600" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.167</text>
+<rect x="410" y="613.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="458.0" y="634" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.771</text>
+<text x="458.0" y="668" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="568.0" y="532" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">60.953</text>
+<text x="568.0" y="566" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">6.826</text>
+<text x="568.0" y="600" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.767</text>
+<rect x="520" y="613.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="568.0" y="634" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.605</text>
+<text x="568.0" y="668" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">1.677</text>
+<text x="702.0" y="532" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">18.311</text>
+<text x="702.0" y="566" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">1.953</text>
+<text x="702.0" y="600" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">1.965</text>
+<rect x="654" y="613.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="702.0" y="634" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.950</text>
+<text x="702.0" y="668" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="812.0" y="532" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">7.226</text>
+<text x="812.0" y="566" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.561</text>
+<text x="812.0" y="600" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.378</text>
+<rect x="764" y="613.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="812.0" y="634" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.983</text>
+<text x="812.0" y="668" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="922.0" y="532" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">25.448</text>
+<text x="922.0" y="566" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">4.580</text>
+<text x="922.0" y="600" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">5.407</text>
+<text x="922.0" y="634" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">1.935</text>
+<rect x="874" y="647.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="922.0" y="668" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.859</text>
+<path d="M24 502H976" stroke="#d3dee8"/>
+<text x="24.0" y="722" fill="#142b45" font-size="18" font-weight="700" text-anchor="start">Churn</text>
+<text x="134.0" y="722" fill="#647da3" font-size="17" font-weight="700" text-anchor="start">Stock RSProt</text>
+<text x="134.0" y="756" fill="#3465a4" font-size="17" font-weight="700" text-anchor="start">CPU SIMD</text>
+<text x="134.0" y="790" fill="#7957a2" font-size="17" font-weight="700" text-anchor="start">GPU pipeline</text>
+<text x="134.0" y="824" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">GPU separate</text>
+<text x="134.0" y="858" fill="#0a6676" font-size="17" font-weight="700" text-anchor="start">GPU joint</text>
+<text x="348.0" y="722" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">69.543</text>
+<text x="348.0" y="756" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">13.572</text>
+<text x="348.0" y="790" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.810</text>
+<rect x="300" y="803.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="348.0" y="824" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.048</text>
+<text x="348.0" y="858" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="458.0" y="722" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">47.356</text>
+<text x="458.0" y="756" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">10.977</text>
+<text x="458.0" y="790" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">4.246</text>
+<rect x="410" y="803.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="458.0" y="824" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">0.920</text>
+<text x="458.0" y="858" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="568.0" y="722" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">116.758</text>
+<text x="568.0" y="756" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">24.529</text>
+<text x="568.0" y="790" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">8.102</text>
+<rect x="520" y="803.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="568.0" y="824" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.968</text>
+<text x="568.0" y="858" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">1.985</text>
+<text x="702.0" y="722" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">23.686</text>
+<text x="702.0" y="756" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">6.324</text>
+<text x="702.0" y="790" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">3.564</text>
+<rect x="654" y="803.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="702.0" y="824" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.291</text>
+<text x="702.0" y="858" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="812.0" y="722" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">14.929</text>
+<text x="812.0" y="756" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">6.943</text>
+<text x="812.0" y="790" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">5.833</text>
+<rect x="764" y="803.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="812.0" y="824" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.370</text>
+<text x="812.0" y="858" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="922.0" y="722" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">38.270</text>
+<text x="922.0" y="756" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">13.325</text>
+<text x="922.0" y="790" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">9.451</text>
+<text x="922.0" y="824" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.676</text>
+<rect x="874" y="837.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="922.0" y="858" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">2.541</text>
+<path d="M24 692H976" stroke="#d3dee8"/>
+<text x="24.0" y="912" fill="#142b45" font-size="18" font-weight="700" text-anchor="start">Full</text>
+<text x="134.0" y="912" fill="#647da3" font-size="17" font-weight="700" text-anchor="start">Stock RSProt</text>
+<text x="134.0" y="946" fill="#3465a4" font-size="17" font-weight="700" text-anchor="start">CPU SIMD</text>
+<text x="134.0" y="980" fill="#7957a2" font-size="17" font-weight="700" text-anchor="start">GPU pipeline</text>
+<text x="134.0" y="1014" fill="#007e73" font-size="17" font-weight="700" text-anchor="start">GPU separate</text>
+<text x="134.0" y="1048" fill="#0a6676" font-size="17" font-weight="700" text-anchor="start">GPU joint</text>
+<text x="348.0" y="912" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">81.273</text>
+<text x="348.0" y="946" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">24.870</text>
+<text x="348.0" y="980" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">5.640</text>
+<rect x="300" y="993.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="348.0" y="1014" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.658</text>
+<text x="348.0" y="1048" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="458.0" y="912" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">38.802</text>
+<text x="458.0" y="946" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">10.017</text>
+<text x="458.0" y="980" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">5.067</text>
+<rect x="410" y="993.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="458.0" y="1014" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.021</text>
+<text x="458.0" y="1048" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="568.0" y="912" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">120.132</text>
+<text x="568.0" y="946" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">34.935</text>
+<text x="568.0" y="980" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">10.823</text>
+<rect x="520" y="993.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="568.0" y="1014" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">2.695</text>
+<text x="568.0" y="1048" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.747</text>
+<text x="702.0" y="912" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">32.165</text>
+<text x="702.0" y="946" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">10.810</text>
+<text x="702.0" y="980" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">4.977</text>
+<rect x="654" y="993.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="702.0" y="1014" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.532</text>
+<text x="702.0" y="1048" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="812.0" y="912" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">16.582</text>
+<text x="812.0" y="946" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">7.772</text>
+<text x="812.0" y="980" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">6.307</text>
+<rect x="764" y="993.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="812.0" y="1014" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">1.088</text>
+<text x="812.0" y="1048" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">—</text>
+<text x="922.0" y="912" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">48.716</text>
+<text x="922.0" y="946" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">18.547</text>
+<text x="922.0" y="980" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">11.504</text>
+<rect x="874" y="993.5" width="96.00" height="29" rx="3" fill="#ccefe5"/>
+<text x="922.0" y="1014" fill="#142b45" font-size="18" font-weight="700" text-anchor="middle">2.618</text>
+<text x="922.0" y="1048" fill="#142b45" font-size="18" font-weight="400" text-anchor="middle">2.688</text>
+<path d="M24 882H976" stroke="#d3dee8"/>
+</g>
+</svg>

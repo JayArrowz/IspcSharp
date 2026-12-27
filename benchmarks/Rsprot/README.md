@@ -1,14 +1,85 @@
 # RSProt player and NPC updates
 
-**[Resident GPU results and device profiling](Resident.md)** compare stock RSProt, CPU SIMD, the original packet pipeline and both resident GPU modes. See how long the GPU spent on uploads, world changes and packet writes when all 12,000 actors changed.
+**2,000 players · 10,000 NPCs · RSProt 243 desktop · Ryzen 9 5900X · RTX 3080 · Linux x64**
 
-**2,000 player sessions and 10,000 NPCs** on one Ryzen 9 5900X. Each comparison uses the same number of protocol workers, the same scheduler and the same CPU affinity for every engine. The baseline is RSProt revision 243 desktop. The accelerated builds reuse its movement decisions, mask writers, priority rules and packet lifecycle. They implement the desktop NPC addition bit layout in a buffered writer.
+With every actor moving and speaking, the fastest median for a complete update was **2.618 ms** with four workers. Stock RSProt took **48.716 ms** and CPU SIMD took **18.547 ms** with the same workers. The lowest p95 was **3.352 ms** with one worker.
 
-**[Original GPU packet pipeline results](Pipeline.md)** cover the full viewer update, including persistent state, bit packing and mask assembly. The comparison includes stock RSProt, CPU SIMD and the earlier GPU visibility path with equal worker counts.
+![All actors changing. Median and p95 milliseconds per tick for stock RSProt, CPU SIMD, the previous GPU pipeline and both resident modes, with one and four workers.](results/resident/full-ms.svg)
 
-**[Vulkan and automatic selection results](GPU.md)** compare the updated IspcSharp runtime with stock RSProt and CPU SIMD at one and four workers. The [all-actor stress test](GPU.md#when-all-12000-actors-change) moves all 2,000 players and 10,000 NPCs every tick. The CPU-only tables below retain their original library revision.
+**What reached nearly 1 ms?** The GPU executed the joint update in **1.126 ms** in a separate profile. The complete one-worker joint update took **2.747 ms** in the timing run. The server still has to apply actor changes, submit work, publish membership lists and release packets.
 
-**For RSProt maintainers** — [Implementation map and porting order](#rsprot-maintainer-guide) · [Player updates](#what-changed-for-players) · [NPCs, masks and buffers](#scheduling-npcs-and-masks) · [Correctness checks](#validation-and-timing)
+[How the GPU path works](#how-gpu-execution-got-close-to-1-ms) · [What to port to Kotlin first](#what-to-port-to-kotlin-first) · [Upstream code map](#rsprot-maintainer-guide) · [Detailed results and reproduction](Resident.md)
+
+## Player and NPC timings
+
+Each number is **milliseconds per world tick across all viewers**. The clock starts before actor mutations and stops after the server publishes and releases 2,000 player and 2,000 NPC packets. The timed consumer reads lengths. Separate correctness runs read every byte. Encryption, socket writes and the rest of the game loop are outside the measurement.
+
+**Full workload · combined median / p95 in ms**
+
+| Engine | 1 worker | 4 workers | How it builds packets |
+|---|---:|---:|---|
+| Stock RSProt | 120.132 / 124.076 | 48.716 / 55.499 | Unmodified published JAR |
+| CPU SIMD | 34.935 / 37.091 | 18.547 / 23.904 | Kotlin overlay and IspcSharp AVX2 kernels |
+| GPU pipeline | 10.823 / 12.745 | 11.504 / 27.906 | JVM snapshots, GPU packet generation and a copy into Netty |
+| GPU separate | **2.695 / 3.352** | **2.618 / 4.049** | Persistent GPU world, mapped output and a submission for each packet type |
+| GPU joint | 2.747 / 3.723 | 2.688 / 4.806 | Same persistent world and output with one submission for both packet types |
+
+**All workloads · median in ms**. Joint submission has only a combined time because the two packet types share one wait. A dash means the stage cannot be timed independently.
+
+![Median milliseconds per tick for players, NPCs and both combined in Packed, Resize, Mixed, Churn and Full. Each column highlights the lowest median in its workload.](results/resident/stages-ms.svg)
+
+**Combined** is measured per tick before taking the median. Adding the two stage medians can give a different result. Each cell covers 128 measured ticks from two fresh JVMs after 192 warm-up ticks each. The second run reversed the engine and worker order. [One-worker medians and p95](Resident.md#single-thread) · [Four-worker medians and p95](Resident.md#parallel-4-workers) · [Raw data](results/resident/)
+
+| Workload | What changes |
+|---|---|
+| Packed | Most viewers see 255 other players. Appearance, animation, hit and overhead text masks change. |
+| Resize | Five rooms of 400 players. A rotating sixteenth changes rooms, exercising adaptive view distance and priority overrides. |
+| Mixed | 15 other players and 80 NPCs nearby. Half of each population walks and one eighth speaks. |
+| Churn | Players change rooms, regions, planes and visibility. Teleports bring up to 157 NPCs into contention for 149 local slots. |
+| Full | All 12,000 actors move and speak each tick, plus the packed player masks. Each viewer still receives local updates. |
+
+## How GPU execution got close to 1 ms
+
+The previous GPU pipeline already packed packets. The largest measured reduction was **outside the native submission interval**. Instead of rebuilding the world and copying finished packets through the JVM every tick, the new path sends changes to a persistent world and lets Netty borrow the result.
+
+| One-worker Full profile | Previous GPU pipeline | GPU separate | GPU joint |
+|---|---:|---:|---:|
+| Input copied to device per tick | 2,619.2 kB | 384.0 kB | 384.0 kB |
+| GPU packet work and output writes | 2.014 ms | 1.198 ms | 1.086 ms |
+| **All GPU commands** | **2.137 ms** | **1.251 ms** | **1.126 ms** |
+| Native submission including the GPU wait | 2.884 ms | 1.351 ms | 1.196 ms |
+| Time outside native submission | 7.508 ms | 1.463 ms | 1.433 ms |
+
+These are [separately profiled medians](Resident.md#where-the-time-goes). Packet work is part of GPU time, which overlaps the native wait. Adding the rows would double-count that work. The changes were measured together, so the table cannot assign a speedup to any one change.
+
+The joint GPU commands took **0.639 ms in Mixed** and **0.769 ms in Churn**. The corresponding one-worker updates took **1.677 ms** and **1.985 ms** end to end. For Full, the median transfer interval in the separate run was just 0.019 ms. Removing that transfer alone would still leave more than 1 ms of packet work.
+
+### Follow one update through the code
+
+1. **Record each changed actor once.** The [Kotlin setter hooks](bridge/resident_overlay.py) collect coordinate, visibility and extended-info changes. [Changes.put](bridge/Resident.kt#L27-L57) merges fields by actor ID into a mapped record. Even when everyone changes, 12,000 × 32 bytes gives 384,000 bytes of input. The [native bridge](native/ResidentWorld.cs#L56-L73) copies just the populated ranges. The JVM still owns the mutation loop and adaptive player radius.
+2. **Keep history between ticks.** Seed positions, NPC zones and per-viewer membership once. [Clear transient flags](native/Shaders/clear.comp) each tick and [update only dirty zones](native/Shaders/zones.comp). Preserve the order of surviving NPCs. This trace admits arrivals in ascending ID order. A live server must preserve its actual arrival order.
+3. **Prepare movement and mask variants once per actor.** [The change kernels](native/Shaders/changes.comp) encode movement and the supported desktop blocks. Each viewer selects the correct variant based on prior appearance, promotion and whether the viewer is the target of a hit. A promoted player omits overhead text. Two viewers can legitimately need different bytes for the same actor.
+4. **Parallelise each viewer's packet without changing wire order.** One workgroup of 128 lanes handles a viewer. [Player lanes](native/Shaders/players.comp) carry skip runs across 16-slot tiles and align each of the four passes separately. [NPC lanes](native/Shaders/select.glsl) compact candidates in zone order, prefer retained members on overflow and trim trailing removals. [Prefix sums](native/Shaders/packet.glsl) give each field its output position before lanes write bits and masks.
+5. **Reuse output safely.** The GPU writes finished payloads into mapped memory. [Rows.packet](bridge/Resident.kt#L59-L90) retains a read-only Netty view, while the JVM still copies ordered member IDs. The fixture releases each view before reuse. In production, keep a buffer until its last send completes, with a bounded pool and a copy fallback for slow clients.
+6. **Measure both submission patterns.** [Joint submission](native/ResidentWorld.cs#L74-L97) removes one host wait and lets independent packet dispatches share a queue. The profile does not prove concurrent hardware execution. Separate submissions had the better Full median and p95 at both worker counts.
+
+### What to port to Kotlin first
+
+Start with changes that can run inside RSProt using its existing encoders. Keep stock as the reference and time one change at a time. The GPU measurements do not predict the speed of a Kotlin port.
+
+| First experiment | Implementation and correctness check | Workload |
+|---|---|---|
+| Reduce repeated NPC searches | In `NpcInfo.compute`, stamp a worker-local array by unsigned ID for previous, selected and retained sets. Advance the stamp between phases. Share immutable [zone columns](bridge/Zones.kt) across viewers, but keep filters and priority decisions local. Compare the ordered IDs after overflow. | Churn |
+| Skip empty player ranges | In `PlayerInfo.prepareBitcodes`, intersect prior membership with visible and moved bits in 64-slot groups. Count quiet runs across group boundaries. Keep index zero reserved and [pad each pass separately](#player-correctness-rules). | Mixed, Resize |
+| Share encoding work | Compute movement values and bit widths once per actor. Batch writes in [Bits.kt](bridge/Bits.kt) and [NpcBits.kt](bridge/NpcBits.kt). Cache mask bytes only after viewer filtering and tracking. Test self hits, source hits and stale appearances against the [original writer](#mask-and-buffer-ownership). | Packed, Full |
+
+**Where to profile next.** In the separate Full run, GPU player packet work took **1.036 ms** versus **0.161 ms** for NPCs. Measure player classification, bit packing and output writes individually. On the JVM, time setter processing, list copies and Netty publication separately. The final payloads alone totalled a median **11.24 MB per tick**. Include any required readback when comparing device-local output with mapped output.
+
+**Before shipping.** Both resident modes matched stock in [3,200 replay ticks](Resident.md#correctness-and-regression-checks) across NVIDIA and Mesa software Vulkan. The replay checks length-prefixed payloads, ordered membership and applicable radii. Keep the stock path for unsupported cases. The [benchmark adapter](Resident.md#implementation-and-limits) assumes a fixed root world, a restricted desktop mask set and synchronous consumers. Extend the replay to cover real appearances, multiple hit sources, logins and slot reuse, world changes, custom filters and delayed Netty releases before deploying.
+
+## Earlier CPU comparison
+
+The following tables isolate Scalar and SIMD using an earlier build. The [original GPU pipeline comparison](Pipeline.md) includes visibility-only GPU timings, and the [automatic selection report](GPU.md) covers the hybrid path. Compare rows within the same run.
 
 - **RSProt** uses the unmodified published library.
 - **Scalar** uses the Kotlin overlay with scalar C# loops.
@@ -68,13 +139,13 @@ The benchmark builds a Kotlin overlay against `osrs-243-model:1.0.0-ALPHA-202612
 
 | RSProt code | Change to review | Implementation |
 |---|---|---|
-| `PlayerInfoProtocol.update`, `WorldEntityInfo` | Publish player columns and change masks after preparation. Expose the root build area to the planner. | [Kotlin changes](bridge/attach.py#L117-L131) · [Batch.snapshot](bridge/Batch.kt) |
-| `PlayerInfo.prepareBitcodes`, `pBitcodes`, `postUpdate` | Reuse movement values, plan low-resolution events, batch both high-resolution passes and rebuild ordered lists. | [Kotlin changes](bridge/attach.py#L132-L210) · [List rebuild hook](bridge/attach.py#L25-L34) · [Visibility](native/Visibility.cs) |
-| `NpcInfoProtocol.update`, `NpcInfo` world lifecycle | Visit allocated worlds in order and publish zone data once per tick on demand. | [World loops](bridge/attach.py#L35-L45) · [World tracking](bridge/attach.py#L211-L247) · [Zones](bridge/Zones.kt) |
-| `NpcInfo.compute`, `searchZones`, `isSelected` | Replace repeated membership scans, batch spatial tests, handle small priority overflows and reuse unchanged movement streams. | [Membership](bridge/attach.py#L248-L288) · [Search](bridge/attach.py#L307) · [RetainedNpcs](bridge/RetainedNpcs.kt) |
-| `NpcInfo.processHighResolution` and additions | Combine movement codes and removals, then write revision-specific addition fields. | [Movement chunks](bridge/attach.py#L289-L306) · [NpcBits](bridge/NpcBits.kt) |
-| `PlayerAvatarExtendedInfo`, `NpcAvatarExtendedInfo` | Reuse eligible encoded blocks and cache NPC promotion flags. | [Eligibility checks](bridge/attach.py#L65-L115) · [MaskCache](bridge/Batch.kt) |
-| `ByteBufRecycler.cycle`, player and NPC allocation | Transfer exclusively owned buffers to bounded queues. | [Recycler hook](bridge/attach.py#L53-L63) · [Batch.recycle and acquire](bridge/Batch.kt) |
+| `PlayerInfoProtocol.update`, `WorldEntityInfo` | Publish player columns and change masks after preparation. Expose the root build area to the planner. | [Kotlin changes](bridge/attach.py#L137-L151) · [Batch.snapshot](bridge/Batch.kt) |
+| `PlayerInfo.prepareBitcodes`, `pBitcodes`, `postUpdate` | Reuse movement values, plan low-resolution events, batch both high-resolution passes and rebuild ordered lists. | [Kotlin changes](bridge/attach.py#L152-L230) · [List rebuild hook](bridge/attach.py#L45-L53) · [Visibility](native/Visibility.cs) |
+| `NpcInfoProtocol.update`, `NpcInfo` world lifecycle | Visit allocated worlds in order and publish zone data once per tick on demand. | [World loops](bridge/attach.py#L54-L63) · [World tracking](bridge/attach.py#L231-L264) · [Zones](bridge/Zones.kt) |
+| `NpcInfo.compute`, `searchZones`, `isSelected` | Replace repeated membership scans, batch spatial tests, handle small priority overflows and reuse unchanged movement streams. | [Membership](bridge/attach.py#L268-L310) · [Search](bridge/attach.py#L329-L408) · [RetainedNpcs](bridge/RetainedNpcs.kt) |
+| `NpcInfo.processHighResolution` and additions | Combine movement codes and removals, then write revision-specific addition fields. | [Movement chunks](bridge/attach.py#L311-L328) · [NpcBits](bridge/NpcBits.kt) |
+| `PlayerAvatarExtendedInfo`, `NpcAvatarExtendedInfo` | Reuse eligible encoded blocks and cache NPC promotion flags. | [Eligibility checks](bridge/attach.py#L85-L136) · [MaskCache](bridge/Batch.kt) |
+| `ByteBufRecycler.cycle`, player and NPC allocation | Transfer exclusively owned buffers to bounded queues. | [Recycler hook](bridge/attach.py#L73-L83) · [Batch.recycle and acquire](bridge/Batch.kt) |
 
 **Suggested porting order.** Start in Kotlin with active-world iteration, NPC membership stamps and per-avatar movement values. Then try shared zone snapshots and the buffered writer. Review observer-dependent caches and buffer ownership separately. Run the [differential checks](#validation-and-timing) after each change and measure it in isolation. The benchmark measures these changes together and gives no individual speedup for most of them.
 
@@ -89,7 +160,7 @@ The benchmark builds a Kotlin overlay against `osrs-243-model:1.0.0-ALPHA-202612
 
 ### Inspect the upstream diff
 
-After running `./build.sh` from this directory, this command prints the changes to the eight upstream Kotlin files. The new helpers live in [bridge](bridge/) and [jvm/ViewerWorker.kt](jvm/ViewerWorker.kt). Edit the overlay generator or the helpers here because rebuilding replaces generated sources.
+After running `./build.sh` from this directory, this command prints changes to the upstream Kotlin files. Use `target/overlay` for CPU changes or substitute `target/resident-overlay` to inspect the resident GPU hooks. The new helpers live in [bridge](bridge/) and [jvm/ViewerWorker.kt](jvm/ViewerWorker.kt). Edit the overlay generator or the helpers here because rebuilding replaces generated sources.
 
 ```sh
 python3 - <<'PYTHON'

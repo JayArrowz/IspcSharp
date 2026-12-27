@@ -61,6 +61,14 @@ The [latest CI benchmark report] compares generated kernels with scalar C# and e
 
 [latest CI benchmark report]: https://github.com/JayArrowz/IspcSharp/actions/runs/52002912191/attempts/1#summary-160804375674
 
+### RSProt player and NPC updates
+
+With **2,000 players and 10,000 NPCs** moving and speaking every tick, the fastest median for all 4,000 packets was **2.618 ms** on a Ryzen 9 5900X and RTX 3080. Stock RSProt took **48.716 ms** with the same four workers. A separate Vulkan profile measured **1.126 ms on the GPU alone** with joint submission.
+
+![Player and NPC updates in milliseconds per tick, with median and p95 for one and four workers](benchmarks/Rsprot/results/resident/full-ms.svg)
+
+[Timings for all five workloads](benchmarks/Rsprot/README.md#player-and-npc-timings) · [RSProt maintainer handoff](benchmarks/Rsprot/README.md#how-gpu-execution-got-close-to-1-ms) · [Scope, byte parity and reproduction](benchmarks/Rsprot/Resident.md)
+
 ## Explore the wiki
 
 - [GPU kernels and lanes](https://github.com/JayArrowz/IspcSharp/wiki/GPU-kernels) · [Buffers and batching](https://github.com/JayArrowz/IspcSharp/wiki/GPU-buffers) · [GPU benchmarks](https://github.com/JayArrowz/IspcSharp/wiki/GPU-benchmarks)
