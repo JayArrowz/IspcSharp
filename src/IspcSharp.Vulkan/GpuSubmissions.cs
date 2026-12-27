@@ -13,7 +13,7 @@ public sealed unsafe partial class GpuDevice
     private const int MaxPending = 3;
 
     // Immediate work has a separate primary slot so it cannot invalidate
-    // command lists cached for replay. All submissions use one ordered queue.
+    // command lists cached for replay. A semaphore bridge orders optional transfer submissions.
     private sealed class Slot(int index)
     {
         internal readonly int Index = index;
@@ -39,7 +39,7 @@ public sealed unsafe partial class GpuDevice
     {
         var fenceInfo = new FenceCreateInfo { SType = StructureType.FenceCreateInfo };
         Check(_vk.CreateFence(_device, in fenceInfo, null, out slot._fence));
-        var poolInfo = new CommandPoolCreateInfo { SType = StructureType.CommandPoolCreateInfo, QueueFamilyIndex = _family };
+        var poolInfo = new CommandPoolCreateInfo { SType = StructureType.CommandPoolCreateInfo, QueueFamilyIndex = slot == _transferSlot ? (uint)_transferFamily : _family };
         Check(_vk.CreateCommandPool(_device, in poolInfo, null, out slot._pool));
         var allocate = new CommandBufferAllocateInfo
         {
@@ -61,6 +61,8 @@ public sealed unsafe partial class GpuDevice
     private void InvalidateRecordings()
     {
         _resident = null;
+        if (_transferSlot != null)
+            _transferSlot._recording = null;
         Array.Clear(_bindings);
         foreach (var slot in _slots)
             slot._recording = null;
@@ -75,6 +77,8 @@ public sealed unsafe partial class GpuDevice
 
     private void Drain()
     {
+        if (_transferSlot != null)
+            Finish(_transferSlot);
         foreach (var slot in _slots)
             Finish(slot);
     }
@@ -257,7 +261,17 @@ public sealed unsafe partial class GpuDevice
             else
                 Drain();
 
-            var slot = Acquire(batch, profile);
+            Slot slot;
+            if (background && !profile && _transferSlot != null && CopiesOnly(batch))
+            {
+                slot = _transferSlot;
+                Finish(slot);
+            }
+            else
+            {
+                slot = Acquire(batch, profile);
+            }
+
             RecordBatch(slot, batch, profile);
             var submitted = Enqueue(profile);
             GpuProfile? Complete()

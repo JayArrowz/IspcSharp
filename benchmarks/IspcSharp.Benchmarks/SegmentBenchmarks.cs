@@ -24,6 +24,31 @@ internal static class SegmentBenchmarks
         return samples[50];
     }
 
+    internal static void Transfers()
+    {
+        Console.WriteLine("Bytes,Dedicated,CopyUs");
+        foreach (bool dedicated in new[] { false, true })
+        {
+            using var gpu = GpuDevice.Create(enableSubgroupArithmetic: true, enableTransferQueue: dedicated);
+            using var list = gpu.CreateCommandList();
+            foreach (int bytes in new[] { 64000, 320000, 16000000 })
+            {
+                int count = bytes / 4;
+                using var from = gpu.AllocateMapped<int>(count);
+                using var to = gpu.Allocate<int>(count);
+                gpu.MapStorage(from).Fill(count);
+                double us = Median(() =>
+                {
+                    list.Copy(from, to, 0, 0, count);
+                    _ = list.SubmitAsync().GetAwaiter().GetResult();
+                });
+                if (to.Download().Any(x => x != count))
+                    throw new InvalidOperationException("Transfer mismatch");
+                Console.WriteLine(FormattableString.Invariant($"{bytes},{gpu.TransferQueueEnabled},{us:F2}"));
+            }
+        }
+    }
+
     internal static void Run()
     {
         const int rows = 2000, length = 256, k = 8;
@@ -33,7 +58,9 @@ internal static class SegmentBenchmarks
         int[] flags = [.. data.Select(x => x & 1)];
         int[] offsets = [.. Enumerable.Range(0, rows + 1).Select(x => x * length)];
         int[] result = new int[data.Length], sizes = new int[rows];
-        using var gpu = GpuDevice.Create();
+        using var gpu = GpuDevice.Create(enableSubgroupArithmetic:
+            Environment.GetEnvironmentVariable("ISPCSHARP_PORTABLE_SEGMENTS") != "1");
+        Console.Error.WriteLine($"Full 32-lane subgroups: {gpu.FullSubgroups32Enabled}");
         using var values = gpu.Upload(data);
         using var unsigned = gpu.Upload(data.Select(x => (uint)x).ToArray());
         using var mask = gpu.Upload(flags);

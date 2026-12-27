@@ -173,6 +173,8 @@ public partial class VulkanTests
             Validate(kernel.Spirv);
             if (!kernel.ShuffleVariant.IsEmpty)
                 Validate(kernel.ShuffleVariant.Span);
+            if (!kernel.FullSubgroupVariant.IsEmpty)
+                Validate(kernel.FullSubgroupVariant.Span);
             if (kernel.Reduction is { SubgroupSpirv.IsEmpty: false })
                 Validate(kernel.Reduction.SubgroupSpirv);
         }

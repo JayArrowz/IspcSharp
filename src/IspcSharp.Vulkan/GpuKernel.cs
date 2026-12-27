@@ -51,6 +51,10 @@ public sealed class GpuKernel(ReadOnlySpan<uint> spirv, int bindings, int unifor
     public uint LocalSizeY { get; init; } = twoDimensional ? 8u : 1u;
     private readonly uint[] _words = spirv.ToArray();
     internal GpuReduction? Reduction { get; } = reduction;
+    private readonly uint[] _full = [];
+    /// <summary>Alternative SPIR-V with the same layout, using full 32-lane compute
+    /// subgroups, subgroup arithmetic and relative shuffles. Use 1D groups divisible by 32.</summary>
+    public ReadOnlyMemory<uint> FullSubgroupVariant { get => _full; init => _full = value.ToArray(); }
     private readonly uint[] _shuffle = [];
     public ReadOnlyMemory<uint> ShuffleVariant { get => _shuffle; init => _shuffle = value.ToArray(); }
 
@@ -405,7 +409,10 @@ public sealed unsafe partial class GpuDevice
                 PPushConstantRanges = &range
             };
             Check(_vk.CreatePipelineLayout(_device, in layoutInfo, null, out p._layout));
-            var spirv = SubgroupShuffle32Enabled && !kernel.ShuffleVariant.IsEmpty
+            bool full = FullSubgroups32Enabled && kernel.LocalSizeX % 32 == 0 && kernel.LocalSizeY == 1 &&
+                !kernel.FullSubgroupVariant.IsEmpty;
+            var spirv = full ? kernel.FullSubgroupVariant.Span :
+                SubgroupShuffle32Enabled && !kernel.ShuffleVariant.IsEmpty
                 ? kernel.ShuffleVariant.Span : kernel.SelectSpirv(SubgroupArithmeticEnabled);
             fixed (uint* words = spirv)
             {
@@ -427,6 +434,7 @@ public sealed unsafe partial class GpuDevice
                     Stage = new PipelineShaderStageCreateInfo
                     {
                         SType = StructureType.PipelineShaderStageCreateInfo,
+                        Flags = full ? PipelineShaderStageCreateFlags.RequireFullSubgroupsBit : 0,
                         Module = module,
                         Stage = ShaderStageFlags.ComputeBit,
                         PName = name
