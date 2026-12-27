@@ -38,4 +38,5 @@ interface BackendSelector {
     val usePlayers: Boolean
     val useNpcs: Boolean
     fun observe(players: Long, npcs: Long)
+    fun forceForParity(players: Boolean, npcs: Boolean)
 }

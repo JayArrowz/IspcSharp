@@ -86,6 +86,7 @@ def main():
     parser.add_argument("--warm", type=int, default=192)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--label", default="base")
+    parser.add_argument("--reference", choices=["gpu", "benchmark"], help="Stock capture directory under target")
     args = parser.parse_args()
     if (not args.order or set(args.order) - set("01234") or args.warm < 0
             or args.warm % 8 or args.repeat < 1):
@@ -119,7 +120,7 @@ def main():
 
     # Only reuse captures made with the same start and length. In particular,
     # the resize trace is stateful even though movement repeats every 8 ticks.
-    dest = ROOT / "target" / ("gpu" if engine == "GPU" else "benchmark")
+    dest = ROOT / "target" / (args.reference or ("gpu" if engine == "GPU" else "benchmark"))
     stock = dest / "1/RSProt"
     sizes = []
     if (dest / "results.csv").exists() and all((stock / p).exists() for p in captures):

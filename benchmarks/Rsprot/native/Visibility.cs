@@ -199,7 +199,7 @@ internal static unsafe class Visibility
                 return -1;
 
             int id = view[10];
-            MemoryMarshal.Cast<int, ulong>(GpuVisibility.Masks.AsSpan(id * 64, 64))
+            MemoryMarshal.Cast<int, ulong>(GpuVisibility.Visibility.AsSpan(id * 64, 64))
                 .CopyTo(new Span<ulong>(state, Words));
             state[0] &= ~1UL;
             state[id >> 6] &= ~(1UL << (id & 63));
@@ -353,8 +353,8 @@ internal static unsafe class Visibility
         var tracked = new ReadOnlySpan<int>(previous, 65536);
         int x = view[0], z = view[1], plane = view[2], radius = view[7];
         int i = 0;
-        // GPU mode encodes the first 32-bit ballot offset plus two. Selection
-        // weights still depend on this observer's previous membership epoch.
+        // Two ballots encode invisible, new and retained. Only the valid
+        // zone prefix participates, even when padding still holds stale IDs.
         if (simd >= 2)
         {
             int offset = simd - 2;
@@ -363,17 +363,18 @@ internal static unsafe class Visibility
             var lanes = VInt.ShiftLeftVariable(VInt.One, VInt.ProgramIndex);
             for (; i <= count - VInt.LaneCount; i += VInt.LaneCount)
             {
-                int bits = GpuVisibility.Masks[offset + (i >> 5)] >>> (i & 31);
-                var seen = Memory.Gather(tracked, VInt.Load(data, Slots * 4 + i));
-                var weight = VInt.Select(VInt.Eq(seen, epoch), 2, 1);
-                VInt.Select(VInt.Eq(lanes & bits, VInt.Zero), VInt.Zero, weight).Store(result, i);
+                int word = offset + (i >> 5);
+                int hits = GpuVisibility.Masks[word] >>> (i & 31);
+                int kept = GpuVisibility.Retained[word] >>> (i & 31);
+                var weight = VInt.Select(VInt.Eq(lanes & kept, VInt.Zero), 1, 2);
+                VInt.Select(VInt.Eq(lanes & hits, VInt.Zero), VInt.Zero, weight).Store(result, i);
             }
 
             for (; i < count; i++)
             {
-                int bits = GpuVisibility.Masks[offset + (i >> 5)];
-                result[i] = (bits & (1 << (i & 31))) == 0 ? 0 :
-                    tracked[data[4 * Slots + i]] == epoch ? 2 : 1;
+                int word = offset + (i >> 5);
+                result[i] = ((GpuVisibility.Masks[word] >> (i & 31)) & 1)
+                    + ((GpuVisibility.Retained[word] >> (i & 31)) & 1);
             }
         }
         else if (simd != 0)

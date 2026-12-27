@@ -1,0 +1,5 @@
+scenario,fork,workers,players,npcs
+full,1,1,SIMD,SIMD
+full,1,4,SIMD,SIMD
+full,2,4,SIMD,SIMD
+full,2,1,SIMD,SIMD

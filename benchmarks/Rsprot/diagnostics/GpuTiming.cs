@@ -2,23 +2,28 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using IspcSharp.Vulkan;
 
-// One submission per stage. Only the device timestamps split the three commands.
+// Timestamp each command in the same submission as the uninstrumented path.
 internal static partial class GpuVisibility
 {
-    private static readonly List<(int Kind, long HostNs, GpuProfile Profile)> timings = new(600);
+    private static readonly List<(int Kind, long Host, long Wait, long Upload, long Dispatch, long Download)> timings = new(600);
+
+    // Preserve tick alignment even when the player cache satisfied the whole batch.
+    private static void CachedBatch() => timings.Add((0, 0, 0, 0, 0, 0));
 
     private static void ProfileBatch(int kind, ReadOnlySpan<int> source, int words)
     {
         long start = Stopwatch.GetTimestamp();
-        using var list = device.CreateCommandList(profile: true);
-        Queue(list, kind, source, words);
-        var profile = list.SubmitAndWait();
+        Queue(commands, kind, source, words);
+        var profile = commands.SubmitAndWait();
         long elapsed = Stopwatch.GetElapsedTime(start).Ticks * 100;
-        if (profile.CommandMicroseconds.Count != 3)
-            throw new InvalidOperationException("Expected upload, dispatch and readback.");
-        timings.Add((kind, elapsed, profile));
+        int count = profile.CommandMicroseconds.Count;
+        if (kind == 0 ? count is not (3 or 4) : count != 4)
+            throw new InvalidOperationException("Unexpected GPU command list.");
+        long Ns(int index) => (long)Math.Round(profile.CommandMicroseconds[index] * 1000);
+        int kernel = kind == 0 ? count - 2 : 1;
+        timings.Add((kind, elapsed, profile.WaitElapsed.Ticks * 100,
+            Ns(0) + (kernel == 2 ? Ns(1) : 0), Ns(kernel), Ns(kernel + 1) + (kind == 1 ? Ns(3) : 0)));
     }
 
     private static void WriteTimings()
@@ -26,10 +31,9 @@ internal static partial class GpuVisibility
         using var file = new StreamWriter("vulkan.csv");
         file.WriteLine("tick,stage,host_ns,wait_ns,upload_ns,dispatch_ns,download_ns");
         int[] counts = new int[2];
-        foreach (var (kind, host, profile) in timings)
-        {
-            long Ns(int index) => (long)Math.Round(profile.CommandMicroseconds[index] * 1000);
-            file.WriteLine($"{counts[kind]++},{kind},{host},{profile.WaitElapsed.Ticks * 100},{Ns(0)},{Ns(1)},{Ns(2)}");
-        }
+        foreach (var (kind, host, wait, upload, dispatch, download) in timings)
+            file.WriteLine($"{counts[kind]++},{kind},{host},{wait},{upload},{dispatch},{download}");
+
+        timings.Clear();
     }
 }

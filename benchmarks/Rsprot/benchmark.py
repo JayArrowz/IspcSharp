@@ -45,7 +45,7 @@ def trial(folder, cpus, engine, group, scenario, warm, ticks, telemetry=None, ch
     if any(len(r) != 8 or r[1:3] != [str(group), scenario] for r in rows):
         raise ValueError("Wrong scenario or malformed sample")
     density = [r[1:] for r in csv.reader(lines) if r and r[0] == "density"]
-    if len(density) != (16 if scenario in ("packed", "resize") else 0):
+    if len(density) != (16 if scenario in ("packed", "resize", "full") else 0):
         raise ValueError("Missing or unexpected density captures")
     return rows, density
 
@@ -57,7 +57,7 @@ def run(args):
     dest.mkdir(parents=True, exist_ok=True)
     cases = CASES[:2] if args.crowds else CASES
     if args.scenario:
-        cases = [case for case in cases if case[1] == args.scenario]
+        cases = [(256, "full")] if args.scenario == "full" else [case for case in CASES if case[1] == args.scenario]
     with (open(dest / "results.csv", "w") as times,
           open(dest / "density.csv", "w") as counts,
           open(dest / "selection.csv", "w") as routes,
@@ -117,9 +117,11 @@ def main():
                         help="Compare stock, CPU SIMD, forced hardware Vulkan and automatic selection")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--crowds", action="store_true")
-    selection.add_argument("--scenario", choices=[name for _, name in CASES],
+    selection.add_argument("--scenario", choices=[name for _, name in CASES] + ["full"],
                            help="Run one workload in a separate output directory")
     args = parser.parse_args()
+    if args.gpu and os.getenv("RSPROT_PORTABLE_CHECK") == "1":
+        parser.error("Portable verification is only available in diagnostics/parity.py")
     if args.workers is None:
         args.workers = [1, 4] if len(args.cpus) >= 4 else [1]
     if args.ticks < 1 or args.runs < 1 or (args.warm is not None and args.warm < 0):

@@ -134,18 +134,22 @@ def quiet_pass(mode, prior):
             assert flags[1:-1] == [prior | 2] * 2046 and flags[-1] == prior
 
 
-def npc_gpu(count):
+def npc_gpu(count, tracked):
     blocks = (count + 31) // 32
-    queries = 9 * slots + blocks * 128
+    membership = 11 * slots
+    base = membership + 2048
+    queries = base + blocks * 160
     block = (c.c_int * (queries + blocks + 1))()
     viewer = slots - 1
-    block[viewer * 9:viewer * 9 + 9] = view[:9]
+    block[viewer * 11:viewer * 11 + 11] = [*view[:8], 0, 2048, membership]
+    for index in tracked:
+        block[membership + (index >> 5)] |= 1 << (index & 31)
     # A different viewer occupies the first mask. Check nonzero offsets.
-    block[queries] = 9 * slots
+    block[queries] = base
     for b in range(blocks):
-        start = 9 * slots + b * 128
-        block[queries + 1 + b] = (viewer << 20) | start
-        for column in range(4):
+        start = base + b * 160
+        block[queries + 1 + b] = (viewer << 21) | start
+        for column in range(5):
             src = slots * column + b * 32
             dest = start + 32 * column
             block[dest:dest + 32] = data[src:src + 32]
@@ -169,7 +173,7 @@ def npc_case(count):
         hit = hit and max(abs(x - 100), abs(z - 200)) <= max(12, radius)
         expected.append(0 if not hit else 2 if index in tracked else 1)
     if gpu and count:
-        npc_gpu(count)
+        npc_gpu(count, tracked)
     for mode in ((0, 1, 3) if gpu and count else (0, 1)):
         view[11:11+count] = [-1] * count
         assert lib.npcs(data, view, previous, mode) == count

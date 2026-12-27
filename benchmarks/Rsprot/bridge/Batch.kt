@@ -137,6 +137,7 @@ internal object Batch {
     }
 
     fun beginPlayers() {
+        if (gpuPlayers) GpuBatch.beginPlayers()
         rootOnly = true
         changes[0]++
         changes.fill(0, 1, 1 + WORDS)

@@ -25,7 +25,10 @@ import java.io.File
 internal class World(val size: Int, scenario: String, pooled: Boolean) {
     private val churn = scenario == "churn"
     private val resize = scenario == "resize"
-    private val packed = scenario == "packed"
+    // In the stress case every actor moves and sends overhead text.
+    // Cover all 80 NPC rooms while keeping seven full player crowds.
+    private val full = scenario == "full"
+    private val packed = scenario == "packed" || full
     private val crowded = resize || packed
     private val npcWidth = if (crowded) 125 else size * 5
     val protocols: InfoProtocols
@@ -55,7 +58,11 @@ internal class World(val size: Int, scenario: String, pooled: Boolean) {
     private fun z(i: Int) = 3200 + i % 8
     // Room centres stay 32 tiles apart. A 14x14 grid fits in the default
     // view even when walking or running, then forces automatic range changes.
-    private fun playerX(i: Int) = if (resize) 3200 + i / size * 32 + i % size % 14 else x(i, size)
+    // Spread the final 208 viewers round-robin over the remaining 73 rooms.
+    private fun room(i: Int) = if (full && i >= 7 * size) 7 + (i - 7 * size) % 73 else i / size
+    private fun fullNeighbours(i: Int) =
+        if (i < 7 * size) size - 1 else (i - 7 * size) / 73 + (viewers.lastIndex - i) / 73
+    private fun playerX(i: Int) = 3200 + room(i) * 32 + if (resize) i % size % 14 else i % 6
     private fun playerZ(i: Int) = if (resize) 3200 + i % size / 14 % 14 else z(i)
     private val viewers = Array(2000) { i ->
         protocols.alloc(i + 1, OldSchoolClientType.DESKTOP).apply {
@@ -82,13 +89,16 @@ internal class World(val size: Int, scenario: String, pooled: Boolean) {
             val high = viewer.playerInfo.getHighResolutionIndices()
             val local = viewer.npcInfo.getHighResolutionIndices(NpcInfo.ROOT_WORLD)
             val base = i / size * size
-            if (resize) {
+            if (full && i >= 7 * size) {
+                check(i + 1 in high && high.size == 1 + fullNeighbours(i)) { "player $i in room ${room(i)}: $high" }
+                check(high.all { room(it - 1) == room(i) })
+            } else if (resize) {
                 check(viewer.playerInfo.avatar.getResizeRange() < 15 && i + 1 in high)
             } else {
                 check(high.size == minOf(size, viewers.size - base) &&
                     high.indices.all { high[it] == base + it + 1 }) { "player $i: $high" }
             }
-            check(local.size == npcWidth && local.indices.all { local[it] == i / size * npcWidth + it }) { "npc $i: $local" }
+            check(local.size == npcWidth && local.indices.all { local[it] == room(i) * npcWidth + it }) { "npc $i: $local" }
         }
     }
 
@@ -107,7 +117,10 @@ internal class World(val size: Int, scenario: String, pooled: Boolean) {
             if (crowded) {
                 val others = players.size - 1
                 check(i + 1 in players)
-                if (packed) check(others == minOf(size, viewers.size - i / size * size) - 1)
+                if (full) {
+                    check(local.size == npcWidth && local.indices.all { local[it] == room(i) * npcWidth + it })
+                    check(others == fullNeighbours(i))
+                } else if (packed) check(others == minOf(size, viewers.size - i / size * size) - 1)
                 minOthers = minOf(minOthers, others)
                 maxOthers = maxOf(maxOthers, others)
                 totalOthers += others
@@ -140,7 +153,7 @@ internal class World(val size: Int, scenario: String, pooled: Boolean) {
 
     fun players(t: Int, dump: DataOutputStream?): Int {
         for (i in viewers.indices) {
-            val dx = if (t >= 0 && i % 2 == 0 && t % 2 == 0) 1 else 0
+            val dx = if (t >= 0 && (full || i % 2 == 0) && t % 2 == 0) 1 else 0
             if (crowded && t >= 0) {
                 val avatar = viewers[i].playerInfo.avatar
                 // A rotating sixteenth changes rooms in the adaptive case.
@@ -172,9 +185,9 @@ internal class World(val size: Int, scenario: String, pooled: Boolean) {
                     blocks.addHitMark((i + 1) % viewers.size + 1, 1, 2, 3, 5 + t)
                 }
             } else {
-                viewers[i].updateRootCoord(0, x(i, size) + dx, z(i))
+                viewers[i].updateRootCoord(0, (if (full) playerX(i) else x(i, size)) + dx, z(i))
             }
-            if (t >= 0 && i % 8 == t % 8) viewers[i].playerInfo.avatar.extendedInfo.setSay("hi")
+            if (t >= 0 && (full || i % 8 == t % 8)) viewers[i].playerInfo.avatar.extendedInfo.setSay("hi")
         }
         protocols.playerInfoProtocol.update()
         var bytes = 0
@@ -206,9 +219,10 @@ internal class World(val size: Int, scenario: String, pooled: Boolean) {
                     }
                 }
             } else {
-                for (i in npcs.indices step 2) npcs[i].walk(if (t % 2 == 0) 1 else -1, 0)
+                for (i in npcs.indices step (if (full) 1 else 2)) npcs[i].walk(if (t % 2 == 0) 1 else -1, 0)
             }
-            for (i in t % 8 until npcs.size step 8) npcs[i].extendedInfo.setSay("hi")
+            val speakers = if (full) npcs.indices else (t % 8 until npcs.size step 8)
+            for (i in speakers) npcs[i].extendedInfo.setSay("hi")
         }
         protocols.npcInfoProtocol.update()
         var bytes = 0

@@ -10,7 +10,7 @@ parser.add_argument("csv_path")
 parser.add_argument("forks", nargs="?", type=int)
 parser.add_argument("ticks", nargs="?", type=int)
 parser.add_argument("--workers", nargs="+", type=int, help="Expected worker counts")
-parser.add_argument("--scenario", choices=["packed", "resize", "mixed", "churn"])
+parser.add_argument("--scenario", choices=["packed", "resize", "mixed", "churn", "full"])
 args = parser.parse_args()
 if (args.forks is None) != (args.ticks is None):
     parser.error("Specify both forks and ticks or neither")
@@ -46,7 +46,7 @@ for tick, present in seen.items():
 
 cases = [(256, "packed"), (400, "resize")]
 if args.scenario:
-    cases = [case for case in cases + [(16, "mixed"), (25, "churn")] if case[1] == args.scenario]
+    cases = [case for case in cases + [(16, "mixed"), (25, "churn"), (256, "full")] if case[1] == args.scenario]
 elif not integrated:
     cases = [(16, "idle"), (16, "mixed"), (25, "mixed")]
 elif any(case[0] == 16 for case, _, _ in samples):

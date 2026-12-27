@@ -35,14 +35,13 @@ def vulkan(folder, warm, ticks):
     first = 21 + warm
     with (folder / "vulkan.csv").open() as stream:
         rows = [row for row in csv.DictReader(stream) if first <= int(row["tick"]) < first + ticks]
-    print("stage operation host_us wait_us device_us")
+    columns = ("host_ns", "wait_ns", "upload_ns", "dispatch_ns", "download_ns")
+    print("stage host_us wait_us upload_us dispatch_us download_us")
     for stage, name in enumerate(("players", "npcs")):
-        for op in ("upload", "dispatch", "download"):
-            group = [r for r in rows if int(r["stage"]) == stage and r["operation"] == op]
-            if [int(r["tick"]) for r in group] != list(range(first, first + ticks)):
-                raise ValueError(f"Missing {name} {op} timestamps")
-            print(name, op, *(f"{statistics.median(int(r[k]) for r in group) / 1000:.1f}"
-                              for k in ("host_ns", "wait_ns", "device_ns")))
+        group = [r for r in rows if int(r["stage"]) == stage]
+        if [int(r["tick"]) for r in group] != list(range(first, first + ticks)):
+            raise ValueError(f"Missing {name} timestamps")
+        print(name, *(f"{statistics.median(int(r[k]) for r in group) / 1000:.1f}" for k in columns))
 
 
 def show(folder):

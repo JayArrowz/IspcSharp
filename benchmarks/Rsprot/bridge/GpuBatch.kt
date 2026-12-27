@@ -21,6 +21,11 @@ internal object GpuBatch : BackendSelector {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG))
     }
 
+    override fun forceForParity(players: Boolean, npcs: Boolean) {
+        usePlayers = players
+        useNpcs = npcs
+    }
+
     override fun observe(players: Long, npcs: Long) {
         fun choose(kind: Int, elapsed: Long): Boolean {
             val result = select.invokeExact(kind, elapsed) as Int
@@ -36,7 +41,9 @@ internal object GpuBatch : BackendSelector {
     private const val PLAYER_DATA = SLOTS * 4 + VIEWS
     private const val PLAYER_WORDS = SLOTS * 64
     private const val NPC_WORDS = 65536
-    private const val NPC_DATA = VIEWS + 4 * 131072
+    private const val NPC_VIEWS = SLOTS * 11
+    private const val NPC_DATA = NPC_VIEWS + 5 * 131072 + 1048576
+    val zones = Array(SLOTS) { ArrayList<ShortArray>(4) }
     private val data = IntArray(NPC_DATA + NPC_WORDS)
     private val work = IntArray(NPC_WORDS)
     private val source = MemorySegment.ofArray(data)
@@ -45,9 +52,9 @@ internal object GpuBatch : BackendSelector {
     private var changed = true
     private var queries = 0
     private var end = VIEWS
-    private val calls = LongArray(2)
-    private val uploads = LongArray(2)
-    private val downloads = LongArray(2)
+    private var npcCalls = 0L
+    private var npcUploads = 0L
+    private var npcDownloads = 0L
     private val run = Linker.nativeLinker().downcallHandle(Batch.lib.find("gpu_batch").orElseThrow(),
         FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT))
 
@@ -61,6 +68,12 @@ internal object GpuBatch : BackendSelector {
         data[at + 6] = (area.zoneZ + area.heightInZones) * 8 - 3
         data[at + 7] = radius
         data[at + 8] = preferred
+    }
+
+    fun beginPlayers() {
+        // NPC rows share this array. A vacant viewer must never read a stale
+        // NPC header, including on the first GPU tick after a backend switch.
+        data.fill(-1, 4 * SLOTS, PLAYER_DATA)
     }
 
     fun player(id: Int, center: CoordGrid, area: BuildArea, radius: Int, preferred: Int, overrides: LongArray) {
@@ -81,13 +94,52 @@ internal object GpuBatch : BackendSelector {
         changed = false
     }
 
+    private var lastMembers: ShortArray? = null
+    private var lastCount = 0
+    private var lastHeader = 0
+
     fun beginNpcs() {
+        lastMembers = null
         queries = 0
-        end = VIEWS
+        end = NPC_VIEWS
     }
 
-    fun npcView(id: Int, center: CoordGrid, area: BuildArea, radius: Int): Int {
-        view(id * 9, center, area, radius, 0)
+    @OptIn(ExperimentalUnsignedTypes::class)
+    fun npcView(id: Int, center: CoordGrid, area: BuildArea, radius: Int, previous: UShortArray, count: Int): Int {
+        zones[id].clear()
+        val at = id * 11
+        // A lossless, viewer-specific bit set. Store just the span of occupied
+        // words. Its index is the NPC id, independent of zone and offer order.
+        val members = previous.asShortArray()
+        val prior = lastMembers
+        if (prior != null && count == lastCount && java.util.Arrays.equals(prior, 0, count, members, 0, count)) {
+            view(at, center, area, radius, data[lastHeader + 8])
+            data[at + 9] = data[lastHeader + 9]
+            data[at + 10] = data[lastHeader + 10]
+            return queries
+        }
+        lastMembers = members
+        lastCount = count
+        lastHeader = at
+        var first = 2048
+        var last = -1
+        for (k in 0 until count) {
+            val word = previous[k].toInt() ushr 5
+            first = minOf(first, word)
+            last = maxOf(last, word)
+        }
+        val length = if (count == 0) 0 else last + 1 - first
+        check(end + length <= NPC_DATA) { "GPU NPC membership capacity exceeded" }
+        view(at, center, area, radius, first)
+        data[at + 9] = length
+        data[at + 10] = if (length == 0) 0 else end
+        data.fill(0, end, end + length)
+        for (k in 0 until count) {
+            val index = previous[k].toInt()
+            val word = end + (index ushr 5) - first
+            data[word] = data[word] or (1 shl (index and 31))
+        }
+        end += length
         return queries
     }
 
@@ -96,21 +148,22 @@ internal object GpuBatch : BackendSelector {
         check(queries + blocks <= NPC_WORDS) { "GPU zone query capacity exceeded" }
         // Share each zone across viewers. Padded lanes are discarded during selection.
         if (zone.gpuTick != Zones.tick) {
-            check(end + blocks * 128 <= NPC_DATA) { "GPU zone storage capacity exceeded" }
+            check(end + blocks * 160 <= NPC_DATA) { "GPU zone storage capacity exceeded" }
             zone.gpuBase = end
             zone.gpuTick = Zones.tick
             for (block in 0 until blocks) {
-                for (column in 0..3) {
+                for (column in 0..4) {
                     val from = column * SLOTS + block * 32
                     zone.data.copyInto(data, end, from, from + 32)
                     end += 32
                 }
             }
         }
-        for (block in 0 until blocks) work[queries++] = (id shl 20) or (zone.gpuBase + block * 128)
+        for (block in 0 until blocks) work[queries++] = (id shl 21) or (zone.gpuBase + block * 160)
     }
 
     fun npcs() {
+        lastMembers = null
         if (queries == 0) return
         // Append just the occupied query descriptors, never the unused capacity.
         work.copyInto(data, end, 0, queries)
@@ -120,21 +173,21 @@ internal object GpuBatch : BackendSelector {
 
     fun offset(id: Int, zone: Zones.Zone, cursor: Int): Int {
         check(zone.gpuTick == Zones.tick && cursor + ((zone.count + 31) ushr 5) <= queries)
-        check(zone.count == 0 || work[cursor] == ((id shl 20) or zone.gpuBase))
+        check(zone.count == 0 || work[cursor] == ((id shl 21) or zone.gpuBase))
         return cursor
     }
 
     private fun submit(kind: Int, size: Int, words: Int) {
         check(run.invokeExact(kind, host, size, words) as Int == words) { "GPU batch failed" }
-        calls[kind]++
-        uploads[kind] += size * 4L
-        downloads[kind] += words * 4L
+        if (kind == 1) {
+            npcCalls++
+            npcUploads += size * 4L
+            npcDownloads += words * 8L
+        }
     }
 
     fun close() {
         check(run.invokeExact(-1, MemorySegment.NULL, 0, 0) as Int == 0)
-        for (i in 0..1) {
-            System.err.println("GPU stage=$i calls=${calls[i]} uploaded=${uploads[i]} downloaded=${downloads[i]}")
-        }
+        System.err.println("NPC calls=$npcCalls uploaded=$npcUploads downloaded=$npcDownloads")
     }
 }

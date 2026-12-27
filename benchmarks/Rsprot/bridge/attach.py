@@ -247,8 +247,10 @@ patch("NpcInfo", [
     ("            encoder.encode(\n                buffer,", "            buffer.add(\n                encoder,"),
     # Previous, selected and retained sets are queried in three distinct phases.
     ("        search(details, renderDistance, zoneSearchRadius)", """        bench.Batch.scratch.startSet()
-        for (k in 0..<details.highResolutionNpcIndexCount) {
-            bench.Batch.scratch.mark(details.highResolutionNpcIndices[k].toInt())
+        if (!bench.Batch.gpuNpcs || details.worldId != ROOT_WORLD) {
+            for (k in 0..<details.highResolutionNpcIndexCount) {
+                bench.Batch.scratch.mark(details.highResolutionNpcIndices[k].toInt())
+            }
         }
         search(details, renderDistance, zoneSearchRadius)
         bench.Batch.scratch.startSet()
@@ -308,14 +310,47 @@ patch("NpcInfo", [
      "        zoneSearchRadius: Int,\n        prepareGpu: Boolean = false,\n    ) {\n        if (zoneSearchRadius < 0) {"),
     ("        searchZones(details, center.level, startX, startZ, endX, endZ, center, true, renderDistance)", """
         if (prepareGpu) {
-            gpuCursor = bench.GpuBatch.npcView(localPlayerIndex, center, worldEntityInfo.rootBuildArea, renderDistance)
+            gpuCursor = bench.GpuBatch.npcView(localPlayerIndex, center, worldEntityInfo.rootBuildArea,
+                renderDistance, details.highResolutionNpcIndices, details.highResolutionNpcIndexCount)
             for (x in startX..<endX) for (z in startZ..<endZ) {
                 val ids = zoneIndexStorage.get(center.level, x, z) ?: continue
+                bench.GpuBatch.zones[localPlayerIndex].add(ids)
                 if (ids.size <= bench.Batch.SLOTS) bench.GpuBatch.enqueue(localPlayerIndex, bench.Zones.snapshot(ids, repository))
             }
             return
         }
         searchZones(details, center.level, startX, startZ, endX, endZ, center, true, renderDistance)"""),
+    # Both paths visit exactly the same ordered list, including oversized
+    # zones which continue through the original per-avatar loop.
+    ("""        for (x in startX..<endX) {
+            for (z in startZ..<endZ) {
+                val npcs = this.zoneIndexStorage.get(level, x, z) ?: continue""",
+     """        if (checkDistance && bench.Batch.gpuNpcs) {
+            val plan = bench.GpuBatch.zones[localPlayerIndex]
+            for (i in plan.indices) offerZone(details, center, true, renderDistance, plan[i])
+            return
+        }
+        for (x in startX..<endX) {
+            for (z in startZ..<endZ) {
+                val npcs = this.zoneIndexStorage.get(level, x, z) ?: continue
+                offerZone(details, center, checkDistance, renderDistance, npcs)
+            }
+        }
+    }
+
+    private fun offerZone(details: NpcInfoWorldDetails, center: CoordGrid, checkDistance: Boolean,
+                          renderDistance: Int, npcs: ShortArray) {
+        val worldEntityInfo = checkNotNull(this.worldEntityInfo)
+        val filter = this.filter"""),
+    ("""                }
+            }
+        }
+    }
+
+    private fun rebuildPriorities""", """                }
+    }
+
+    private fun rebuildPriorities"""),
     ("                for (k in 0..<npcs.size) {", """                val batch = checkDistance && npcs.size <= bench.Batch.SLOTS
                 if (batch) {
                     val cap = if (filter == null && !RSProtFlags.npcInfoPreferClosestNpcs &&
@@ -330,7 +365,7 @@ patch("NpcInfo", [
                             val entry = slots[bench.Batch.HEADER + k]
                             normalPriorityTopKArray.offer(entry ushr 2, ((entry and 3) - 1).toLong())
                         }
-                        continue
+                        return
                     }
                     // No per-observer exceptions. Keep RSProt's top-K order and
                     // replacement rules without rereading every avatar object.
@@ -343,7 +378,7 @@ patch("NpcInfo", [
                                 normalPriorityTopKArray else lowPriorityTopKArray
                             top.offer(npcs[k].toInt() and NPC_INFO_CAPACITY, (hit - 1).toLong())
                         }
-                        continue
+                        return
                     }
                 }
                 for (k in 0..<npcs.size) {

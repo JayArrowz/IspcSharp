@@ -1,0 +1,9 @@
+scenario,workers,engine,warm_ticks,warm_tail_compile_ms,measured_compile_ms,measured_wall_ms
+churn,4,RSProt,384,2,11,4883
+churn,4,IspcSharp,384,2,16,1756
+churn,4,GPU,384,1,10,1964
+churn,4,Auto,384,4,89,1912
+churn,4,Auto,384,7,33,1755
+churn,4,GPU,384,8,68,2012
+churn,4,IspcSharp,384,12,16,1689
+churn,4,RSProt,384,2,10,4888
