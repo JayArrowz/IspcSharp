@@ -9,6 +9,31 @@ Run the Release build of IspcSharp.Benchmarks with `--gpu-segments`. Each trial 
 | Stable top 8 | 2,217.70 | 106.30 |
 | MSB-first packing, widths 0 through 32 | 1,807.90 | 50.90 |
 
+## Full subgroups and copy queues
+
+The segmented kernels now combine subgroup prefix sums with one shared total per 32 lanes. The Vulkan runtime selects the alternate module only for 1D groups with a multiple of 32 invocations, fixed width 32, arithmetic, relative shuffle and full compute subgroup support. It requests full subgroups at pipeline creation. Other devices use the shared-memory implementation. Use `GpuDevice.Create(enableSubgroupArithmetic: false)` to exercise that fallback.
+
+For custom kernels, include [Workgroup.glsl](../src/IspcSharp.Vulkan/Shaders/Workgroup.glsl) from the source tree or the package's `build/native/include/Shaders` folder. Set `ISPC_GROUP_SIZE` to the local X size (default 128) and `ISPC_SCAN_TYPE` to uint or uvec4 (default). Use `ISPC_LANE` for logical order. Every invocation must call `ispcExclusiveSum(value, total)` in uniform control flow, using zero for inactive lanes. Define `ISPC_SEGMENTED_CARRY` for `ispcExclusiveCarry(suffix, reset)`, which sums preceding suffixes through the nearest reset and requires a 31-bit segment sum. Compile twice, defining `ISPC_FULL32` only for the `GpuKernel.FullSubgroupVariant` module. Both variants must share layout and dimensions.
+
+[Five alternating process pairs](SubgroupResults.csv) compare the previous library and this implementation on the RTX 3080, with the process pinned to CPU 8 and tiering off. The scalar reference checked every result. Each number is the median of five process medians in microseconds using the same 2,000 × 256 fixture above. Top-K shares the shader but does not perform a prefix scan.
+
+| Operation | Previous GPU µs | Current GPU µs |
+|---|---:|---:|
+| Scan | 39.2 | 35.2 |
+| Compact | 42.7 | 39.1 |
+| Pack | 52.6 | 49.4 |
+| Top 8 | 107.4 | 101.5 |
+
+Use `--gpu-segments` and set `ISPCSHARP_PORTABLE_SEGMENTS=1` to force portable scans. The `--gpu-transfers` experiment measures a mapped-to-local copy including async submission and completion, with verification outside the timer.
+
+| Bytes | Compute queue µs | Dedicated queue µs |
+|---:|---:|---:|
+| 64,000 | 40.2 | 48.5 |
+| 320,000 | 47.4 | 55.9 |
+| 16,000,000 | 666.9 | 698.1 |
+
+The dedicated path costs extra submissions. It is opt-in via `GpuDevice.Create(enableSubgroupArithmetic: true, enableTransferQueue: true)`. Check `TransferQueueEnabled` to see whether a separate transfer family was available. Only unprofiled copy-only `SubmitAsync` batches use that queue. The device shares buffers between both families and uses semaphores to preserve FIFO ordering. This allows host work during the transfer and does not overlap dependent compute. A second transfer batch waits for the single transfer slot. Keep uploads in a mixed command list for latency-sensitive small batches.
+
 ## API notes
 
 Pass an offsets buffer with one end sentinel. Empty rows are legal. Scan and compact share input row offsets. Top-K returns absolute indices, greatest signed score first and earliest index on ties, for rows up to 1,024 elements. Packing uses a fixed capacity per row in multiples of four bytes. Check the returned sizes before consuming any row. A value of −1 indicates invalid bounds, width or capacity. Rebuild the embedded module with `bash src/IspcSharp.Vulkan/Shaders/build.sh`.

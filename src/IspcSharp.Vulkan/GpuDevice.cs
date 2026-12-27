@@ -30,6 +30,11 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
     /// <summary>True when compute subgroup arithmetic is available and enabled for generated reductions.</summary>
     public bool SubgroupArithmeticEnabled { get; private set; }
 
+    /// <summary>Full 32-lane compute subgroups with arithmetic and relative shuffles.</summary>
+    public bool FullSubgroups32Enabled { get; private set; }
+    /// <summary>Dedicated transfer queue for unprofiled, asynchronous copy batches.</summary>
+    public bool TransferQueueEnabled => _transferQueue.Handle != 0;
+
     public bool SupportsLargeMatrixTiles => _limits.MaxComputeWorkGroupInvocations >= 256 &&
         _limits.MaxComputeWorkGroupSize[0] >= 16 && _limits.MaxComputeWorkGroupSize[1] >= 16;
     public bool SupportsInt64 { get; private set; }
@@ -41,11 +46,15 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
 
     /// <summary>Pass false to force shared-memory reductions even on subgroup-capable devices.</summary>
     public static GpuDevice Create(bool enableSubgroupArithmetic)
+        => Create(enableSubgroupArithmetic, enableTransferQueue: false);
+
+    /// <summary>Opt in to a separate copy queue where available. Submission order is preserved.</summary>
+    public static GpuDevice Create(bool enableSubgroupArithmetic, bool enableTransferQueue)
     {
         var gpu = new GpuDevice();
         try
         {
-            gpu.Initialize(enableSubgroupArithmetic);
+            gpu.Initialize(enableSubgroupArithmetic, enableTransferQueue);
             return gpu;
         }
         catch
@@ -67,7 +76,7 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
         return (stages & ShaderStageFlags.ComputeBit) != 0 && (operations & Required) == Required;
     }
 
-    private void Initialize(bool enableSubgroupArithmetic)
+    private void Initialize(bool enableSubgroupArithmetic, bool enableTransferQueue)
     {
         var app = new ApplicationInfo { SType = StructureType.ApplicationInfo, ApiVersion = Vk.Version13 };
         var instanceInfo = new InstanceCreateInfo { SType = StructureType.InstanceCreateInfo, PApplicationInfo = &app };
@@ -104,6 +113,8 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
             int index = Array.FindIndex(queues, q => (q.QueueFlags & QueueFlags.ComputeBit) != 0);
             if (index < 0)
                 continue;
+            _transferFamily = enableTransferQueue ? Array.FindIndex(queues, q =>
+                (q.QueueFlags & (QueueFlags.ComputeBit | QueueFlags.GraphicsBit | QueueFlags.TransferBit)) == QueueFlags.TransferBit) : -1;
             best = score;
             family = (uint)index;
             selected = physical;
@@ -116,13 +127,25 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
         if (best == 0)
             throw new PlatformNotSupportedException("No Vulkan 1.3 compute device found.");
 
-        var subgroup = new PhysicalDeviceSubgroupProperties { SType = StructureType.PhysicalDeviceSubgroupProperties };
+        var sizes = new PhysicalDeviceSubgroupSizeControlProperties { SType = StructureType.PhysicalDeviceSubgroupSizeControlProperties };
+        var subgroup = new PhysicalDeviceSubgroupProperties { SType = StructureType.PhysicalDeviceSubgroupProperties, PNext = &sizes };
         var properties = new PhysicalDeviceProperties2 { SType = StructureType.PhysicalDeviceProperties2, PNext = &subgroup };
         _vk.GetPhysicalDeviceProperties2(selected, &properties);
         SubgroupArithmeticEnabled = enableSubgroupArithmetic &&
             SupportsSubgroupArithmetic(subgroup.SupportedStages, subgroup.SupportedOperations);
         SubgroupShuffle32Enabled = SubgroupArithmeticEnabled && subgroup.SubgroupSize == 32 &&
             (subgroup.SupportedOperations & SubgroupFeatureFlags.ShuffleBit) != 0;
+
+        var full = new PhysicalDeviceSubgroupSizeControlFeatures { SType = StructureType.PhysicalDeviceSubgroupSizeControlFeatures };
+        var capabilities = new PhysicalDeviceFeatures2 { SType = StructureType.PhysicalDeviceFeatures2, PNext = &full };
+        _vk.GetPhysicalDeviceFeatures2(selected, &capabilities);
+        // SPIR-V 1.6 permits varying subgroup sizes. Never index scratch by a
+        // presumed warp width on hardware with variable-sized subgroups.
+        FullSubgroups32Enabled = SubgroupArithmeticEnabled && sizes.MinSubgroupSize == 32 &&
+            sizes.MaxSubgroupSize == 32 && full.ComputeFullSubgroups &&
+            (subgroup.SupportedOperations & SubgroupFeatureFlags.ShuffleRelativeBit) != 0;
+        full.SubgroupSizeControl = false;
+        full.ComputeFullSubgroups = FullSubgroups32Enabled;
 
         _vk.GetPhysicalDeviceMemoryProperties(selected, out _memory);
         float priority = 1;
@@ -133,7 +156,11 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
             QueueCount = 1,
             PQueuePriorities = &priority
         };
-        _vk.GetPhysicalDeviceFeatures(selected, out var available);
+        var queuesInfo = stackalloc DeviceQueueCreateInfo[2];
+        queuesInfo[0] = queueInfo;
+        queuesInfo[1] = queueInfo;
+        queuesInfo[1].QueueFamilyIndex = (uint)_transferFamily;
+        var available = capabilities.Features;
         SupportsInt64 = available.ShaderInt64;
         SupportsFloat64 = available.ShaderFloat64;
         var features = new PhysicalDeviceFeatures { ShaderInt64 = SupportsInt64, ShaderFloat64 = SupportsFloat64 };
@@ -141,13 +168,16 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
         {
             SType = StructureType.DeviceCreateInfo,
             PEnabledFeatures = &features,
-            QueueCreateInfoCount = 1,
-            PQueueCreateInfos = &queueInfo
+            PNext = FullSubgroups32Enabled ? &full : null,
+            QueueCreateInfoCount = _transferFamily < 0 ? 1u : 2u,
+            PQueueCreateInfos = queuesInfo
         };
         Check(_vk.CreateDevice(selected, in deviceInfo, null, out _device));
         _vk.GetDeviceQueue(_device, family, 0, out _queue);
         _family = family;
         InitializeSlot(_primary);
+        if (_transferFamily >= 0)
+            InitializeTransferQueue();
     }
 
     /// <summary>Allocate uninitialized storage. Subword elements use a 32-bit slot on the device.</summary>
@@ -200,6 +230,14 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
         if (!staging || mappedStorage)
             usage |= BufferUsageFlags.StorageBufferBit | BufferUsageFlags.IndirectBufferBit;
         var info = new BufferCreateInfo { SType = StructureType.BufferCreateInfo, Size = (ulong)bytes, Usage = usage };
+        uint* families = stackalloc uint[] { _family, (uint)_transferFamily };
+        if (TransferQueueEnabled)
+        {
+            info.SharingMode = SharingMode.Concurrent;
+            info.QueueFamilyIndexCount = 2;
+            info.PQueueFamilyIndices = families;
+        }
+
         Check(_vk.CreateBuffer(_device, in info, null, out var buffer));
         DeviceMemory memory = default;
         try
@@ -321,8 +359,12 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
             _resident = null;
         _current = slot;
         slot._recording = null;
-        foreach (var pipeline in _pipelines.Values)
-            pipeline.Descriptors[slot.Index]?.Reset();
+        if (slot != _transferSlot)
+        {
+            foreach (var pipeline in _pipelines.Values)
+                pipeline.Descriptors[slot.Index]?.Reset();
+        }
+
         Check(_vk.ResetCommandPool(_device, slot._pool, 0));
         var begin = new CommandBufferBeginInfo
         {
@@ -359,7 +401,10 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
         long start = profile ? Stopwatch.GetTimestamp() : 0;
         var fence = _current._fence;
         Check(_vk.ResetFences(_device, 1, &fence));
-        Check(_vk.QueueSubmit(_queue, 1, &submit, fence));
+        if (_current == _transferSlot)
+            SubmitCopies(submit, fence);
+        else
+            Check(_vk.QueueSubmit(_queue, 1, &submit, fence));
         return (start, profile ? Stopwatch.GetTimestamp() : 0);
     }
 
@@ -413,6 +458,7 @@ public sealed unsafe partial class GpuDevice : IDisposable, IGpuDispatcher
                 _completions?.Dispose();
                 foreach (var slot in _slots)
                     Destroy(slot);
+                DestroyTransferQueue();
                 Destroy(_primary);
                 _idle.Clear();
                 _workspace.Clear();

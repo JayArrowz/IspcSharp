@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using IspcSharp.Vulkan;
 using Xunit;
 
@@ -9,9 +10,44 @@ namespace IspcSharp.Tests;
 public partial class VulkanTests
 {
     [Requires("ISPCSHARP_VULKAN")]
+    public async Task TransferQueueOrdersDependentComputeAndReadbacks()
+    {
+        using var gpu = GpuDevice.Create(enableSubgroupArithmetic: true, enableTransferQueue: true);
+        using var input = gpu.Allocate<int>(257);
+        using var cuts = gpu.Upload(new[] { 0, 257 });
+        using var scan = gpu.Allocate<int>(257);
+        using var copy = gpu.Allocate<int>(257);
+        using var counts = gpu.Allocate<int>(1);
+        using var list = gpu.CreateCommandList();
+        for (int pass = 1; pass <= 5; pass++)
+        {
+            int[] output = new int[257];
+            list.Upload(input, Enumerable.Repeat(pass, 257).ToArray());
+            var upload = list.SubmitAsync();
+            list.SegmentedScan(input, cuts, scan, counts);
+            var first = list.SubmitAsync();
+            list.Copy(scan, copy, 0, 0, 257);
+            var transfer = list.SubmitAsync();
+            list.SegmentedScan(copy, cuts, scan, counts);
+            var second = list.SubmitAsync();
+            list.Download(scan, output);
+            _ = await Task.WhenAll(upload, first, transfer, second, list.SubmitAsync());
+            Assert.Equal(Enumerable.Range(1, 257).Select(i => pass * i * (i + 1) / 2), output);
+        }
+    }
+
+    [Requires("ISPCSHARP_VULKAN")]
     public void SegmentsRespectPartialTilesEmptyRowsStableTiesAndPacking()
     {
-        using var gpu = GpuDevice.Create();
+        CheckSegments(true);
+        CheckSegments(false);
+    }
+
+    private static void CheckSegments(bool enableSubgroups)
+    {
+        using var gpu = GpuDevice.Create(enableSubgroups);
+        if (!enableSubgroups)
+            Assert.False(gpu.FullSubgroups32Enabled);
         int[] offsets = [0, 0, 1, 32, 161, 402, 1426];
         int[] data = [.. Enumerable.Range(0, offsets[^1]).Select(i => i % 17 == 0 ? int.MinValue : i % 7 - 3)];
         int[] flags = [.. data.Select(x => x == 1 ? 0 : x)];

@@ -11,10 +11,19 @@ public static partial class GpuAlgorithms
 
         private static GpuKernel Load()
         {
-            using var stream = typeof(GpuAlgorithms).Assembly.GetManifestResourceStream("Segments.spv")!;
+            return new GpuKernel(Read("Segments"), 5, 5, false)
+            {
+                CustomBounds = true,
+                FullSubgroupVariant = Read("Segments32")
+            };
+        }
+
+        private static uint[] Read(string module)
+        {
+            using var stream = typeof(GpuAlgorithms).Assembly.GetManifestResourceStream(module + ".spv")!;
             var code = new byte[stream.Length];
             stream.ReadExactly(code);
-            return new GpuKernel(MemoryMarshal.Cast<byte, uint>(code), 5, 5, false) { CustomBounds = true };
+            return MemoryMarshal.Cast<byte, uint>(code).ToArray();
         }
     }
 

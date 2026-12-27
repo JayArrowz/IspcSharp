@@ -18,6 +18,12 @@ public static class Program
             return;
         }
 
+        if (args is ["--gpu-transfers"])
+        {
+            SegmentBenchmarks.Transfers();
+            return;
+        }
+
         if (args is ["--gpu-segments"])
         {
             SegmentBenchmarks.Run();

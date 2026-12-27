@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#define ISPC_SCAN_TYPE uint
+#include "Workgroup.glsl"
 // A workgroup owns one segment. Long rows continue in 128-element tiles.
 layout(local_size_x=128) in;
 layout(push_constant) uniform Params { uint rows, capacity, mode, stride, k; } p;
@@ -7,13 +10,12 @@ layout(binding=1, std430) readonly buffer Aux { uint aux[]; };
 layout(binding=2, std430) readonly buffer Boundaries { uint offsets[]; };
 layout(binding=3, std430) buffer Output { uint result[]; };
 layout(binding=4, std430) writeonly buffer Sizes { int sizes[]; };
-shared uint sums[128];
 shared uint invalid;
 shared int keys[1024];
 shared uint ids[1024];
 
 void main() {
-    uint row = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.x, lane = ISPC_LANE;
     if (row >= p.rows) return;
     uint a = offsets[row], b = offsets[row+1];
     if (a>b || b>p.capacity || (p.mode==3 && b-a>1024)) {
@@ -66,17 +68,9 @@ void main() {
             term=p.mode==1 ? uint(f!=0) : min(f,32u);
             if(p.mode==2 && f>32) atomicOr(invalid,1u);
         }
-        sums[lane]=term;
-        barrier();
-        for(uint s=1;s<128;s*=2) {
-            uint prev=lane>=s ? sums[lane-s] : 0;
-            barrier();
-            sums[lane]+=prev;
-            barrier();
-        }
-        uint pos=carry+sums[lane]-term;
-        carry+=sums[127];
-        barrier();
+        uint total;
+        uint pos=carry+ispcExclusiveSum(term,total);
+        carry+=total;
         if (i>=b) continue;
         if(p.mode==0) result[i]=pos+v;
         if(p.mode==1 && term!=0) result[a+pos]=v;
