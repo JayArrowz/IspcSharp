@@ -88,7 +88,7 @@ public sealed unsafe partial class GpuDevice
         {
             ref readonly var a = ref prior[i];
             ref readonly var b = ref batch[i];
-            if (a.Kernel != b.Kernel || a.Width != b.Width || a.Height != b.Height ||
+            if (a.Kernel != b.Kernel || a.Indirect != b.Indirect || a.WordOffset != b.WordOffset || a.Width != b.Width || a.Height != b.Height ||
                 !a.Uniforms.AsSpan().SequenceEqual(b.Uniforms) || !a.Buffers.AsSpan().SequenceEqual(b.Buffers))
             {
                 return false;
@@ -163,7 +163,8 @@ public sealed unsafe partial class GpuDevice
         for (int i = 0; i < batch.Length; i++)
         {
             ref readonly var call = ref batch[i];
-            if ((reduction && call.Kernel?.Reduction != null) || active.Overlaps(call.Buffers))
+            if ((reduction && call.Kernel?.Reduction != null) || active.Overlaps(call.Buffers) ||
+                (call.Indirect != null && active.Contains(call.Indirect)))
             {
                 BatchBarrier();
                 active.Clear();
@@ -173,9 +174,19 @@ public sealed unsafe partial class GpuDevice
             active.UnionWith(call.Buffers);
             reduction |= call.Kernel?.Reduction != null;
             if (call.Copy is { } copy)
+            {
                 RecordCopy(call.Buffers[0], copy);
+            }
+            else if (call.Indirect != null)
+            {
+                _ = active.Add(call.Indirect);
+                RecordPass(call.Kernel!, 0, 0, call.Uniforms, call.Buffers, call.Indirect, call.WordOffset);
+            }
             else
+            {
                 Record(call.Kernel!, call.Width, call.Height, call.Uniforms, call.Buffers);
+            }
+
             if (profile)
                 _vk.CmdWriteTimestamp(Commands, PipelineStageFlags.BottomOfPipeBit, Queries, (uint)i + 1);
         }
@@ -235,6 +246,8 @@ public sealed unsafe partial class GpuDevice
                 }
                 else
                 {
+                    if (call.Indirect != null)
+                        Validate(call.Indirect);
                     ValidateDispatch(call.Kernel!, call.Width, call.Height, call.Uniforms, call.Buffers);
                 }
             }

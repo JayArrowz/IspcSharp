@@ -24,10 +24,10 @@ public sealed record GpuProfile(TimeSpan HostElapsed, TimeSpan SubmissionElapsed
 
 internal sealed record Transfer(GpuBuffer Staging, int Offset, int Bytes, Action<Span<byte>>? Readback);
 internal readonly record struct PendingDispatch(GpuKernel? Kernel, int Width, int Height, uint[] Uniforms,
-    GpuBuffer[] Buffers, Transfer? Copy = null);
+    GpuBuffer[] Buffers, Transfer? Copy = null, GpuBuffer<uint>? Indirect = null, int WordOffset = 0);
 
 /// <summary>Single-producer batch. Each submit consumes the list. Dispose discards unsubmitted work.</summary>
-public sealed class GpuCommandList : IGpuDispatcher, IDisposable
+public sealed partial class GpuCommandList : IGpuDispatcher, IDisposable
 {
     private readonly List<PendingDispatch> _pending = [];
     private readonly List<GpuBuffer> _scratch = [];
@@ -35,7 +35,7 @@ public sealed class GpuCommandList : IGpuDispatcher, IDisposable
     internal GpuBuffer<T> Temporary<T>(int count) where T : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var buffer = _device.Allocate<T>(count);
+        var buffer = _device.RentTemporary<T>(count);
         _scratch.Add(buffer);
         return buffer;
     }

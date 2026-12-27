@@ -20,6 +20,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../IspcSharp.Generators/IspcSharp.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <EmbeddedResource Include="Shaders/*.spv" LogicalName="%(Filename).spv" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <PackageReference Include="MinVer" Version="7.0.0" PrivateAssets="all" />
     <InternalsVisibleTo Include="IspcSharp.Tests" />
