@@ -9,6 +9,15 @@ public static class Program
     public static void Main(string[] args)
     {
         PrintEnvironmentBanner();
+        if (args is ["--gpu-copy"] or ["--gpu-copy-control"])
+        {
+            if (args[0] == "--gpu-copy")
+                CopyBenchmarks.Run();
+            else
+                CopyBenchmarks.WidenControl();
+            return;
+        }
+
         if (args is ["--gpu-segments"])
         {
             SegmentBenchmarks.Run();

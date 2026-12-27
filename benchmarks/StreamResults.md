@@ -48,3 +48,32 @@ python3 benchmarks/check_streams.py trials.csv --measure path/to/before path/to/
 ```
 
 The 5% limit is an example screening tolerance. All 20 measured medians met it here. Omit the limit for a comparison without a performance threshold. A missing pair, duplicate or incomplete suite fails the check. Repeat flagged results on a quiet machine before attributing changes to the runtime.
+
+## Copies between GPU buffers
+
+`Copy` accepts distinct buffers of the same element type. Source offset, destination offset and count are elements. It tracks both ends as dependencies, including copy-to-copy chains, and respects the layout rules for partial blocked buffers. Source values are read in queue order. Finish writing a mapped input before submission, keep both buffers alive, and wait for completion before touching mapped memory again.
+
+```csharp
+using var source = gpu.AllocateMapped<int>(capacity);
+using var local = gpu.Allocate<int>(capacity);
+using var commands = gpu.CreateCommandList();
+FillChangedRows(gpu.MapStorage(source));
+commands.Copy(source, local, sourceOffset: 0, destinationOffset: 0, count);
+_ = commands.SubmitAndWait();
+```
+
+The `--gpu-copy` benchmark uses prefilled sources and measures enqueue through synchronous completion. The CPU column is an in-memory array copy with no GPU transfer. Values are µs, medians of three fresh process medians after 128 warm-ups and 501 timed calls. Linux x64, RTX 3080, .NET 10 Release, tiered compilation disabled, CPU affinity 4,1,2,3.
+
+| Size | CPU array copy | Staged upload | Mapped to device-local |
+|---|---:|---:|---:|
+| 16 KiB | 0.10 | 28.80 | 28.80 |
+| 256 KiB | 4.50 | 41.80 | 36.70 |
+| 1 MiB | 20.00 | 89.10 | 67.00 |
+
+This saves staging when a producer writes directly into mapped memory. The timing excludes producing that data. A separate CPU copy into the mapping can consume the benefit.
+
+### Existing-workload controls against df930da
+
+[Five initial pairs](CopyCheck.csv) crossed the 5% screen for both 1,048,576-element WidenWords variants (+11.62% and +14.49%). In [nine CPU-pinned pairs](CopyCheckPinned.csv) those changes were −3.84% and +4.10%. The 262,144-element host-width variant increased by 5.39%. No other metric exceeded 5% in either set.
+
+To check repeatability with less timing noise, [twelve alternating pairs](CopyControl.csv) ran only `--gpu-copy-control` with the same executable and one replaced Vulkan DLL, 128 warm-ups and 501 synchronous dispatches per variant. Host-width and 32-lane medians were 29.8 µs on both builds at 262,144. At 1,048,576 host-width was 40.3 µs on both builds. The 32-lane case went from 40.3 to 40.4 µs (+0.25%). The large increases did not repeat under sustained load.

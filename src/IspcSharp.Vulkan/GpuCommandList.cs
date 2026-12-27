@@ -22,7 +22,8 @@ public sealed record GpuProfile(TimeSpan HostElapsed, TimeSpan SubmissionElapsed
     public double GpuMicroseconds => CommandMicroseconds.Sum();
 }
 
-internal sealed record Transfer(GpuBuffer Staging, int Offset, int Bytes, Action<Span<byte>>? Readback);
+internal sealed record Transfer(GpuBuffer Staging, int Offset, int Bytes, Action<Span<byte>>? Readback,
+    int SourceOffset = 0);
 internal readonly record struct PendingDispatch(GpuKernel? Kernel, int Width, int Height, uint[] Uniforms,
     GpuBuffer[] Buffers, Transfer? Copy = null, GpuBuffer<uint>? Indirect = null, int WordOffset = 0);
 
@@ -57,6 +58,28 @@ public sealed partial class GpuCommandList : IGpuDispatcher, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _pending.Add(new PendingDispatch(kernel, width, height, uniforms.ToArray(), [.. buffers]));
+    }
+
+    /// <summary>Copy a range between distinct GPU buffers in submission order, without a CPU snapshot.
+    /// Offsets and count are in elements. Both buffers must remain alive through submission.
+    /// Use mapped source storage for producer-written input and device-local storage for repeated reads.</summary>
+    public void Copy<T>(GpuBuffer<T> source, GpuBuffer<T> destination, int sourceOffset, int destinationOffset, int count)
+        where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if (source == destination)
+            throw new ArgumentException("Use distinct buffers for a GPU copy.", nameof(destination));
+        int from = source.ByteOffset(sourceOffset, count);
+        int to = destination.ByteOffset(destinationOffset, count);
+        if (count == 0)
+            return;
+
+        // Track both sides, including transfers with no intervening dispatch.
+        _pending.Add(new(null, 0, 0, [], [destination, source],
+            new(source, to, checked(count * GpuLayout<T>.Stride), null, from)));
     }
 
     /// <summary>Snapshot host data now. The device copy is ordered with other commands in the batch.</summary>

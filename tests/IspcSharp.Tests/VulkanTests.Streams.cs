@@ -95,6 +95,34 @@ public partial class VulkanTests
         }
     }
 
+    [Requires("ISPCSHARP_VULKAN")]
+    public void CopyTracksBothDependenciesAndReplaysOnlyMatchingRanges()
+    {
+        using var gpu = GpuDevice.Create();
+        using var source = gpu.AllocateMapped<int>(8);
+        using var local = gpu.Allocate<int>(6);
+        using var result = gpu.AllocateMapped<int>(8);
+        using var list = gpu.CreateCommandList();
+        for (int n = 0; n < 6; n++)
+        {
+            int from = n % 3;
+            int[] data = [.. Enumerable.Range(n * 10, 8)];
+            data.CopyTo(gpu.MapStorage(source));
+            gpu.MapStorage(result).Fill(-1);
+            list.Copy(source, local, from, 2, 4);
+            list.Copy(local, result, 2, 1, 4);
+            list.Copy(source, local, 0, 0, 0);
+            _ = list.SubmitAndWait();
+            Assert.Equal([-1, data[from], data[from + 1], data[from + 2], data[from + 3], -1, -1, -1],
+                gpu.MapStorage(result).ToArray());
+        }
+
+        _ = Assert.Throws<ArgumentException>(() => list.Copy(source, source, 0, 1, 1));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => list.Copy(source, result, 0, 0, -1));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => list.Copy(source, result, 7, 0, 2));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => list.Copy(source, result, 0, 8, 1));
+    }
+
     private sealed class Indirect(GpuCommandList list, GpuBuffer<uint> counts) : IGpuDispatcher
     {
         public void Dispatch(GpuKernel kernel, int width, int height, ReadOnlySpan<uint> uniforms,
