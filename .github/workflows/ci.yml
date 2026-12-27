@@ -8,6 +8,15 @@ on:
   workflow_dispatch:
 
 jobs:
+  report-tests:
+    name: Check benchmark comparisons
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/scripts
+      - run: python3 -B -m unittest discover -s .github/scripts
+
   test:
     name: test (${{ matrix.label }})
     strategy:
@@ -36,13 +45,91 @@ jobs:
             10.0.x
             11.0.x
 
+      - name: Install software Vulkan and SPIR-V validator
+        if: matrix.label == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers spirv-tools
+
       - name: Test (Release)
+        env:
+          ISPCSHARP_VULKAN: ${{ matrix.label == 'linux-x64' && '1' || '0' }}
+          ISPCSHARP_SPIRV_VAL: ${{ matrix.label == 'linux-x64' && '1' || '0' }}
         run: dotnet test tests/IspcSharp.Tests/IspcSharp.Tests.csproj -c Release --nologo
 
       - name: Test (software fallback)
         run: dotnet test tests/IspcSharp.Tests/IspcSharp.Tests.csproj -c Release --nologo
         env:
           DOTNET_EnableHWIntrinsic: "0"
+
+      - name: Verify the packaged .NET 10 consumer on Mesa
+        if: matrix.label == 'linux-x64'
+        run: bash .github/scripts/pack.sh 2.0.0
+
+  gpu-test:
+    name: Test hardware Vulkan (Linux)
+    # A provisioned Linux GPU runner's label, not a standard Ubuntu image.
+    if: >-
+      ${{ vars.ISPCSHARP_GPU_RUNNER != '' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ vars.ISPCSHARP_GPU_RUNNER }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      ISPCSHARP_VULKAN: "1"
+      ISPCSHARP_REQUIRE_GPU: "1"
+      ISPCSHARP_SPIRV_VAL: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Install Vulkan loader and validator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 vulkan-tools spirv-tools
+          vulkaninfo --summary
+      - name: Check SPIR-V and run hardware parity tests
+        run: >-
+          dotnet test tests/IspcSharp.Tests -c Release --nologo
+          --filter "FullyQualifiedName~VulkanTests|FullyQualifiedName~GpuCoverageTests|FullyQualifiedName~GpuApiAuditTests"
+
+  gpu-benchmarks:
+    name: Benchmark hardware Vulkan (Linux)
+    needs: gpu-test
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+       contains(github.event.head_commit.message, '[benchmarks]'))
+    runs-on: ${{ vars.ISPCSHARP_GPU_RUNNER }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Install Vulkan loader
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1
+      - name: Compare SIMD, parallel SIMD and Vulkan on the same machine
+        run: bash .github/scripts/run_gpu_benchmarks.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-results-gpu
+          path: BenchmarkDotNet.Artifacts/gpu/
+          if-no-files-found: error
 
   benchmarks:
     name: benchmarks (${{ matrix.label }})
@@ -135,7 +222,10 @@ jobs:
 
   combine-benchmarks:
     name: Combine benchmark results
-    needs: benchmarks
+    needs: [benchmarks, gpu-benchmarks]
+    if: >-
+      ${{ !cancelled() && needs.benchmarks.result == 'success' &&
+          (vars.ISPCSHARP_GPU_RUNNER == '' || needs.gpu-benchmarks.result == 'success') }}
 
     runs-on: ubuntu-latest
 
@@ -157,12 +247,17 @@ jobs:
       # Same-run comparisons, charts and raw times.
       # Run it locally the same way against a folder of downloaded artifacts.
       - name: Build comparison report
+        env:
+          GPU_RESULTS: ${{ needs.gpu-benchmarks.result }}
         run: |
           for runner in linux-x64 windows-x64 macos-arm64-neon macos-x64-intel; do
             test -s "benchmark-results/benchmark-results-$runner/lookup-pairs.csv"
             test -s "benchmark-results/benchmark-results-$runner/revisions.txt"
             test -s "benchmark-results/benchmark-results-$runner/accelerators.txt"
           done
+          if [[ "$GPU_RESULTS" == success ]]; then
+            test -s benchmark-results/benchmark-results-gpu/revision.txt
+          fi
           python3 .github/scripts/benchmark_report.py benchmark-results benchmark-summary.md
 
       - name: Publish summary
@@ -172,7 +267,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: benchmark-report
-          path: benchmark-summary.md
+          path: |
+            benchmark-summary.md
+            benchmark-results/benchmark-results-gpu/*.txt
 
   update-benchmark-link:
     name: Update README benchmark link

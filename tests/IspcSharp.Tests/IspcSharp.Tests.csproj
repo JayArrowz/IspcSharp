@@ -2,12 +2,17 @@
 
   <PropertyGroup>
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
-    <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="GpuApi.tsv" LogicalName="GpuApi.tsv" />
+    <EmbeddedResource Include="*.cs" LogicalName="Audit.Tests.%(Filename).cs" />
+    <EmbeddedResource Include="../../benchmarks/IspcSharp.Benchmarks/*.cs" LogicalName="Audit.Benchmarks.%(Filename).cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
@@ -20,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../src/IspcSharp.Vulkan/IspcSharp.Vulkan.csproj" />
     <ProjectReference Include="..\..\src\IspcSharp.Generators\IspcSharp.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
     <ProjectReference Include="..\..\src\IspcSharp\IspcSharp.csproj" />
   </ItemGroup>

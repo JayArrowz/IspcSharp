@@ -321,7 +321,7 @@ public static partial class RegressionKernels
         }
     }
 
-    [Spmd(GenerateParallel = false)]
+    [Spmd(GenerateGpu = true, GenerateParallel = false)]
     public static void RoundAwayF(float[] a, float[] o, int n)
     {
         foreach (int i in Spmd.Range(n))
@@ -420,7 +420,7 @@ public static partial class RegressionKernels
         }
     }
 
-    [Spmd(GenerateParallel = false)]
+    [Spmd(GenerateGpu = true, GenerateParallel = false)]
     public static void PowD(double[] a, double[] b, double[] o, int n)
     {
         foreach (int i in Spmd.Range(n))

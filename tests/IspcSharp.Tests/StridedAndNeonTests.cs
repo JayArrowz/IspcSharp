@@ -34,7 +34,7 @@ public struct IntPair
 /// </summary>
 public static partial class StridedKernels
 {
-    [Spmd(GenerateParallel = false)]
+    [Spmd(GenerateParallel = false, GenerateGpu = true)]
     public static void SwapScale(Pair2[] pts, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -56,7 +56,7 @@ public static partial class StridedKernels
         }
     }
 
-    [Spmd(GenerateParallel = false)]
+    [Spmd(GenerateParallel = false, GenerateGpu = true)]
     public static void WholeStruct(Pair2[] src, Pair2[] dst, float k, int count)
     {
         foreach (int i in Spmd.Range(count))

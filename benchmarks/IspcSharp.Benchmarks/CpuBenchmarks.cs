@@ -7,21 +7,21 @@ namespace IspcSharp.Benchmarks;
 
 public static partial class CpuKernels
 {
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void HalfProduct(Half[] a, Half[] b, Half[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
             output[i] = a[i] * b[i];
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void BitCounts(int[] input, int[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
             output[i] = LaneBits.PopCount(input[i]);
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Mix(uint[] input, uint[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -35,9 +35,10 @@ public static partial class CpuKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Hinted(int[] limits, int[] output, int count)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             int x = 3;
@@ -45,11 +46,13 @@ public static partial class CpuKernels
                 x = (x * 31) ^ k;
             output[i] = x;
         }
+#pragma warning restore ISPC210
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Ordinary(int[] limits, int[] output, int count)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             int x = 3;
@@ -57,11 +60,13 @@ public static partial class CpuKernels
                 x = (x * 31) ^ k;
             output[i] = x;
         }
+#pragma warning restore ISPC210
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Unmask(float[] input, float[] output, int count)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             float x = input[i];
@@ -77,11 +82,13 @@ public static partial class CpuKernels
                 output[i] = x;
             }
         }
+#pragma warning restore ISPC210
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Mask(float[] input, float[] output, int count)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             float x = input[i];
@@ -93,6 +100,7 @@ public static partial class CpuKernels
                 output[i] = x;
             }
         }
+#pragma warning restore ISPC210
     }
 }
 

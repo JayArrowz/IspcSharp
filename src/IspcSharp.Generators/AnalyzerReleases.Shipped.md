@@ -1,3 +1,19 @@
+## Release 2.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|--------------------
+ISPC200 | IspcSharp | Error | Unsupported GPU kernel shape
+ISPC201 | IspcSharp | Error | Unsupported GPU parameter
+ISPC202 | IspcSharp | Error | Unsupported GPU operation
+ISPC203 | IspcSharp | Error | Unsupported GPU indexing
+ISPC204 | IspcSharp | Error | Missing Vulkan runtime
+ISPC205 | IspcSharp | Error | Potential GPU data race
+ISPC206 | IspcSharp | Error | CPU-only operation in GPU kernel
+ISPC210 | IspcSharp.Performance | Warning | Potential GPU divergence
+ISPC211 | IspcSharp.Performance | Warning | Potentially uncoalesced GPU reads
+
 ## Release 1.0
 
 ### New Rules

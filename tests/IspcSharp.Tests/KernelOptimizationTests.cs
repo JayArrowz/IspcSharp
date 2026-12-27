@@ -93,7 +93,7 @@ internal static partial class OptimizedKernels
             output[i] = a[i] > b[i] ? a[i] : b[i];
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static long Sum(byte[] a, int start, int end)
     {
         long sum = 17;

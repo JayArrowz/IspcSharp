@@ -12,9 +12,10 @@ namespace IspcSharp.Tests;
 /// </summary>
 public static partial class TestKernels
 {
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ClampScale(float[] input, float[] output, float scale, int count)
     {
+#pragma warning disable ISPC210 // Intentional divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             float x = input[i];
@@ -24,9 +25,10 @@ public static partial class TestKernels
                 x = 1f;
             output[i] = x * scale;
         }
+#pragma warning restore ISPC210
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SumOfSquares(float[] input, float[] result, int count)
     {
         float sum = 0f;
@@ -39,9 +41,10 @@ public static partial class TestKernels
         result[0] = sum;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void NewtonSqrt(float[] input, float[] output, int count)
     {
+#pragma warning disable ISPC210 // Intentional divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             float x = input[i];
@@ -56,6 +59,7 @@ public static partial class TestKernels
 
             output[i] = guess;
         }
+#pragma warning restore ISPC210
     }
 
     [Spmd]
@@ -147,7 +151,7 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ScatterKernel(float[] input, int[] indices, float[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -156,13 +160,15 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void GatherScatterRoundtrip(float[] table, int[] indices, float[] output, int count)
     {
+#pragma warning disable ISPC211 // Intentional GPU coverage of varying lanes.
         foreach (int i in Spmd.Range(count))
         {
             output[indices[i]] = table[indices[i]] + 1f;
         }
+#pragma warning restore ISPC211
     }
 
     [Spmd]
@@ -199,9 +205,10 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void UniformForContinue(float[] input, float[] output, int count)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             float x = input[i];
@@ -215,6 +222,7 @@ public static partial class TestKernels
 
             output[i] = sum;
         }
+#pragma warning restore ISPC210
     }
 
     [Spmd]
@@ -354,7 +362,7 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MinReduce(float[] input, float[] result, int count)
     {
         float mn = float.MaxValue;
@@ -390,7 +398,7 @@ public static partial class TestKernels
         result[0] = mx;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void SumAndMin(float[] input, float[] result, int count)
     {
         float sum = 0f;
@@ -451,7 +459,7 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void DoubleTonemap(double[] input, double[] output, double exposure, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -474,7 +482,7 @@ public static partial class TestKernels
         result[0] = sum;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Scale2D(float[] input, float[] output, float scale, int width, int height)
     {
         foreach (var (x, y) in Spmd.Range2D(width, height))
@@ -522,9 +530,10 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MandelbrotIters(int[] iters, float minX, float minY, float dx, float dy, int maxIter, int width, int height)
     {
+#pragma warning disable ISPC210 // Intentional divergent GPU control flow.
         foreach (var (x, y) in Spmd.Range2D(width, height))
         {
             float cx = minX + (x * dx);
@@ -542,6 +551,7 @@ public static partial class TestKernels
 
             iters[(y * width) + x] = i;
         }
+#pragma warning restore ISPC210
     }
 
     [Spmd]
@@ -553,7 +563,7 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void TiledSum(float[] input, float[] result, int width, int height)
     {
         float sum = 0f;
@@ -565,7 +575,7 @@ public static partial class TestKernels
         result[0] = sum;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static float SumReturn(float[] input, int count)
     {
         float sum = 0f;
@@ -577,7 +587,7 @@ public static partial class TestKernels
         return sum;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static int MaxReturn(int[] input, int count)
     {
         int mx = int.MinValue;
@@ -589,7 +599,7 @@ public static partial class TestKernels
         return mx;
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void IntDivMod(int[] a, int[] b, int[] q, int[] r, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -620,7 +630,7 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void DoubleMath(double[] input, double[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -640,7 +650,7 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void DoubleScatter(double[] values, double[] indices, double[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -671,7 +681,7 @@ public static partial class TestKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static double PreciseSum(float[] input, int count)
     {
         double sum = 0d;
@@ -696,19 +706,22 @@ public static partial class TestKernels
     }
 
     // Non-affine index local (stride 2) must still work, via gather.
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void StridedIndexed(float[] input, float[] output, int count)
     {
+#pragma warning disable ISPC211 // Exercise non-contiguous GPU reads.
         foreach (int i in Spmd.Range(count))
         {
             int s = i * 2;       // stride 2 → not contiguous → gather
             output[i] = input[s];
         }
+#pragma warning restore ISPC211
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ReturnInLoop(float[] input, float[] output, int count)
     {
+#pragma warning disable ISPC210 // Exercise divergent GPU control flow.
         foreach (int i in Spmd.Range(count))
         {
             float x = input[i];
@@ -724,6 +737,7 @@ public static partial class TestKernels
 
             output[i] = acc;
         }
+#pragma warning restore ISPC210
     }
 }
 

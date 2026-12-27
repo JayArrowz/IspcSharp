@@ -6,7 +6,8 @@ Usage:  benchmark_report.py <results-root> <output.md>
 <results-root> holds one directory per runner (benchmark-results-<label>/), each containing the
 BenchmarkDotNet "*-report-github.md" files that runner produced. Optionally include
 previous/ with another checkout measured in the same job, and revisions.txt with the
-previous and current commit IDs.
+previous and current commit IDs. The optional benchmark-results-gpu/ directory
+contains same-run Vulkan comparisons from run_gpu_benchmarks.sh.
 
 The report leads with *speedup over the suite baseline measured on the same runner in the same
 job*. That ratio is the number that survives a change of runner: hosted runners differ by 2x or
@@ -26,6 +27,8 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import gpu_report
 
 # Match [Benchmark(Baseline = true)] in the feature benchmarks.
 BASELINES = {
@@ -204,6 +207,8 @@ def parse_report(path: Path, runner: Runner) -> None:
 def load(root: Path) -> list[Runner]:
     runners = []
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        if d.name == "benchmark-results-gpu":
+            continue
         runner = Runner(d.name.replace("benchmark-results-", ""))
         capabilities = d / "accelerators.txt"
         if capabilities.exists():
@@ -616,7 +621,11 @@ def main(argv: list[str]) -> int:
         print(f"No BenchmarkDotNet reports found under {argv[1]}", file=sys.stderr)
         Path(argv[2]).write_text("# IspcSharp benchmark report\n\nNo benchmark results were produced.\n", encoding="utf-8")
         return 1
-    Path(argv[2]).write_text(build(runners), encoding="utf-8")
+    summary = build(runners)
+    gpu = Path(argv[1]) / "benchmark-results-gpu"
+    if gpu.is_dir():
+        summary += "\n" + gpu_report.build(gpu, runners[0].revision)
+    Path(argv[2]).write_text(summary, encoding="utf-8")
     print(f"Wrote {argv[2]}: {len(runners)} runner(s), {len({k for r in runners for k in r.results})} kernel configuration(s)")
     return 0
 

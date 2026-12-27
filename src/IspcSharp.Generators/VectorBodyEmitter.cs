@@ -622,7 +622,7 @@ internal sealed class VectorBodyEmitter
             // (or Max, or with the args swapped); vectorize the non-accumulator argument.
             if (op != "=" ||
                 asg.Right is not InvocationExpressionSyntax minMaxCall ||
-                !SpmdGenerator.IsMinMaxSelfCall(minMaxCall, rname, out var callOp) ||
+                !KernelIr.IsMinMaxSelfCall(minMaxCall, rname, out var callOp) ||
                 callOp != rinfo.Op)
             {
                 throw new UnsupportedConstructException(
@@ -2909,81 +2909,10 @@ internal sealed class VectorBodyEmitter
         return true;
     }
 
-    /// <summary>
-    /// Classify an index expression as affine-in-lane with unit stride: exactly one additive
-    /// term is the loop variable or an affine-in-lane local, and every other term is uniform.
-    /// Yields the uniform base offset ("0" when there is none). Used for both contiguous
-    /// buffer access and to propagate affine-ness through 'int odd = even + half'.
-    /// </summary>
     private bool TryClassifyAffine(ExpressionSyntax e, out string offset)
     {
         offset = "0";
-        if (_compact)
-            return false;
-        var terms = new List<(ExpressionSyntax Expr, bool Negative)>();
-        FlattenAdditive(e, terms, negative: false);
-
-        var uniformParts = new List<string>();
-        int unitStride = 0;
-        foreach (var (t, negative) in terms)
-        {
-            var tt = Unparen(t);
-            if (tt is IdentifierNameSyntax lv && lv.Identifier.Text == _loopVar)
-            {
-                if (negative)
-                    return false;   // 'u - i' walks backwards: stride -1, not a contiguous gang
-                unitStride++;
-                continue;
-            }
-
-            if (tt is IdentifierNameSyntax al && _affineOffset.TryGetValue(al.Identifier.Text, out string? innerOff))
-            {
-                if (negative)
-                    return false;
-                unitStride++;
-                if (innerOff != "0")
-                    uniformParts.Add(innerOff.Contains(' ') ? $"({innerOff})" : innerOff);
-                continue;
-            }
-
-            if (IsUniformExpression(tt))
-            {
-                // A subtracted uniform term ('i - 1', 'i - half') is just a negative offset.
-                // Anything but a simple operand is parenthesized so joining the terms with '+'
-                // can't regroup it ('i + k + (a << 1)' must not become 'k + a << 1').
-                bool simple = tt is IdentifierNameSyntax or LiteralExpressionSyntax or MemberAccessExpressionSyntax
-                    or InvocationExpressionSyntax or ElementAccessExpressionSyntax;
-                string part = simple ? tt.ToString() : $"({tt})";
-                uniformParts.Add(negative ? $"-{part}" : part);
-                continue;
-            }
-
-            return false;   // a lane-varying term that isn't unit-stride → not contiguous
-        }
-
-        if (unitStride != 1)
-            return false;
-
-        offset = uniformParts.Count == 0 ? "0" : string.Join(" + ", uniformParts);
-        return true;
-    }
-
-    /// <summary>
-    /// Split an index expression into its signed additive terms: 'i + a - (b - c)' yields
-    /// +i, +a, -b, +c.
-    /// </summary>
-    private static void FlattenAdditive(ExpressionSyntax e, List<(ExpressionSyntax Expr, bool Negative)> terms, bool negative)
-    {
-        e = Unparen(e);
-        if (e is BinaryExpressionSyntax { OperatorToken.Text: "+" or "-" } b)
-        {
-            FlattenAdditive(b.Left, terms, negative);
-            FlattenAdditive(b.Right, terms, b.OperatorToken.Text == "-" ? !negative : negative);
-        }
-        else
-        {
-            terms.Add((e, negative));
-        }
+        return !_compact && KernelIr.TryClassifyAffine(e, _loopVar, _affineOffset, IsUniformExpression, out offset);
     }
 
     private static ExpressionSyntax Unparen(ExpressionSyntax e)

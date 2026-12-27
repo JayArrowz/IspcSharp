@@ -17,7 +17,7 @@ public static partial class LongKernels
     /// <param name="output"></param>
     /// <param name="factor"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Scale(long[] input, long[] output, long factor, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -106,14 +106,16 @@ public static partial class LongKernels
     /// <param name="indices"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void GatherIndexed(long[] table, long[] indices, long[] output, int count)
     {
+#pragma warning disable ISPC211 // Exercise non-contiguous GPU reads.
         foreach (int i in Spmd.Range(count))
         {
             long j = indices[i];
             output[i] = table[j] * 2;
         }
+#pragma warning restore ISPC211
     }
 
     /// <summary>
@@ -123,7 +125,7 @@ public static partial class LongKernels
     /// <param name="indices"></param>
     /// <param name="output"></param>
     /// <param name="count"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ScatterIndexed(long[] values, long[] indices, long[] output, int count)
     {
         foreach (int i in Spmd.Range(count))
@@ -144,7 +146,7 @@ public static partial class LongKernels
     /// <param name="input"></param>
     /// <param name="count"></param>
     /// <returns></returns>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static long WideSum(int[] input, int count)
     {
         long sum = 0;

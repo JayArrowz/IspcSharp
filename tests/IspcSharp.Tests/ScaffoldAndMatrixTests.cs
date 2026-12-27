@@ -19,7 +19,7 @@ public static partial class ScaffoldKernels
     /// <param name="n"></param>
     /// <param name="m"></param>
     /// <param name="p"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MatMulF(float[,] a, float[,] b, float[,] c, int n, int m, int p)
     {
         for (int row = 0; row < n; row++)
@@ -37,7 +37,7 @@ public static partial class ScaffoldKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MatMulI(int[,] a, int[,] b, int[,] c, int n, int m, int p)
     {
         for (int row = 0; row < n; row++)
@@ -55,7 +55,7 @@ public static partial class ScaffoldKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MatMulD(double[,] a, double[,] b, double[,] c, int n, int m, int p)
     {
         for (int row = 0; row < n; row++)
@@ -82,7 +82,7 @@ public static partial class ScaffoldKernels
     /// <param name="n"></param>
     /// <param name="m"></param>
     /// <param name="p"></param>
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MatMulT(float[,] a, float[,] bT, float[,] c, int n, int m, int p)
     {
         for (int row = 0; row < n; row++)
@@ -100,7 +100,7 @@ public static partial class ScaffoldKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void AddRowBias(float[,] input, float[] bias, float[,] output, int rows, int cols)
     {
         for (int r = 0; r < rows; r++)
@@ -112,7 +112,7 @@ public static partial class ScaffoldKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void ScaleBlocks(float[] data, float[] scales, int blocks, int blockSize)
     {
         for (int bi = 0; bi < blocks; bi++)
@@ -126,7 +126,7 @@ public static partial class ScaffoldKernels
         }
     }
 
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void Fft(float[] real, float[] imag, int n)
     {
         // Bit reversal (all uniform, passes through as scalar C#).

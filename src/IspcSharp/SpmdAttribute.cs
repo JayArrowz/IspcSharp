@@ -4,13 +4,20 @@ namespace IspcSharp;
 
 /// <summary>
 /// Marks a method for SPMD vectorization by the IspcSharp.Generators source generator.
-/// The method body must be a single <c>foreach (var i in Spmd.Range(n)) { ... }</c> loop
-/// using the supported C# subset (see README). A vectorized companion method named
+/// Use a <c>Spmd.Range</c> loop or an inline <c>Spmd.Foreach</c> driver
+/// with the supported C# subset (see README). A vectorized companion method named
 /// <c>{Name}_Simd</c> is generated in the same partial class.
 /// </summary>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
 public sealed class SpmdAttribute : Attribute
 {
+    /// <summary>Also emit a Vulkan compute companion for a supported independent loop.</summary>
+    public bool GenerateGpu { get; set; }
+
+    /// <summary>Logical width of manual GPU gangs. Zero preserves the host SIMD
+    /// width. Choose 4, 8, 16 or 32 to change lane-dependent results explicitly.</summary>
+    public int GpuLaneCount { get; set; }
+
     /// <summary>
     /// Also generate a {Name}_ParallelSimd variant that splits across cores.
     /// </summary>

@@ -57,12 +57,20 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             transform: static (ctx, _) => FunctionInfo.From((MethodDeclarationSyntax)ctx.TargetNode, ctx.SemanticModel))
             .WithTrackingName("SpmdFunctions");
 
+        Spirv.GpuGenerator.RegisterAlgorithms(context);
+
         // [Spmd] kernels.
-        var kernels = context.SyntaxProvider.ForAttributeWithMetadataName(
+        var lowered = context.SyntaxProvider.ForAttributeWithMetadataName(
             AttributeFullName,
             predicate: static (node, _) => node is MethodDeclarationSyntax,
-            transform: static (ctx, _) => KernelInfo.From((MethodDeclarationSyntax)ctx.TargetNode, ctx.SemanticModel))
-            .WithTrackingName("SpmdKernels");
+            transform: static (ctx, _) => LowerKernel(ctx))
+            .Where(static item => item != null)
+            .Select(static (item, _) => item!);
+        var kernels = lowered.Select(static (item, _) => item.Kernel).WithTrackingName("SpmdKernels");
+        var shaders = lowered.Select(static (item, _) => item.Gpu)
+            .Where(static gpu => gpu != null)
+            .WithTrackingName("SpmdGpuKernels");
+        context.RegisterSourceOutput(shaders, static (spc, gpu) => spc.AddSource(gpu!.Hint, gpu.Code));
 
         var structTable = structs.Collect()
             .Select(static (arr, _) => new EquatableReadOnlyList<StructInfo>(
@@ -128,6 +136,29 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 // Reported (with a real location) by SpmdDiagnosticsAnalyzer.
             }
         });
+    }
+
+    private sealed record LoweredKernel(KernelInfo Kernel, Spirv.GpuGenerator.Output? Gpu);
+
+    // Bind once per kernel. Only value-equatable IR and generated text survive
+    // this transform, never an IOperation, syntax tree or compilation.
+    private static LoweredKernel? LowerKernel(GeneratorAttributeSyntaxContext context)
+    {
+        var method = (MethodDeclarationSyntax)context.TargetNode;
+        try
+        {
+            var ir = KernelIr.Lower(method, context.SemanticModel);
+            var info = KernelInfo.From(method, context.SemanticModel, ir?.Plan);
+            var gpu = Spirv.GpuGenerator.Enabled(context.Attributes[0])
+                ? Spirv.GpuGenerator.Compile(method, (IMethodSymbol)context.TargetSymbol, context.SemanticModel, null, ir)
+                : null;
+            return new(info, gpu);
+        }
+        catch (UnsupportedConstructException)
+        {
+            // The diagnostics analyzer reports the location on the source tree.
+            return null;
+        }
     }
 
     /// <summary>
@@ -251,49 +282,14 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             return null;
         }
 
+        if (kernel.Plan?.Manual is { } manual)
+            return manual.CpuSource;
+
         var paramInfos = new List<ParamInfo>();
         foreach (var p in method.ParameterList.Parameters)
         {
             string t = p.Type?.ToString().Replace(" ", "") ?? "";
-            var kind = t switch
-            {
-                "float[]" => ParamKind.FloatArray,
-                "Span<float>" or "System.Span<float>" => ParamKind.FloatSpan,
-                "ReadOnlySpan<float>" or "System.ReadOnlySpan<float>" => ParamKind.FloatReadOnlySpan,
-                "int[]" => ParamKind.IntArray,
-                "Span<int>" or "System.Span<int>" => ParamKind.IntSpan,
-                "ReadOnlySpan<int>" or "System.ReadOnlySpan<int>" => ParamKind.IntReadOnlySpan,
-                "double[]" => ParamKind.DoubleArray,
-                "Span<double>" or "System.Span<double>" => ParamKind.DoubleSpan,
-                "ReadOnlySpan<double>" or "System.ReadOnlySpan<double>" => ParamKind.DoubleReadOnlySpan,
-                "long[]" => ParamKind.LongArray,
-                "Span<long>" or "System.Span<long>" => ParamKind.LongSpan,
-                "ReadOnlySpan<long>" or "System.ReadOnlySpan<long>" => ParamKind.LongReadOnlySpan,
-                "Half[]" or "System.Half[]" => ParamKind.HalfArray,
-                "Span<Half>" or "System.Span<Half>" or "Span<System.Half>" or "System.Span<System.Half>" => ParamKind.HalfSpan,
-                "ReadOnlySpan<Half>" or "System.ReadOnlySpan<Half>" or "ReadOnlySpan<System.Half>" or "System.ReadOnlySpan<System.Half>" => ParamKind.HalfReadOnlySpan,
-                "uint[]" or "ulong[]" or "ushort[]" => ParamKind.UnsignedArray,
-                "Span<uint>" or "System.Span<uint>" or "Span<ulong>" or "System.Span<ulong>" or "Span<ushort>" or "System.Span<ushort>" => ParamKind.UnsignedSpan,
-                "ReadOnlySpan<uint>" or "System.ReadOnlySpan<uint>" or "ReadOnlySpan<ulong>" or "System.ReadOnlySpan<ulong>" or "ReadOnlySpan<ushort>" or "System.ReadOnlySpan<ushort>" => ParamKind.UnsignedReadOnlySpan,
-                "uint" or "ushort" or "ulong" => ParamKind.UniformUnsigned,
-                "byte[]" => ParamKind.ByteArray,
-                "Span<byte>" or "System.Span<byte>" => ParamKind.ByteSpan,
-                "ReadOnlySpan<byte>" or "System.ReadOnlySpan<byte>" => ParamKind.ByteReadOnlySpan,
-                "short[]" => ParamKind.ShortArray,
-                "Span<short>" or "System.Span<short>" => ParamKind.ShortSpan,
-                "ReadOnlySpan<short>" or "System.ReadOnlySpan<short>" => ParamKind.ShortReadOnlySpan,
-                "float[,]" => ParamKind.FloatArray2D,
-                "int[,]" => ParamKind.IntArray2D,
-                "double[,]" => ParamKind.DoubleArray2D,
-                "long[,]" => ParamKind.LongArray2D,
-                "float" => ParamKind.UniformFloat,
-                "int" => ParamKind.UniformInt,
-                "double" => ParamKind.UniformDouble,
-                "long" => ParamKind.UniformLong,
-                "byte" => ParamKind.UniformByte,
-                "short" => ParamKind.UniformShort,
-                _ => ParamKind.Unsupported,
-            };
+            var kind = kernel.Plan?.Parameters[paramInfos.Count].PKind ?? KernelIr.Classify(t);
             // Blittable [SpmdStruct] buffer: 'S[]' where S has a uniform field type (flat SoA view).
             string? structElem = null;
             if (kind == ParamKind.Unsupported && t.EndsWith("[]") &&
@@ -348,103 +344,17 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             return null;
         }
 
-        // Find the single Spmd.Range* loop, it may be nested inside uniform control flow
-        // (a for/while/if scaffold), as in FFT stages or a matmul's row/col loops.
-        var spmdForeaches = method.Body.DescendantNodes().OfType<CommonForEachStatementSyntax>()
-            .Where(f => f.Expression is InvocationExpressionSyntax inv && IsSpmdRangeCallee(inv))
-            .ToList();
-        if (spmdForeaches.Count == 0)
+        var ir = kernel.Plan?.Project(method);
+        if (ir == null)
         {
             report(Diagnostic.Create(Descriptors.BadShape, location, name));
             return null;
         }
 
-        if (spmdForeaches.Count > 1)
-        {
-            throw new UnsupportedConstructException(
-                "more than one Spmd.Range loop in a kernel (split into separate [Spmd] methods)",
-                spmdForeaches[1].GetLocation());
-        }
-
-        var fe = spmdForeaches[0];
-        var rangeCall = (InvocationExpressionSyntax)fe.Expression;
-
-        // Simple shape: foreach at the method-body top level, preceded only by local decls.
-        // Anything else (foreach nested in for/while/if) is the "scaffold" shape.
-        bool simpleShape = fe.Parent == method.Body &&
-            method.Body.Statements.TakeWhile(s => s != fe).All(s => s is LocalDeclarationStatementSyntax);
-
-        var pre = new List<LocalDeclarationStatementSyntax>();
-        var post = new List<StatementSyntax>();
-        if (simpleShape)
-        {
-            bool seenFe = false;
-            foreach (var st in method.Body.Statements)
-            {
-                if (st == fe)
-                {
-                    seenFe = true;
-                    continue;
-                }
-
-                if (!seenFe)
-                    pre.Add((LocalDeclarationStatementSyntax)st);
-                else
-                    post.Add(st);
-            }
-        }
-
-        string rangeCallee = rangeCall.Expression.ToString().Replace(" ", "");
-        string loopVar, rowVar = "", startExpr = "0", endExpr = "", widthExpr = "", heightExpr = "";
-        string tileWExpr = "64", tileHExpr = "64";
-        bool is2D, isTiled = false;
-        bool compact = rangeCallee is "Spmd.Range2DCompact" or "IspcSharp.Spmd.Range2DCompact";
-
-        if (fe is ForEachStatementSyntax fe1 &&
-            rangeCallee is "Spmd.Range" or "IspcSharp.Spmd.Range" &&
-            rangeCall.ArgumentList.Arguments.Count is 1 or 2)
-        {
-            is2D = false;
-            loopVar = fe1.Identifier.Text;
-            startExpr = rangeCall.ArgumentList.Arguments.Count == 2
-                ? rangeCall.ArgumentList.Arguments[0].ToString() : "0";
-            endExpr = rangeCall.ArgumentList.Arguments.Count == 2
-                ? rangeCall.ArgumentList.Arguments[1].ToString()
-                : rangeCall.ArgumentList.Arguments[0].ToString();
-        }
-        else if (fe is ForEachVariableStatementSyntax fe2 &&
-                 (((compact || rangeCallee is "Spmd.Range2D" or "IspcSharp.Spmd.Range2D") &&
-                  rangeCall.ArgumentList.Arguments.Count == 2)
-                  ||
-                  (rangeCallee is "Spmd.Range2DTiled" or "IspcSharp.Spmd.Range2DTiled" &&
-                  rangeCall.ArgumentList.Arguments.Count is 2 or 4)) &&
-                 fe2.Variable is DeclarationExpressionSyntax
-                 {
-                     Designation: ParenthesizedVariableDesignationSyntax { Variables.Count: 2 } pvd
-                 } &&
-                 pvd.Variables[0] is SingleVariableDesignationSyntax xd &&
-                 pvd.Variables[1] is SingleVariableDesignationSyntax yd)
-        {
-            // foreach (var (x, y) in Spmd.Range2D[Tiled](width, height[, tileW, tileH])):
-            // x is the gang (lane) variable along rows; y is a uniform row index.
-            is2D = true;
-            isTiled = rangeCallee.EndsWith("Tiled");
-            loopVar = xd.Identifier.Text;
-            rowVar = yd.Identifier.Text;
-            widthExpr = rangeCall.ArgumentList.Arguments[0].ToString();
-            heightExpr = rangeCall.ArgumentList.Arguments[1].ToString();
-            if (rangeCall.ArgumentList.Arguments.Count == 4)
-            {
-                tileWExpr = rangeCall.ArgumentList.Arguments[2].ToString();
-                tileHExpr = rangeCall.ArgumentList.Arguments[3].ToString();
-            }
-        }
-        else
-        {
-            report(Diagnostic.Create(Descriptors.BadShape, location, name));
-            return null;
-        }
-
+        var (_, _, loopVar, rowVar, startExpr, endExpr, widthExpr, heightExpr, tileWExpr, tileHExpr,
+            is2D, isTiled, compact, simpleShape, pre, post, _) = ir;
+        var fe = ir.Loop;
+        var body = ir.Body;
         string returnType = method.ReturnType.ToString();
         // A [SpmdStruct] return is built after the loop from reduced scalar accumulators
         // (e.g. 'return new Stats { Sum = sum, Min = mn };'), the trailing statements run as
@@ -455,8 +365,6 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             throw new UnsupportedConstructException(
                 $"return type '{returnType}' (supported: void, float, int, double, long, or a [SpmdStruct])", location);
         }
-
-        var body = fe.Statement is BlockSyntax b ? b.Statements : SyntaxFactory.SingletonList(fe.Statement);
 
         // The scaffold shape only wraps a 1-D Spmd.Range loop (2-D foreach must be top level).
         if (!simpleShape && is2D)
@@ -486,41 +394,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 location);
         }
 
-        // In-scope uniform locals + candidate reduction accumulators. Simple shape: the
-        // pre-loop local declarations. Scaffold shape: every local/for-variable declared
-        // outside the foreach body (loop counters, lengths, accumulators declared before it).
-        var preLocals = new Dictionary<string, Kind>();
-        if (simpleShape)
-        {
-            foreach (var d in pre)
-            {
-                string t = d.Declaration.Type.ToString();
-                var k = t switch
-                {
-                    "float" => Kind.F,
-                    "int" => Kind.I,
-                    "double" => Kind.D,
-                    "long" => Kind.L,
-                    "byte" or "sbyte" or "short" or "ushort" => Kind.I,
-                    _ => throw new UnsupportedConstructException($"pre-loop local of type '{t}' (only float/int/double/long/byte/short)", d.GetLocation()),
-                };
-                foreach (var v in d.Declaration.Variables)
-                    preLocals[v.Identifier.Text] = k;
-            }
-        }
-        else
-        {
-            foreach (var kv in CollectScaffoldUniforms(fe, method.Body))
-                preLocals[kv.Key] = kv.Value;
-        }
-
-        // The 2D row variable is a uniform int inside the body.
-        if (is2D)
-            preLocals[rowVar] = Kind.I;
-
-        var reductions = FindReductions(body, preLocals);
-        if (is2D)
-            _ = reductions.RemoveAll(r => r.Name == rowVar);
+        var preLocals = ir.Plan.Locals.ToDictionary(kv => kv.Key, kv => kv.Value);
+        var reductions = ir.Plan.Reductions.ToList();
         if (doubleMode && reductions.Any(r => r.LaneKind != Kind.D))
         {
             throw new UnsupportedConstructException(
@@ -567,7 +442,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             }
         }
 
-        var filter = simpleShape && !is2D ? PackedFilter.Match(body, paramInfos, pre) : null;
+        var filter = ir.Filter;
         var constants = NameQualifyRewriter.BuildMap(kernel.Consts);
         VectorBodyEmitter MakeEmitter(ContiguousLoop? plan = null, string? cursor = null)
             => new(loopVar, paramInfos, uniformPreLocals, preLocals, reductions, doubleMode, longMode,
@@ -1092,7 +967,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
     {
         if (reductions.Count != 1 || reductions[0] is not { LaneKind: Kind.F, Op: ReduceOp.Max or ReduceOp.Min } reduction ||
             statement is not ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax assignment } ||
-            assignment.Right is not InvocationExpressionSyntax call || !IsMinMaxSelfCall(call, reduction.Name, out _))
+            assignment.Right is not InvocationExpressionSyntax call || !KernelIr.IsMinMaxSelfCall(call, reduction.Name, out _))
         {
             return null;
         }
@@ -2048,114 +1923,6 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         _ => $"            {r.Name} += __part_{r.Name}[__c];",
     };
 
-    /// <summary>
-    /// A reduction is a pre-loop local that appears in the loop body ONLY as
-    /// 'name += expr;' (reduce_add), 'name = Math.Min(name, expr);' (reduce_min),
-    /// or 'name = Math.Max(name, expr);' (reduce_max), one operator per variable.
-    /// </summary>
-    private static List<ReductionInfo> FindReductions(SyntaxList<StatementSyntax> body, Dictionary<string, Kind> preLocals)
-    {
-        var result = new List<ReductionInfo>();
-        foreach (var kv in preLocals)
-        {
-            ReduceOp? op = null;
-            bool mixedOps = false, otherUse = false;
-
-            void Record(ReduceOp seen)
-            {
-                if (op is { } prev && prev != seen)
-                    mixedOps = true;
-                op = seen;
-            }
-
-            foreach (var st in body)
-            {
-                foreach (var node in st.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-                                       .Where(id => id.Identifier.Text == kv.Key))
-                {
-                    if (node.Parent is AssignmentExpressionSyntax a && a.Left == node)
-                    {
-                        if (a.OperatorToken.Text == "+=")
-                        {
-                            Record(ReduceOp.Add);
-                            continue;
-                        }
-
-                        if (a.OperatorToken.Text == "=" &&
-                            IsMinMaxSelfCall(a.Right, kv.Key, out var mm))
-                        {
-                            Record(mm);
-                            continue;
-                        }
-
-                        otherUse = true;
-                    }
-                    // The accumulator occurrence inside its own Min/Max call
-                    // ('name = Math.Min(>name<, expr)') is part of the accumulation.
-                    else if (!IsAccumulatorArgOfMinMaxSelfAssign(node, kv.Key))
-                    {
-                        otherUse = true;
-                    }
-                }
-            }
-
-            if (mixedOps)
-            {
-                throw new UnsupportedConstructException(
-                    $"reduction variable '{kv.Key}' mixes accumulation operators (use only one of '+=', 'Math.Min', 'Math.Max')");
-            }
-
-            if (op != null && otherUse)
-            {
-                throw new UnsupportedConstructException(
-                    $"reduction variable '{kv.Key}' is also read inside the loop (accumulators may only appear as '{kv.Key} += ...', '{kv.Key} = Math.Min({kv.Key}, ...)', or '{kv.Key} = Math.Max({kv.Key}, ...)')");
-            }
-
-            if (op is { } found)
-                result.Add(new ReductionInfo { Name = kv.Key, LaneKind = kv.Value, Op = found });
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Matches 'Math.Min(name, expr)' / 'Math.Max(expr, name)' (Math or MathF, exactly one arg is the bare accumulator).
-    /// </summary>
-    internal static bool IsMinMaxSelfCall(ExpressionSyntax rhs, string name, out ReduceOp op)
-    {
-        op = ReduceOp.Add;
-        if (rhs is not InvocationExpressionSyntax inv ||
-            inv.ArgumentList.Arguments.Count != 2)
-        {
-            return false;
-        }
-
-        switch (inv.Expression.ToString().Replace(" ", ""))
-        {
-            case "Math.Min" or "MathF.Min":
-                op = ReduceOp.Min;
-                break;
-            case "Math.Max" or "MathF.Max":
-                op = ReduceOp.Max;
-                break;
-            default:
-                return false;
-        }
-
-        int selfArgs = inv.ArgumentList.Arguments.Count(arg =>
-            arg.Expression is IdentifierNameSyntax id && id.Identifier.Text == name);
-        return selfArgs == 1;
-    }
-
-    private static bool IsAccumulatorArgOfMinMaxSelfAssign(IdentifierNameSyntax node, string name)
-    {
-        return node.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax inv } } &&
-               inv.Parent is AssignmentExpressionSyntax asg &&
-               asg.OperatorToken.Text == "=" &&
-               asg.Left is IdentifierNameSyntax lhs && lhs.Identifier.Text == name &&
-               IsMinMaxSelfCall(inv, name, out _);
-    }
-
     private static bool WantsParallel(MethodDeclarationSyntax method)
     {
         foreach (var list in method.AttributeLists)
@@ -2261,46 +2028,6 @@ public sealed class SpmdGenerator : IIncrementalGenerator
     {
         var rewriter = new IdentifierRenameRewriter([.. names], prefix);
         return SyntaxFactory.List(statements.Select(s => (StatementSyntax)rewriter.Visit(s)));
-    }
-
-    private static bool IsSpmdRangeCallee(InvocationExpressionSyntax inv)
-    {
-        string c = inv.Expression.ToString().Replace(" ", "");
-        return c is "Spmd.Range" or "IspcSharp.Spmd.Range"
-            or "Spmd.Range2D" or "IspcSharp.Spmd.Range2D"
-            or "Spmd.Range2DCompact" or "IspcSharp.Spmd.Range2DCompact"
-            or "Spmd.Range2DTiled" or "IspcSharp.Spmd.Range2DTiled";
-    }
-
-    /// <summary>
-    /// Every uniform local / for-loop variable declared OUTSIDE the foreach body: loop
-    /// counters, lengths (e.g. 'int n = a.Length'), and reduction accumulators declared
-    /// just before the loop. These become the foreach's visible uniforms.
-    /// </summary>
-    private static Dictionary<string, Kind> CollectScaffoldUniforms(CommonForEachStatementSyntax fe, BlockSyntax methodBody)
-    {
-        var result = new Dictionary<string, Kind>();
-        var feBody = fe.Statement;
-        foreach (var vd in methodBody.DescendantNodes().OfType<VariableDeclaratorSyntax>())
-        {
-            if (feBody.Span.Contains(vd.Span))
-                continue;             // declared inside the loop body
-            if (vd.Parent is not VariableDeclarationSyntax decl)
-                continue;
-            Kind? k = decl.Type.ToString() switch
-            {
-                "int" => Kind.I,
-                "float" => Kind.F,
-                "double" => Kind.D,
-                "long" => Kind.L,
-                "byte" or "sbyte" or "short" or "ushort" => Kind.I,
-                _ => null,
-            };
-            if (k is { } kind)
-                result[vd.Identifier.Text] = kind;
-        }
-
-        return result;
     }
 
     /// <summary>

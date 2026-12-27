@@ -7,7 +7,7 @@ namespace IspcSharp.Benchmarks;
 
 public static partial class FloatStreams
 {
-    [Spmd]
+    [Spmd(GenerateGpu = true)]
     public static void MultiplyAdd(float[] a, float gain, float[] b, float[] dst, int count)
     {
         foreach (int i in Spmd.Range(count))
