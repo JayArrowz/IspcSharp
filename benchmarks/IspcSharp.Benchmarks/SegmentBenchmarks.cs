@@ -10,7 +10,8 @@ internal static class SegmentBenchmarks
 {
     private static double Median(Action action)
     {
-        for (int i = 0; i < 30; i++) action();
+        for (int i = 0; i < 30; i++)
+            action();
         double[] samples = new double[101];
         for (int i = 0; i < samples.Length; i++)
         {
@@ -18,6 +19,7 @@ internal static class SegmentBenchmarks
             action();
             samples[i] = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
         }
+
         Array.Sort(samples);
         return samples[50];
     }
@@ -47,7 +49,8 @@ internal static class SegmentBenchmarks
             double cpu = Median(scalar);
             double device = Median(() => { enqueue(); _ = batch.SubmitAndWait(); });
             var actual = name == "Pack" ? Array.ConvertAll(packed.Words.Download(), x => (int)x) : output.Download();
-            if (!counts.Download().SequenceEqual(sizes)) throw new InvalidOperationException(name);
+            if (!counts.Download().SequenceEqual(sizes))
+                throw new InvalidOperationException(name);
             for (int row = 0; row < rows; row++)
             {
                 int start = row * (name == "Top8" ? k : length);
@@ -55,6 +58,7 @@ internal static class SegmentBenchmarks
                 if (!result.AsSpan(start, count).SequenceEqual(actual.AsSpan(start, count)))
                     throw new InvalidOperationException(name);
             }
+
             Console.WriteLine(FormattableString.Invariant($"{name},{rows},{length},{cpu:F2},{device:F2}"));
         }
 
@@ -63,8 +67,9 @@ internal static class SegmentBenchmarks
             for (int row = 0; row < rows; row++)
             {
                 int sum = 0;
-                for (int i = offsets[row]; i < offsets[row+1]; i++) result[i] = sum = unchecked(sum + data[i]);
-                sizes[row] = offsets[row+1] - offsets[row];
+                for (int i = offsets[row]; i < offsets[row + 1]; i++)
+                    result[i] = sum = unchecked(sum + data[i]);
+                sizes[row] = offsets[row + 1] - offsets[row];
             }
         }, () => batch.SegmentedScan(values, cuts, output, counts));
         Compare("Compact", () =>
@@ -72,8 +77,12 @@ internal static class SegmentBenchmarks
             for (int row = 0; row < rows; row++)
             {
                 int dest = offsets[row];
-                for (int i = dest; i < offsets[row+1]; i++)
-                    if (flags[i] != 0) result[dest++] = data[i];
+                for (int i = dest; i < offsets[row + 1]; i++)
+                {
+                    if (flags[i] != 0)
+                        result[dest++] = data[i];
+                }
+
                 sizes[row] = dest - offsets[row];
             }
         }, () => batch.SegmentedCompact(values, mask, cuts, output, counts));
@@ -82,17 +91,21 @@ internal static class SegmentBenchmarks
             for (int row = 0; row < rows; row++)
             {
                 int start = k * row, n = 0;
-                for (int i = offsets[row]; i < offsets[row+1]; i++)
+                for (int i = offsets[row]; i < offsets[row + 1]; i++)
                 {
                     int j = n;
-                    while (j > 0 && data[result[start+j-1]] < data[i])
+                    while (j > 0 && data[result[start + j - 1]] < data[i])
                     {
-                        if (j < k) result[start+j] = result[start+j-1];
+                        if (j < k)
+                            result[start + j] = result[start + j - 1];
                         j--;
                     }
-                    if (j < k) result[start+j] = i;
-                    n = Math.Min(n+1, k);
+
+                    if (j < k)
+                        result[start + j] = i;
+                    n = Math.Min(n + 1, k);
                 }
+
                 sizes[row] = n;
             }
         }, () => batch.SegmentedTopK(values, cuts, k, output, counts));
@@ -102,7 +115,7 @@ internal static class SegmentBenchmarks
             {
                 ulong acc = 0;
                 int used = 0, dest = offsets[row];
-                for (int i = dest; i < offsets[row+1]; i++)
+                for (int i = dest; i < offsets[row + 1]; i++)
                 {
                     int w = widths[i];
                     acc = (acc << w) | ((uint)data[i] & ((1UL << w) - 1));
@@ -113,8 +126,10 @@ internal static class SegmentBenchmarks
                         result[dest++] = BinaryPrimitives.ReverseEndianness((int)(acc >> used));
                     }
                 }
+
                 sizes[row] = (dest - offsets[row]) * 4 + (used + 7) / 8;
-                if (used != 0) result[dest] = BinaryPrimitives.ReverseEndianness((int)(acc << (32 - used)));
+                if (used != 0)
+                    result[dest] = BinaryPrimitives.ReverseEndianness((int)(acc << (32 - used)));
             }
         }, () => batch.SegmentedPackBits(unsigned, bits, cuts, packed, length * 4, counts));
     }

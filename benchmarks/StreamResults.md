@@ -37,3 +37,14 @@ Packed storage puts the first byte in the least significant byte of each uint. E
 | 131,072 | 155.07 / 153.61 | 102.96 / 102.05 | 75.55 / 75.30 | 27.26 / 27.06 |
 
 The largest increase across the 20 GPU columns was 2.8% for the small async case. It ran faster in two pairs and slower in three. The largest API increase was 1.3%. These samples cannot rule out small regressions or predict other drivers.
+
+### Recheck an existing build
+
+Use the same Release harness and dependencies in both directories. For these samples only IspcSharp.Vulkan.dll changed. From the repository root, the first command checks the published samples. The second alternates fresh trials and writes a new file.
+
+```sh
+python3 benchmarks/check_streams.py benchmarks/StreamResults.csv --max-slowdown 5
+python3 benchmarks/check_streams.py trials.csv --measure path/to/before path/to/after --runs 5 --max-slowdown 5
+```
+
+The 5% limit is an example screening tolerance. All 20 measured medians met it here. Omit the limit for a comparison without a performance threshold. A missing pair, duplicate or incomplete suite fails the check. Repeat flagged results on a quiet machine before attributing changes to the runtime.
