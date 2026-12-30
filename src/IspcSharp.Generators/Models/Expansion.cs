@@ -273,7 +273,7 @@ internal sealed record Expansion(int Divisor, int Bias, int Prefix, bool Negate,
         if (factor != 0 && small != 0)
         {
             _ = code.AppendLine($$"""
-                            if (global::System.Runtime.Intrinsics.X86.Sse2.IsSupported)
+                            if (global::IspcSharp.CompilerServices.SimdDispatch.CanExpandDigits())
                             {
                                 while (size >= 8)
                                 {

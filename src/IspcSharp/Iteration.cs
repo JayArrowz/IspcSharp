@@ -46,7 +46,7 @@ public static partial class Spmd
         // from compact traversal when nearby pixels have similar trip counts.
         // On NEON, indexed tile loads and stores cost more than
         // the extra work saved by grouping two adjacent pixels per row.
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported || rows < CompactHeight || width < VInt.LaneCount)
+        if (SimdDispatch.HasAdvSimd() || rows < CompactHeight || width < VInt.LaneCount)
             return true;
 
         int longest = 0;

@@ -1,9 +1,6 @@
 using System;
 using System.IO;
-using System.Numerics;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics.Arm;
-using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
 
@@ -14,7 +11,7 @@ internal static unsafe class NativeKernels
 
     private static nint Load()
     {
-        if (!Vector.IsHardwareAccelerated || !(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+        if (!SimdDispatch.AcceleratesVector() || !(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
             return 0;
         string file = OperatingSystem.IsMacOS() ? "libispcsharp_cpu.dylib" : "libispcsharp_cpu.so";
         return NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, file), out nint handle) ? handle : 0;
@@ -35,17 +32,17 @@ internal static unsafe class NativeKernels
     {
         internal static readonly delegate* unmanaged[Cdecl]<void*, int, int, int, byte*, int*, int> Run =
             (delegate* unmanaged[Cdecl]<void*, int, int, int, byte*, int*, int>)
-                (Avx512F.IsSupported ? Resolve("ispcsharp_decimal") : 0);
+                (SimdDispatch.HasAvx512F() ? Resolve("ispcsharp_decimal") : 0);
         internal static readonly delegate* unmanaged[Cdecl]<long*, long*, long*, int, int, void> Madd52 =
             (delegate* unmanaged[Cdecl]<long*, long*, long*, int, int, void>)
-                (Avx512F.IsSupported ? Resolve("ispcsharp_madd52") : 0);
+                (SimdDispatch.HasAvx512F() ? Resolve("ispcsharp_madd52") : 0);
     }
 
     internal static class HalfOps
     {
         internal static readonly delegate* unmanaged[Cdecl]<Half*, Half*, Half*, int, int, void> Run =
             (delegate* unmanaged[Cdecl]<Half*, Half*, Half*, int, int, void>)
-                (Avx512F.IsSupported || AdvSimd.Arm64.IsSupported ? Resolve("ispcsharp_fp16") : 0);
+                (SimdDispatch.HasAvx512F() || SimdDispatch.HasAdvSimdArm64() ? Resolve("ispcsharp_fp16") : 0);
     }
 
     internal static class Tiles
@@ -71,7 +68,7 @@ public static class HalfMath
             throw new ArgumentOutOfRangeException(nameof(operation));
 
         int i = 0;
-        int width = AdvSimd.Arm64.IsSupported ? 8 : 32;
+        int width = SimdDispatch.HasAdvSimdArm64() ? 8 : 32;
         int count = left.Length & -width;
         // Exact in-place use is safe. Shifted overlaps retain the scalar loop's order.
         if (count > 0 && IsAccelerated && (!left.Overlaps(output, out int l) || l == 0)

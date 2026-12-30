@@ -23,7 +23,7 @@ public static class BitPacking
         Validate(values, widths, destination, order, 32);
         var writer = new Writer(destination, order);
         int i = 0;
-        if (useSimd && Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+        if (useSimd && SimdDispatch.AcceleratesVector() && BitConverter.IsLittleEndian)
         {
             var pairs = MemoryMarshal.Cast<uint, long>(values);
             for (; i <= values.Length - VInt.LaneCount; i += VInt.LaneCount)
@@ -44,7 +44,7 @@ public static class BitPacking
         Validate(values, widths, destination, order, 64);
         var writer = new Writer(destination, order);
         int i = 0;
-        if (useSimd && Vector.IsHardwareAccelerated && values.Length >= VInt.LaneCount)
+        if (useSimd && SimdDispatch.AcceleratesVector() && values.Length >= VInt.LaneCount)
         {
             // Full-width streams only need a copy or a vector byte swap.
             if (!widths.ContainsAnyExcept((byte)64))

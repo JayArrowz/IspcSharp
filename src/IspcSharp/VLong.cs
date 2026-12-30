@@ -117,7 +117,7 @@ public readonly struct VLong : IEquatable<VLong>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static unsafe VLong MultiplyAdd52(VLong accumulator, VLong left, VLong right, bool high)
     {
-        if (Avx512F.IsSupported && NativeKernels.Decimal.Madd52 != null)
+        if (SimdDispatch.HasAvx512F() && NativeKernels.Decimal.Madd52 != null)
         {
             NativeKernels.Decimal.Madd52((long*)&accumulator, (long*)&left, (long*)&right, LaneCount, high ? 1 : 0);
             return accumulator;
@@ -135,7 +135,7 @@ public readonly struct VLong : IEquatable<VLong>
 
         static VLong Product(VLong x, VLong y)
         {
-            if (Avx2.IsSupported && LaneCount == 4)
+            if (SimdDispatch.Avx2Gang())
                 return new VLong(Avx2.Multiply(x.V.AsVector256().AsInt32(), y.V.AsVector256().AsInt32()).AsVector());
             return x * y;
         }
@@ -173,16 +173,7 @@ public readonly struct VLong : IEquatable<VLong>
     public static VLong operator >>(VLong a, int count)
     {
 #if NET8_0_OR_GREATER
-        // AVX2 has no arithmetic shift for 64-bit lanes. Bias the sign
-        // bit before a logical shift and remove the shifted bias afterwards.
-        if (Avx2.IsSupported && !Avx512F.VL.IsSupported && LaneCount == 4)
-        {
-            count &= 63;
-            var bias = new Vector<long>(long.MinValue);
-            return new VLong(Vector.ShiftRightLogical(a.V ^ bias, count) - new Vector<long>(long.MinValue >>> count));
-        }
-
-        return new VLong(Vector.ShiftRightArithmetic(a.V, count));
+        return new VLong(SimdDispatch.ShiftRightInt64(a.V, count));
 #else
         Span<long> tmp = stackalloc long[LaneCount];
         for (int l = 0; l < LaneCount; l++) tmp[l] = a.V[l] >> count;
@@ -215,7 +206,7 @@ public readonly struct VLong : IEquatable<VLong>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static VLong LogicalShift(VLong value, VLong counts, bool left)
     {
-        return new(Vector.AsVectorInt64(UnsignedLanes.Shift(
+        return new(Vector.AsVectorInt64(SimdDispatch.ShiftUInt64(
             Vector.AsVectorUInt64(value.V), Vector.AsVectorUInt64(counts.V), left)));
     }
 
@@ -223,19 +214,19 @@ public readonly struct VLong : IEquatable<VLong>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VLong ShiftRightArithmeticVariable(VLong value, VLong counts)
     {
-        if (Avx512F.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx512FGang())
         {
             return new(Avx512F.ShiftRightArithmeticVariable(value.V.AsVector512(),
                 (counts & 63).V.AsVector512().AsUInt64()).AsVector());
         }
 
-        if (Avx512F.VL.IsSupported && LaneCount == 4)
+        if (SimdDispatch.Avx512FVLGang())
         {
             return new(Avx512F.VL.ShiftRightArithmeticVariable(value.V.AsVector256(),
                 (counts & 63).V.AsVector256().AsUInt64()).AsVector());
         }
 
-        if (AdvSimd.Arm64.IsSupported && LaneCount == 2)
+        if (SimdDispatch.AdvSimdArm64Gang())
             return new(AdvSimd.ShiftArithmetic(value.V.AsVector128(), -(counts & 63).V.AsVector128()).AsVector());
 
         // Negative values become positive before the logical shift. Complement

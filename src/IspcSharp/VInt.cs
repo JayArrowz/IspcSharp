@@ -125,8 +125,7 @@ public readonly struct VInt : IEquatable<VInt>
     public static VInt Divide(VInt a, VInt b)
     {
 #if NET8_0_OR_GREATER
-        if ((Sse2.IsSupported && LaneCount is 8 or 4) ||
-            (AdvSimd.Arm64.IsSupported && LaneCount == 4))
+        if (SimdDispatch.CanDivideInt32())
         {
             ThrowIfDivideFaults(a, b);
             return new VInt(QuotientViaDouble(a.V, b.V));
@@ -142,8 +141,7 @@ public readonly struct VInt : IEquatable<VInt>
     public static VInt Remainder(VInt a, VInt b)
     {
 #if NET8_0_OR_GREATER
-        if ((Sse2.IsSupported && LaneCount is 8 or 4) ||
-            (AdvSimd.Arm64.IsSupported && LaneCount == 4))
+        if (SimdDispatch.CanDivideInt32())
         {
             ThrowIfDivideFaults(a, b);
             return new VInt(a.V - (QuotientViaDouble(a.V, b.V) * b.V));
@@ -176,7 +174,18 @@ public readonly struct VInt : IEquatable<VInt>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector<int> QuotientViaDouble(Vector<int> a, Vector<int> b)
     {
-        if (AdvSimd.Arm64.IsSupported)
+        if (SimdDispatch.Avx512FGang())
+        {
+            var x = a.AsVector512();
+            var y = b.AsVector512();
+            var lo = Avx512F.ConvertToVector256Int32WithTruncation(
+                Avx512F.ConvertToVector512Double(x.GetLower()) / Avx512F.ConvertToVector512Double(y.GetLower()));
+            var hi = Avx512F.ConvertToVector256Int32WithTruncation(
+                Avx512F.ConvertToVector512Double(x.GetUpper()) / Avx512F.ConvertToVector512Double(y.GetUpper()));
+            return Vector512.Create(lo, hi).AsVector();
+        }
+
+        if (SimdDispatch.HasAdvSimdArm64())
         {
             // Sign-extend each half to 64-bit lanes, convert, divide, truncate, narrow back.
             var lo = Vector.ConvertToDouble(Vector.WidenLower(a)) / Vector.ConvertToDouble(Vector.WidenLower(b));
@@ -300,7 +309,7 @@ public readonly struct VInt : IEquatable<VInt>
     public static VInt MultiplyHighUnsigned(VInt a, VInt b)
     {
 #if NET8_0_OR_GREATER
-        if (AdvSimd.Arm64.IsSupported && BitConverter.IsLittleEndian && LaneCount == 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && BitConverter.IsLittleEndian)
         {
             // UMULL / UMULL2 produce four 64-bit products. UZP2 selects the high words.
             var x = Vector128.AsVector128(a.V).AsUInt32();
@@ -345,19 +354,19 @@ public readonly struct VInt : IEquatable<VInt>
     private static Vector<ulong> MultiplyEvenUnsigned(Vector<ulong> a, Vector<ulong> b)
     {
 #if NET8_0_OR_GREATER
-        if (Avx512F.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
         {
             return Vector512.AsVector(Avx512F.Multiply(
                 Vector512.AsVector512(a).AsUInt32(), Vector512.AsVector512(b).AsUInt32()));
         }
 
-        if (Avx2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             return Vector256.AsVector(Avx2.Multiply(
                 Vector256.AsVector256(a).AsUInt32(), Vector256.AsVector256(b).AsUInt32()));
         }
 
-        if (Sse2.IsSupported && LaneCount == 4)
+        if (SimdDispatch.Sse2Gang())
         {
             return Vector128.AsVector(Sse2.Multiply(
                 Vector128.AsVector128(a).AsUInt32(), Vector128.AsVector128(b).AsUInt32()));
@@ -384,25 +393,25 @@ public readonly struct VInt : IEquatable<VInt>
     {
 #if NET8_0_OR_GREATER
         var cnt = (counts & new VInt(31)).V;
-        if (Avx512F.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
         {
             return new VInt(Vector512.AsVector(Avx512F.ShiftLeftLogicalVariable(
                 Vector512.AsVector512(a.V).AsUInt32(), Vector512.AsVector512(cnt).AsUInt32()).AsInt32()));
         }
 
-        if (Avx2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             return new VInt(Vector256.AsVector(Avx2.ShiftLeftLogicalVariable(
                 Vector256.AsVector256(a.V), Vector256.AsVector256(cnt).AsUInt32())));
         }
 
-        if (Avx2.IsSupported && LaneCount == 4)
+        if (SimdDispatch.Avx2Gang128())
         {
             return new VInt(Vector128.AsVector(Avx2.ShiftLeftLogicalVariable(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(cnt).AsUInt32())));
         }
 
-        if (AdvSimd.IsSupported && LaneCount == 4)
+        if (SimdDispatch.AdvSimdGang())
         {
             // NEON ushl: a positive per-lane count shifts left.
             return new VInt(Vector128.AsVector(AdvSimd.ShiftLogical(
@@ -432,25 +441,25 @@ public readonly struct VInt : IEquatable<VInt>
     {
 #if NET8_0_OR_GREATER
         var cnt = (counts & new VInt(31)).V;
-        if (Avx512F.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
         {
             return new VInt(Vector512.AsVector(Avx512F.ShiftRightArithmeticVariable(
                 Vector512.AsVector512(a.V), Vector512.AsVector512(cnt).AsUInt32())));
         }
 
-        if (Avx2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             return new VInt(Vector256.AsVector(Avx2.ShiftRightArithmeticVariable(
                 Vector256.AsVector256(a.V), Vector256.AsVector256(cnt).AsUInt32())));
         }
 
-        if (Avx2.IsSupported && LaneCount == 4)
+        if (SimdDispatch.Avx2Gang128())
         {
             return new VInt(Vector128.AsVector(Avx2.ShiftRightArithmeticVariable(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(cnt).AsUInt32())));
         }
 
-        if (AdvSimd.IsSupported && LaneCount == 4)
+        if (SimdDispatch.AdvSimdGang())
         {
             // NEON has no right-shift-by-vector: sshl with a negated count shifts right, sign-filling.
             return new VInt(Vector128.AsVector(AdvSimd.ShiftArithmetic(
@@ -480,25 +489,25 @@ public readonly struct VInt : IEquatable<VInt>
     {
 #if NET8_0_OR_GREATER
         var cnt = (counts & new VInt(31)).V;
-        if (Avx512F.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
         {
             return new VInt(Vector512.AsVector(Avx512F.ShiftRightLogicalVariable(
                 Vector512.AsVector512(a.V).AsUInt32(), Vector512.AsVector512(cnt).AsUInt32()).AsInt32()));
         }
 
-        if (Avx2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             return new VInt(Vector256.AsVector(Avx2.ShiftRightLogicalVariable(
                 Vector256.AsVector256(a.V).AsUInt32(), Vector256.AsVector256(cnt).AsUInt32()).AsInt32()));
         }
 
-        if (Avx2.IsSupported && LaneCount == 4)
+        if (SimdDispatch.Avx2Gang128())
         {
             return new VInt(Vector128.AsVector(Avx2.ShiftRightLogicalVariable(
                 Vector128.AsVector128(a.V).AsUInt32(), Vector128.AsVector128(cnt).AsUInt32()).AsInt32()));
         }
 
-        if (AdvSimd.IsSupported && LaneCount == 4)
+        if (SimdDispatch.AdvSimdGang())
         {
             // NEON ushl with a negated count shifts right, zero-filling.
             return new VInt(Vector128.AsVector(AdvSimd.ShiftLogical(
@@ -554,22 +563,22 @@ public readonly struct VInt : IEquatable<VInt>
     private static VInt LoadZeroExtendCore(ref byte p)
     {
 #if NET8_0_OR_GREATER
-        if (Avx512F.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
             return new VInt(Vector512.AsVector(Avx512F.ConvertToVector512Int32(Vector128.LoadUnsafe(ref p))));
 
-        if (Avx2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             var b = Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<ulong>(ref p)).AsByte();
             return new VInt(Vector256.AsVector(Avx2.ConvertToVector256Int32(b)));
         }
 
-        if (Sse41.IsSupported && LaneCount == 4)
+        if (SimdDispatch.Sse41Gang())
         {
             var b = Vector128.CreateScalarUnsafe(Unsafe.ReadUnaligned<uint>(ref p)).AsByte();
             return new VInt(Vector128.AsVector(Sse41.ConvertToVector128Int32(b)));
         }
 
-        if (AdvSimd.IsSupported && LaneCount == 4)
+        if (SimdDispatch.AdvSimdGang())
         {
             // CreateScalar, not CreateScalarUnsafe: the unsafe form is an insert into whatever the
             // register held, which chains every gang's load to the end of the previous gang's
@@ -620,9 +629,9 @@ public readonly struct VInt : IEquatable<VInt>
 #if NET8_0_OR_GREATER
 #if !NET11_0_OR_GREATER
         // Older x86 JITs can split WidenLower into a load and a register conversion.
-        if (Avx512F.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
             return new(Avx512F.ConvertToVector512Int32(Vector256.LoadUnsafe(ref p)).AsVector());
-        if (Avx2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
             return new(Avx2.ConvertToVector256Int32(Vector128.LoadUnsafe(ref p)).AsVector());
 #endif
         // Read exactly half a vector. WidenLower ignores the undefined upper half.
@@ -673,13 +682,13 @@ public readonly struct VInt : IEquatable<VInt>
     private void StoreNarrowCore(ref byte p)
     {
 #if NET8_0_OR_GREATER
-        if (Avx512F.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
         {
             Avx512F.ConvertToVector128Byte(Vector512.AsVector512(V)).StoreUnsafe(ref p);
             return;
         }
 
-        if (Avx2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             // Byte 0 of each int (bytes 0,4,8,12; 0x80 zeroes) to the bottom of its 128-bit half,
             // then the two halves' low dwords side by side: one vpshufb + one vpermd, no masking and
@@ -698,7 +707,7 @@ public readonly struct VInt : IEquatable<VInt>
             return;
         }
 
-        if (Ssse3.IsSupported && LaneCount == 4)
+        if (SimdDispatch.Ssse3Gang())
         {
             var picked = Vector128.Shuffle(Vector128.AsVector128(V).AsByte(), Vector128.Create(
                 0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
@@ -706,7 +715,7 @@ public readonly struct VInt : IEquatable<VInt>
             return;
         }
 
-        if (AdvSimd.IsSupported && LaneCount == 4)
+        if (SimdDispatch.AdvSimdGang())
         {
             var n16 = AdvSimd.ExtractNarrowingLower(Vector128.AsVector128(V));
             var n8 = AdvSimd.ExtractNarrowingLower(Vector128.Create(n16, Vector64<short>.Zero));
@@ -744,13 +753,13 @@ public readonly struct VInt : IEquatable<VInt>
     private void StoreNarrowCore(ref short p)
     {
 #if NET8_0_OR_GREATER
-        if (Avx512F.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
         {
             Avx512F.ConvertToVector256Int16(Vector512.AsVector512(V)).StoreUnsafe(ref p);
             return;
         }
 
-        if (Avx2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             // Low word of each int to the bottom of its 128-bit half (vpshufb), then the two
             // halves' low qwords side by side (vpermq): plain truncation, no sign-fit shifts.
@@ -766,7 +775,7 @@ public readonly struct VInt : IEquatable<VInt>
             return;
         }
 
-        if (Ssse3.IsSupported && LaneCount == 4)
+        if (SimdDispatch.Ssse3Gang())
         {
             var picked = Vector128.Shuffle(Vector128.AsVector128(V).AsByte(), Vector128.Create(
                 0, 1, 4, 5, 8, 9, 12, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80));
@@ -775,7 +784,7 @@ public readonly struct VInt : IEquatable<VInt>
         }
 
         // NEON: xtn leaves four shorts in one 64-bit vector register, stored as is (str d).
-        if (AdvSimd.IsSupported && LaneCount == 4)
+        if (SimdDispatch.AdvSimdGang())
         {
             AdvSimd.ExtractNarrowingLower(Vector128.AsVector128(V)).StoreUnsafe(ref p);
             return;

@@ -3,7 +3,6 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -92,43 +91,34 @@ public static class UnsignedLanes
     public static Vector<T> Shift<T>(Vector<T> value, Vector<T> amount, bool left) where T : unmanaged, IBinaryInteger<T>
     {
         // C# reduces shift counts modulo the bit width, including negative counts.
-        if (Avx2.IsSupported && Vector<byte>.Count == 32)
-        {
-            if (typeof(T) == typeof(uint))
-            {
-                var x = value.AsVector256().AsUInt32();
-                var n = amount.AsVector256().AsUInt32() & Vector256.Create(31u);
-                return Vector.As<uint, T>((left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector());
-            }
-
-            if (typeof(T) == typeof(ulong))
-            {
-                var x = value.AsVector256().AsUInt64();
-                var n = amount.AsVector256().AsUInt64() & Vector256.Create(63UL);
-                return Vector.As<ulong, T>((left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector());
-            }
-        }
-
         if (typeof(T) == typeof(ulong))
         {
-            if (Avx512F.IsSupported && Vector<ulong>.Count == 8)
-            {
-                var x = value.AsVector512().AsUInt64();
-                var n = amount.AsVector512().AsUInt64() & Vector512.Create(63UL);
-                return Vector.As<ulong, T>((left ? Avx512F.ShiftLeftLogicalVariable(x, n) : Avx512F.ShiftRightLogicalVariable(x, n)).AsVector());
-            }
-
-            if (Vector<ulong>.Count == 2)
-            {
-                var x = value.AsVector128().AsUInt64();
-                var n = amount.AsVector128().AsUInt64() & Vector128.Create(63UL);
-                if (AdvSimd.Arm64.IsSupported)
-                    return Vector.As<ulong, T>(AdvSimd.ShiftLogical(x, left ? n.AsInt64() : -n.AsInt64()).AsVector());
-                if (Avx2.IsSupported)
-                    return Vector.As<ulong, T>((left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector());
-            }
+            var shifted = SimdDispatch.ShiftUInt64(Vector.AsVectorUInt64(value), Vector.AsVectorUInt64(amount), left);
+            return Vector.As<ulong, T>(shifted);
         }
 
+        if (typeof(T) == typeof(uint) && SimdDispatch.Avx512FGang())
+        {
+            var x = value.AsVector512().AsUInt32();
+            var n = amount.AsVector512().AsUInt32() & Vector512.Create(31u);
+            return Vector.As<uint, T>((left ? Avx512F.ShiftLeftLogicalVariable(x, n) : Avx512F.ShiftRightLogicalVariable(x, n)).AsVector());
+        }
+
+        if (typeof(T) == typeof(uint) && SimdDispatch.Avx2Gang())
+        {
+            var x = value.AsVector256().AsUInt32();
+            var n = amount.AsVector256().AsUInt32() & Vector256.Create(31u);
+            return Vector.As<uint, T>((left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector());
+        }
+
+        return ShiftPortable(value, amount, left);
+    }
+
+    // Keep stackalloc out of the inlined vector path, even when the JIT folds
+    // the dispatch helpers after it decides whether it can inline Shift.
+    internal static Vector<T> ShiftPortable<T>(Vector<T> value, Vector<T> amount, bool left)
+        where T : unmanaged, IBinaryInteger<T>
+    {
         Span<T> result = stackalloc T[Vector<T>.Count];
         for (int i = 0; i < result.Length; i++)
         {

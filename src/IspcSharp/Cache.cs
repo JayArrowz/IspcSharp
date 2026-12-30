@@ -15,7 +15,7 @@ public static partial class Memory
     public static unsafe void Prefetch<T>(ReadOnlySpan<T> source, int index, PrefetchHint hint = PrefetchHint.L1)
         where T : unmanaged
     {
-        if (!Sse.IsSupported || (uint)index >= (uint)source.Length)
+        if (!SimdDispatch.HasSse() || (uint)index >= (uint)source.Length)
             return;
         fixed (T* address = &source[index])
         {
@@ -41,7 +41,7 @@ public static partial class Memory
     public static void Prefetch<T>(ReadOnlySpan<T> source, VInt indices, VMask active,
         PrefetchHint hint = PrefetchHint.L1) where T : unmanaged
     {
-        if (Sse.IsSupported)
+        if (SimdDispatch.HasSse())
         {
             foreach (int lane in Spmd.ForeachActive(active))
                 Prefetch(source, indices.V[lane], hint);
@@ -59,11 +59,11 @@ public static partial class Memory
             if (((nuint)address & (nuint)(Vector<byte>.Count - 1)) == 0)
             {
                 // MOVNTDQA is an integer load. Reinterpret the bits for floating-point vectors.
-                if (Vector<byte>.Count == 64 && Avx512F.IsSupported)
+                if (SimdDispatch.Avx512FGang())
                     return Vector.As<int, T>(Vector512.LoadAlignedNonTemporal((int*)address).AsVector());
-                if (Vector<byte>.Count == 32 && Avx2.IsSupported)
+                if (SimdDispatch.Avx2Gang())
                     return Vector.As<int, T>(Vector256.LoadAlignedNonTemporal((int*)address).AsVector());
-                if (Vector<byte>.Count == 16 && Sse41.IsSupported)
+                if (SimdDispatch.Sse41Gang())
                     return Vector.As<int, T>(Vector128.LoadAlignedNonTemporal((int*)address).AsVector());
             }
 

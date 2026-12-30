@@ -202,13 +202,13 @@ public readonly struct VDouble : IEquatable<VDouble>
         => new(Vector.MultiplyAddEstimate(a.V, b.V, c.V));
 #else
     {
-        if (Avx512F.IsSupported && LaneCount == Vector512<double>.Count)
+        if (SimdDispatch.Avx512FGang())
             return new(Avx512F.FusedMultiplyAdd(a.V.AsVector512(), b.V.AsVector512(), c.V.AsVector512()).AsVector());
-        if (Fma.IsSupported && LaneCount == Vector256<double>.Count)
+        if (SimdDispatch.FmaGang256())
             return new(Fma.MultiplyAdd(a.V.AsVector256(), b.V.AsVector256(), c.V.AsVector256()).AsVector());
-        if (Fma.IsSupported && LaneCount == Vector128<double>.Count)
+        if (SimdDispatch.FmaGang128())
             return new(Fma.MultiplyAdd(a.V.AsVector128(), b.V.AsVector128(), c.V.AsVector128()).AsVector());
-        if (AdvSimd.Arm64.IsSupported && LaneCount == Vector128<double>.Count)
+        if (SimdDispatch.AdvSimdArm64Gang())
             return new(AdvSimd.Arm64.FusedMultiplyAdd(c.V.AsVector128(), a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return (a * b) + c;
     }

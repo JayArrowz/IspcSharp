@@ -16,6 +16,8 @@ internal sealed class ContiguousLoop
     private const string Vector = "global::System.Numerics.Vector";
     private const string Marshal = "global::System.Runtime.InteropServices.MemoryMarshal";
     private readonly Dictionary<string, string> _bases = [];
+    internal readonly Dictionary<string, ParamInfo> Buffers = [];
+    internal readonly Dictionary<string, (string Type, string Value)> Broadcasts = [];
     private readonly List<string> _guards = ["__start >= 0", "__end > __start"];
     public readonly List<string> Setup = [];
     public string Guard => string.Join(" && ", _guards);
@@ -134,6 +136,7 @@ internal sealed class ContiguousLoop
             name = $"__broadcast{_broadcasts.Count}";
             Setup.Add($"{type} {name} = {expr};");
             _broadcasts.Add(expr, name);
+            Broadcasts.Add(name, (type, value));
         }
 
         return name;
@@ -220,6 +223,7 @@ internal sealed class ContiguousLoop
     {
         string name = $"__base{_bases.Count}";
         _bases.Add(p.Name, name);
+        Buffers.Add(name, p);
         string reference;
         if (p.Is2D)
         {

@@ -555,6 +555,14 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             vectorBody = vectorBody with { Bulk = bulk, Extremum = extremum };
         }
 
+        // Only the validated, pointwise prefix may coalesce gangs. Keep specialized
+        // bulk operations (including the Zen 4 stream policy) in charge of their ranges.
+        if (profile == null && explicitUnroll == 0 && reductions.Count == 0 && vectorBody is
+            { Contiguous: { } contiguous, Fast: { } fastBody, Bulk: null, Paired: null, Sparse: null })
+        {
+            vectorBody = vectorBody with { Wide = WideLoop.TryEmit(contiguous, fastBody, paramInfos) };
+        }
+
         vectorBody = vectorBody with { Profile = profile };
         foreach (var diag in emitter.Diagnostics)
             report(diag);
@@ -1233,6 +1241,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             }
             else
             {
+                if (vectorBody.Wide != null)
+                    _ = src.Append(Reindent(vectorBody.Wide, ind.Length + 4));
                 if (vectorBody.Paired != null)
                     _ = src.Append(Reindent(vectorBody.Paired, ind.Length + 4));
                 EmitVectorLoop(src, ind + "    ", vectorBody.Fast!, reductions, doubleMode, longMode,

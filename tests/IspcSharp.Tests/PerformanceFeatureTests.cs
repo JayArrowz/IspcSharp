@@ -218,7 +218,7 @@ public class PerformanceFeatureTests
     public void PackedDotsHandleTailsExtremesAndOverflow()
     {
         var rng = new Random(124);
-        foreach (int n in new[] { 0, 1, 7, 16, 31, 32, 35, 131079 })
+        foreach (int n in new[] { 0, 1, 7, 16, 31, 32, 35, 47, 48, 63, 64, 65, 95, 96, 111, 131079 })
         {
             byte[] a = new byte[n];
             rng.NextBytes(a);

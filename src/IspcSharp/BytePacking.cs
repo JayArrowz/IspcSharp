@@ -47,10 +47,10 @@ public static partial class Memory
         get
         {
 #if NET10_0_OR_GREATER
-            if (Avx512Vbmi2.VL.IsSupported)
+            if (SimdDispatch.HasAvx512Vbmi2VL())
                 return false;
 #endif
-            return Avx2.IsSupported && VByte.LaneCount == 32;
+            return SimdDispatch.Avx2Gang();
         }
     }
 

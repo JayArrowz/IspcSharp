@@ -13,7 +13,7 @@ public static partial class Lanes
     {
         if (VLong.LaneCount == 8)
             return new(Vector512.Shuffle(value.V.AsVector512(), indices.V.AsVector512()).AsVector());
-        if (Avx2.IsSupported && VLong.LaneCount == 4)
+        if (SimdDispatch.Avx2Gang())
         {
             // Keep index preparation and bounds testing separate from the
             // permutation so the JIT can hoist them out of repeated shuffles.
@@ -64,7 +64,7 @@ public static partial class Lanes
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VLong ShiftLanes(VLong value, int offset)
     {
-        if (Avx2.IsSupported && VLong.LaneCount == 4)
+        if (SimdDispatch.Avx2Gang())
         {
             var rotated = Rotate(value, offset).V.AsVector256().AsInt32();
             var zero = Vector256<int>.Zero;

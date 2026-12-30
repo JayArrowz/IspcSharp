@@ -172,13 +172,13 @@ public readonly struct VByte : IEquatable<VByte>
         => new(Vector.AddSaturate(a.V, b.V));
 #else
     {
-        if (Avx512BW.IsSupported && LaneCount == Vector512<byte>.Count)
+        if (SimdDispatch.Avx512BWGang())
             return new(Avx512BW.AddSaturate(a.V.AsVector512(), b.V.AsVector512()).AsVector());
-        if (Avx2.IsSupported && LaneCount == Vector256<byte>.Count)
+        if (SimdDispatch.Avx2Gang())
             return new(Avx2.AddSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
-        if (Sse2.IsSupported && LaneCount == Vector128<byte>.Count)
+        if (SimdDispatch.Sse2Gang())
             return new(Sse2.AddSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
-        if (AdvSimd.IsSupported && LaneCount == Vector128<byte>.Count)
+        if (SimdDispatch.AdvSimdGang())
             return new(AdvSimd.AddSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return AddSaturatePortable(a, b);
     }
@@ -203,13 +203,13 @@ public readonly struct VByte : IEquatable<VByte>
         => new(Vector.SubtractSaturate(a.V, b.V));
 #else
     {
-        if (Avx512BW.IsSupported && LaneCount == Vector512<byte>.Count)
+        if (SimdDispatch.Avx512BWGang())
             return new(Avx512BW.SubtractSaturate(a.V.AsVector512(), b.V.AsVector512()).AsVector());
-        if (Avx2.IsSupported && LaneCount == Vector256<byte>.Count)
+        if (SimdDispatch.Avx2Gang())
             return new(Avx2.SubtractSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
-        if (Sse2.IsSupported && LaneCount == Vector128<byte>.Count)
+        if (SimdDispatch.Sse2Gang())
             return new(Sse2.SubtractSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
-        if (AdvSimd.IsSupported && LaneCount == Vector128<byte>.Count)
+        if (SimdDispatch.AdvSimdGang())
             return new(AdvSimd.SubtractSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return SubtractSaturatePortable(a, b);
     }
@@ -233,25 +233,25 @@ public readonly struct VByte : IEquatable<VByte>
     public static VByte Average(VByte a, VByte b)
     {
 #if NET8_0_OR_GREATER
-        if (Avx512BW.IsSupported && LaneCount == 64)
+        if (SimdDispatch.Avx512BWGang())
         {
             return new VByte(Vector512.AsVector(Avx512BW.Average(
                 Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
         }
 
-        if (Avx2.IsSupported && LaneCount == 32)
+        if (SimdDispatch.Avx2Gang())
         {
             return new VByte(Vector256.AsVector(Avx2.Average(
                 Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));
         }
 
-        if (Sse2.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Sse2Gang())
         {
             return new VByte(Vector128.AsVector(Sse2.Average(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
         }
 
-        if (AdvSimd.IsSupported && LaneCount == 16)
+        if (SimdDispatch.AdvSimdGang())
         {
             return new VByte(Vector128.AsVector(AdvSimd.FusedAddRoundedHalving(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));

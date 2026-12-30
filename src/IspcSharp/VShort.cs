@@ -188,13 +188,13 @@ public readonly struct VShort : IEquatable<VShort>
         => new(Vector.AddSaturate(a.V, b.V));
 #else
     {
-        if (Avx512BW.IsSupported && LaneCount == Vector512<short>.Count)
+        if (SimdDispatch.Avx512BWGang())
             return new(Avx512BW.AddSaturate(a.V.AsVector512(), b.V.AsVector512()).AsVector());
-        if (Avx2.IsSupported && LaneCount == Vector256<short>.Count)
+        if (SimdDispatch.Avx2Gang())
             return new(Avx2.AddSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
-        if (Sse2.IsSupported && LaneCount == Vector128<short>.Count)
+        if (SimdDispatch.Sse2Gang())
             return new(Sse2.AddSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
-        if (AdvSimd.IsSupported && LaneCount == Vector128<short>.Count)
+        if (SimdDispatch.AdvSimdGang())
             return new(AdvSimd.AddSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return AddSaturatePortable(a, b);
     }
@@ -219,13 +219,13 @@ public readonly struct VShort : IEquatable<VShort>
         => new(Vector.SubtractSaturate(a.V, b.V));
 #else
     {
-        if (Avx512BW.IsSupported && LaneCount == Vector512<short>.Count)
+        if (SimdDispatch.Avx512BWGang())
             return new(Avx512BW.SubtractSaturate(a.V.AsVector512(), b.V.AsVector512()).AsVector());
-        if (Avx2.IsSupported && LaneCount == Vector256<short>.Count)
+        if (SimdDispatch.Avx2Gang())
             return new(Avx2.SubtractSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
-        if (Sse2.IsSupported && LaneCount == Vector128<short>.Count)
+        if (SimdDispatch.Sse2Gang())
             return new(Sse2.SubtractSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
-        if (AdvSimd.IsSupported && LaneCount == Vector128<short>.Count)
+        if (SimdDispatch.AdvSimdGang())
             return new(AdvSimd.SubtractSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return SubtractSaturatePortable(a, b);
     }
@@ -249,25 +249,25 @@ public readonly struct VShort : IEquatable<VShort>
     public static VShort MultiplyHigh(VShort a, VShort b)
     {
 #if NET8_0_OR_GREATER
-        if (Avx512BW.IsSupported && LaneCount == 32)
+        if (SimdDispatch.Avx512BWGang())
         {
             return new VShort(Vector512.AsVector(Avx512BW.MultiplyHigh(
                 Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
         }
 
-        if (Avx2.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Avx2Gang())
         {
             return new VShort(Vector256.AsVector(Avx2.MultiplyHigh(
                 Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));
         }
 
-        if (Sse2.IsSupported && LaneCount == 8)
+        if (SimdDispatch.Sse2Gang())
         {
             return new VShort(Vector128.AsVector(Sse2.MultiplyHigh(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
         }
 
-        if (AdvSimd.IsSupported && LaneCount == 8)
+        if (SimdDispatch.AdvSimdGang())
         {
             // NEON has no pmulhw: widen each half to the full 32-bit products (smull / smull2),
             // then shift-and-narrow keeps bits 16..31 of each (shrn / shrn2).

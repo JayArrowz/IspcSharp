@@ -136,7 +136,7 @@ public static class DecimalUtf8
     private static void WriteEight(uint n, Span<byte> output)
     {
         uint a = n / 10000, b = n - (a * 10000);
-        if (Sse2.IsSupported)
+        if (SimdDispatch.HasSse2())
         {
             var groups = Vector128.CreateScalar(a | (b << 16)).AsUInt16();
             var hundreds = Sse2.MultiplyHigh(groups, Vector128.Create((ushort)5243)) >> 3;

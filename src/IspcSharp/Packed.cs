@@ -28,11 +28,11 @@ public static partial class Memory
         {
             fixed (byte* ptr = prefix)
             {
-                if (Avx512Vbmi2.VL.IsSupported && VByte.LaneCount == 32)
-                    Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
-                else if (Avx512Vbmi2.IsSupported && VByte.LaneCount == 64)
+                if (SimdDispatch.Avx512Vbmi2Gang())
                     Avx512Vbmi2.CompressStore(ptr, mask.Bits.AsVector512(), values.V.AsVector512());
-                else if (Avx512Vbmi2.VL.IsSupported && VByte.LaneCount == 16)
+                else if (SimdDispatch.Avx512Vbmi2VLGang256())
+                    Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                else if (SimdDispatch.Avx512Vbmi2VLGang128())
                     Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
                 else
                     PackBytes(prefix, values, mask, bits);
@@ -47,7 +47,7 @@ public static partial class Memory
     private static void PackBytes(Span<byte> prefix, VByte values, VMaskB mask, ulong bits)
     {
         int at = 0;
-        if (Bmi2.X64.IsSupported && prefix.Length >= 4)
+        if (SimdDispatch.HasBmi2X64() && prefix.Length >= 4)
         {
             // Each true lane selects all eight bits. Overlap the partial words in
             // scratch so even a tightly sized destination is safe.
@@ -150,7 +150,14 @@ public static partial class Memory
         {
             prefix[0] = values.V[BitOperations.TrailingZeroCount(bits)];
         }
-        else if (Avx2.IsSupported && VInt.LaneCount == 8)
+#if NET10_0_OR_GREATER
+        else if (SimdDispatch.Avx512FGang())
+        {
+            fixed (int* ptr = prefix)
+                Avx512F.CompressStore(ptr, mask.Bits.AsVector512(), values.V.AsVector512());
+        }
+#endif
+        else if (SimdDispatch.Avx2Gang())
         {
             var packed = Permutations.Apply(values.V.AsVector256(), Permutations.Pack[bits]);
             fixed (int* ptr = prefix)
@@ -173,7 +180,12 @@ public static partial class Memory
     {
         // The caller retains its ordinary exact-store path for short destinations,
         // other widths and the tail. Even an all-match batch must fit.
-        if (!Avx2.IsSupported || VFloat.LaneCount != 8 || start < 0 || end <= start ||
+#if NET10_0_OR_GREATER
+        bool wide = SimdDispatch.CanUseAvx512F();
+#else
+        bool wide = false;
+#endif
+        if ((!wide && !SimdDispatch.CanUseAvx2()) || start < 0 || end <= start ||
             end > input.Length || (uint)written > (uint)output.Length || end - start > output.Length - written)
         {
             return (start, written);
@@ -188,6 +200,21 @@ public static partial class Memory
             if (target + dst > src + start && target + dst < src + end)
                 return (start, written);
 
+#if NET10_0_OR_GREATER
+            if (wide)
+            {
+                var limit = Vector512.Create(threshold);
+                for (; i <= end - 16; i += 16)
+                {
+                    var values = Vector512.Load(src + i);
+                    var mask = Vector512.GreaterThan(values, limit);
+                    Avx512F.CompressStore(target + dst, mask, values);
+                    dst += BitOperations.PopCount(mask.ExtractMostSignificantBits());
+                }
+
+                return (i, dst);
+            }
+#endif
             int batch = 64;
             while (i <= end - 8)
             {
@@ -302,7 +329,14 @@ public static partial class Memory
         var prefix = source.Slice(offset, count);
         if (count == VInt.LaneCount)
             return new VInt(new Vector<int>(prefix));
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+#if NET10_0_OR_GREATER
+        if (SimdDispatch.Avx512FGang())
+        {
+            fixed (int* ptr = prefix)
+                return new VInt(Avx512F.ExpandLoad(ptr, mask.Bits.AsVector512(), Vector512<int>.Zero).AsVector());
+        }
+#endif
+        if (SimdDispatch.Avx2Gang())
         {
             fixed (int* ptr = prefix)
             {

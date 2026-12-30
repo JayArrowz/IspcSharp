@@ -90,11 +90,13 @@ public static partial class Reduce
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Min(VInt v)
     {
-        if (AdvSimd.Arm64.IsSupported && VInt.LaneCount == 4)
+        if (SimdDispatch.AdvSimdArm64Gang())
             return AdvSimd.Arm64.MinAcross(v.V.AsVector128()).ToScalar();
-        if (VInt.LaneCount == 8)
+        if (VInt.LaneCount is 16 or 8)
         {
-            var lanes = v.V.AsVector256();
+            var lanes = VInt.LaneCount == 16
+                ? Vector256.Min(v.V.AsVector512().GetLower(), v.V.AsVector512().GetUpper())
+                : v.V.AsVector256();
             var pairs = Vector128.Min(lanes.GetLower(), lanes.GetUpper());
             var halves = Vector128.Min(pairs, Vector128.Shuffle(pairs, Vector128.Create(2, 3, 0, 1)));
             return Vector128.Min(halves, Vector128.Shuffle(halves, Vector128.Create(1, 0, 3, 2))).ToScalar();
@@ -125,11 +127,13 @@ public static partial class Reduce
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Max(VInt v)
     {
-        if (AdvSimd.Arm64.IsSupported && VInt.LaneCount == 4)
+        if (SimdDispatch.AdvSimdArm64Gang())
             return AdvSimd.Arm64.MaxAcross(v.V.AsVector128()).ToScalar();
-        if (VInt.LaneCount == 8)
+        if (VInt.LaneCount is 16 or 8)
         {
-            var lanes = v.V.AsVector256();
+            var lanes = VInt.LaneCount == 16
+                ? Vector256.Max(v.V.AsVector512().GetLower(), v.V.AsVector512().GetUpper())
+                : v.V.AsVector256();
             var pairs = Vector128.Max(lanes.GetLower(), lanes.GetUpper());
             var halves = Vector128.Max(pairs, Vector128.Shuffle(pairs, Vector128.Create(2, 3, 0, 1)));
             return Vector128.Max(halves, Vector128.Shuffle(halves, Vector128.Create(1, 0, 3, 2))).ToScalar();
@@ -302,36 +306,38 @@ public static partial class Reduce
     public static long SumBytes(ReadOnlySpan<byte> source)
     {
         int i = 0;
-        long sum;
+        long sum = 0;
         ref byte start = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source);
-        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && VByte.LaneCount == 64)
+        // A span has no gang width. Use the remaining full 256-bit block before the tail.
+        if (SimdDispatch.CanUseAvx512BW() && source.Length >= 64)
         {
             var acc = Vector512<ulong>.Zero;
             for (; i <= source.Length - 64; i += 64)
             {
-                acc += System.Runtime.Intrinsics.X86.Avx512BW.SumAbsoluteDifferences(
+                acc += Avx512BW.SumAbsoluteDifferences(
                     Vector512.LoadUnsafe(ref start, (uint)i), Vector512<byte>.Zero).AsUInt64();
             }
 
             sum = (long)Vector512.Sum(acc);
         }
-        else if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VByte.LaneCount == 32)
+
+        if (SimdDispatch.CanUseAvx2())
         {
             var acc = Vector256<ulong>.Zero;
             for (; i <= source.Length - 32; i += 32)
             {
-                acc += System.Runtime.Intrinsics.X86.Avx2.SumAbsoluteDifferences(
+                acc += Avx2.SumAbsoluteDifferences(
                     Vector256.LoadUnsafe(ref start, (uint)i), Vector256<byte>.Zero).AsUInt64();
             }
 
-            sum = (long)Vector256.Sum(acc);
+            sum += (long)Vector256.Sum(acc);
         }
-        else if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && VByte.LaneCount == 16)
+        else if (SimdDispatch.HasSse2())
         {
             var acc = Vector128<ulong>.Zero;
             for (; i <= source.Length - 16; i += 16)
             {
-                acc += System.Runtime.Intrinsics.X86.Sse2.SumAbsoluteDifferences(
+                acc += Sse2.SumAbsoluteDifferences(
                     Vector128.LoadUnsafe(ref start, (uint)i), Vector128<byte>.Zero).AsUInt64();
             }
 
@@ -340,7 +346,6 @@ public static partial class Reduce
         else
         {
             // Includes ARM64's single-instruction widening horizontal add.
-            sum = 0;
             for (; i <= source.Length - VByte.LaneCount; i += VByte.LaneCount)
                 sum += Add(VByte.Load(source, i));
         }
@@ -361,24 +366,24 @@ public static partial class Reduce
     public static int Add(VByte v)
     {
 #if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VByte.LaneCount == 16)
+        if (SimdDispatch.AdvSimdArm64Gang())
             return System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.AddAcrossWidening(Vector128.AsVector128(v.V)).ToScalar();
 
-        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && VByte.LaneCount == 64)
+        if (SimdDispatch.Avx512BWGang())
         {
             var sad = System.Runtime.Intrinsics.X86.Avx512BW.SumAbsoluteDifferences(
                 Vector512.AsVector512(v.V), Vector512<byte>.Zero);
             return (int)Vector512.Sum(sad.AsUInt64());
         }
 
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VByte.LaneCount == 32)
+        if (SimdDispatch.Avx2Gang())
         {
             var sad = System.Runtime.Intrinsics.X86.Avx2.SumAbsoluteDifferences(
                 Vector256.AsVector256(v.V), Vector256<byte>.Zero);
             return (int)Vector256.Sum(sad.AsUInt64());
         }
 
-        if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && VByte.LaneCount == 16)
+        if (SimdDispatch.Sse2Gang())
         {
             var sad = System.Runtime.Intrinsics.X86.Sse2.SumAbsoluteDifferences(
                 Vector128.AsVector128(v.V), Vector128<byte>.Zero);
@@ -438,7 +443,7 @@ public static partial class Reduce
     {
 #if NET8_0_OR_GREATER
         // NEON saddlv: one widening across-vector add.
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VShort.LaneCount == 8)
+        if (SimdDispatch.AdvSimdArm64Gang())
             return System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.AddAcrossWidening(Vector128.AsVector128(v.V)).ToScalar();
         Vector.Widen(v.V, out var lo, out var hi);
         return Vector.Sum(lo + hi);
@@ -505,7 +510,7 @@ public static partial class Memory
     public static void StoreFence()
     {
 #if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Sse.IsSupported)
+        if (SimdDispatch.HasSse())
             System.Runtime.Intrinsics.X86.Sse.StoreFence();
 #endif
     }
@@ -534,7 +539,7 @@ public static partial class Memory
     private static int StreamingPeel(nuint start, int elemSize, int laneCount, int length, int index, int maxCount)
     {
 #if NET8_0_OR_GREATER
-        if (!System.Runtime.Intrinsics.X86.Sse.IsSupported || (uint)index >= (uint)length || maxCount <= 0)
+        if (!SimdDispatch.HasSse() || (uint)index >= (uint)length || maxCount <= 0)
             return 0;
         nuint vectorBytes = (nuint)(elemSize * laneCount);
         nuint misaligned = (start + ((nuint)index * (nuint)elemSize)) & (vectorBytes - 1);
@@ -591,7 +596,7 @@ public static partial class Memory
         // AVX-512 gangs (16 float lanes): .NET exposes no 512-bit gather intrinsic, so run the
         // AVX2 256-bit hardware gather on each 8-lane half. Without this a 16-wide gang would
         // drop to the portable per-lane path, the Linux/AVX-512 gather regression.
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VFloat.LaneCount == 16)
+        if (SimdDispatch.CanSplitGather512())
         {
             CheckGatherIndices(indices, mask, source.Length);
             fixed (float* p = source)
@@ -608,7 +613,7 @@ public static partial class Memory
             }
         }
 
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VFloat.LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             // Hardware masked gather: inactive lanes are not read (safe even if their index is junk).
             CheckGatherIndices(indices, mask, source.Length);
@@ -673,7 +678,7 @@ public static partial class Memory
         public IntLookup(ReadOnlySpan<int> source, Span<int> output, int count)
         {
             _source = source;
-            _log = Avx2.IsSupported && VInt.LaneCount == 8 && source.Length is > 2 and <= (1 << 24) &&
+            _log = SimdDispatch.Avx2Gang() && source.Length is > 2 and <= (1 << 24) &&
                 count >= source.Length && !source.Overlaps(output) && IsLogTable(source);
         }
 
@@ -713,7 +718,7 @@ public static partial class Memory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static unsafe VInt GatherExtremum(ReadOnlySpan<int> source, VInt first, VInt second, bool maximum)
     {
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             var a = first.V.AsVector256();
             var b = second.V.AsVector256();
@@ -738,7 +743,7 @@ public static partial class Memory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static unsafe VInt Gather(ReadOnlySpan<int> source, VInt indices)
     {
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             // No inactive lanes. Validate all indices, including negative values,
             // before pinning. Passing this test also proves the span is nonempty.
@@ -748,7 +753,7 @@ public static partial class Memory
                 return new VInt(Avx2.GatherVector256(ptr, index.AsInt32(), 4).AsVector());
         }
 
-        if (Avx2.IsSupported && VInt.LaneCount == 16)
+        if (SimdDispatch.CanSplitGather512())
         {
             CheckGatherIndices(indices, VMask.All, source.Length);
             var idx = indices.V.AsVector512();
@@ -798,7 +803,7 @@ public static partial class Memory
     public static unsafe VInt Gather(ReadOnlySpan<int> source, VInt indices, VMask mask, int fallback = 0)
     {
 #if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VInt.LaneCount == 16)
+        if (SimdDispatch.CanSplitGather512())
         {
             CheckGatherIndices(indices, mask, source.Length);
             fixed (int* p = source)
@@ -813,7 +818,7 @@ public static partial class Memory
             }
         }
 
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VInt.LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             CheckGatherIndices(indices, mask, source.Length);
             fixed (int* p = source)
@@ -867,7 +872,7 @@ public static partial class Memory
 #if NET8_0_OR_GREATER
         // AVX-512 gang (8 double lanes): no 512-bit gather intrinsic, so run the AVX2 vgatherqpd
         // on each 4-lane half (otherwise a 16-wide double gang drops to the portable path).
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VDouble.LaneCount == 8)
+        if (SimdDispatch.CanSplitGather512())
         {
             CheckGatherIndices(indices, mask, source.Length);
             fixed (double* p = source)
@@ -882,7 +887,7 @@ public static partial class Memory
             }
         }
 
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VDouble.LaneCount == 4)
+        if (SimdDispatch.Avx2Gang())
         {
             CheckGatherIndices(indices, mask, source.Length);
             fixed (double* p = source)
@@ -943,7 +948,7 @@ public static partial class Memory
     {
 #if NET8_0_OR_GREATER
         // AVX-512 gang (8 long lanes): run the AVX2 vpgatherqq on each 4-lane half.
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VLong.LaneCount == 8)
+        if (SimdDispatch.CanSplitGather512())
         {
             CheckGatherIndices(indices, mask, source.Length);
             fixed (long* p = source)
@@ -958,7 +963,7 @@ public static partial class Memory
             }
         }
 
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && VLong.LaneCount == 4)
+        if (SimdDispatch.Avx2Gang())
         {
             CheckGatherIndices(indices, mask, source.Length);
             fixed (long* p = source)
@@ -1178,7 +1183,7 @@ public static partial class Memory
         // importing this method: stride is a constant at the call site, and a branch that is
         // already dead never charges its callee to the caller's inlining budget.
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VFloat.LaneCount * sizeof(float) == 16 && stride is 2 or 3 or 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && stride is 2 or 3 or 4)
             return new VFloat(LoadStridedFast(source, baseIndex, stride, field));
 #endif
 #if NET11_0_OR_GREATER
@@ -1196,7 +1201,7 @@ public static partial class Memory
         // importing this method: stride is a constant at the call site, and a branch that is
         // already dead never charges its callee to the caller's inlining budget.
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VInt.LaneCount * sizeof(int) == 16 && stride is 2 or 3 or 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && stride is 2 or 3 or 4)
             return new VInt(LoadStridedFast(source, baseIndex, stride, field));
 #endif
 #if NET11_0_OR_GREATER
@@ -1214,7 +1219,7 @@ public static partial class Memory
         // importing this method: stride is a constant at the call site, and a branch that is
         // already dead never charges its callee to the caller's inlining budget.
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VDouble.LaneCount * sizeof(double) == 16 && stride is 2 or 3 or 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && stride is 2 or 3 or 4)
             return new VDouble(LoadStridedFast(source, baseIndex, stride, field));
 #endif
 #if NET11_0_OR_GREATER
@@ -1232,7 +1237,7 @@ public static partial class Memory
         // importing this method: stride is a constant at the call site, and a branch that is
         // already dead never charges its callee to the caller's inlining budget.
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VLong.LaneCount * sizeof(long) == 16 && stride is 2 or 3 or 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && stride is 2 or 3 or 4)
             return new VLong(LoadStridedFast(source, baseIndex, stride, field));
 #endif
 #if NET11_0_OR_GREATER
@@ -1251,7 +1256,7 @@ public static partial class Memory
     public static void StoreStrided(Span<float> destination, int baseIndex, int stride, int field, VFloat values, VMask mask)
     {
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VFloat.LaneCount * sizeof(float) == 16 && stride is 2 or 3 or 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && stride is 2 or 3 or 4)
         {
             StoreStridedFast(destination, baseIndex, stride, field, values.V, Vector.AsVectorSingle(mask.Bits));
             return;
@@ -1272,7 +1277,7 @@ public static partial class Memory
     public static void StoreStrided(Span<int> destination, int baseIndex, int stride, int field, VInt values, VMask mask)
     {
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VInt.LaneCount * sizeof(int) == 16 && stride is 2 or 3 or 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && stride is 2 or 3 or 4)
         {
             StoreStridedFast(destination, baseIndex, stride, field, values.V, mask.Bits);
             return;
@@ -1293,7 +1298,7 @@ public static partial class Memory
     public static void StoreStrided(Span<double> destination, int baseIndex, int stride, int field, VDouble values, VMaskD mask)
     {
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VDouble.LaneCount * sizeof(double) == 16 && stride is 2 or 3 or 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && stride is 2 or 3 or 4)
         {
             StoreStridedFast(destination, baseIndex, stride, field, values.V, Vector.AsVectorDouble(mask.Bits));
             return;
@@ -1314,7 +1319,7 @@ public static partial class Memory
     public static void StoreStrided(Span<long> destination, int baseIndex, int stride, int field, VLong values, VMaskD mask)
     {
 #if NET9_0_OR_GREATER
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VLong.LaneCount * sizeof(long) == 16 && stride is 2 or 3 or 4)
+        if (SimdDispatch.AdvSimdArm64Gang() && stride is 2 or 3 or 4)
         {
             StoreStridedFast(destination, baseIndex, stride, field, values.V, mask.Bits);
             return;
@@ -1354,7 +1359,7 @@ public static partial class Memory
 #if NET9_0_OR_GREATER
         unsafe
         {
-            if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && Vector<T>.Count * sizeof(T) == 16)
+            if (SimdDispatch.AdvSimdArm64Gang())
             {
                 fixed (T* p = source)
                 {
@@ -1406,7 +1411,7 @@ public static partial class Memory
 #if NET9_0_OR_GREATER
         unsafe
         {
-            if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && Vector<T>.Count * sizeof(T) == 16)
+            if (SimdDispatch.AdvSimdArm64Gang())
             {
                 fixed (T* p = destination)
                 {

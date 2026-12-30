@@ -33,12 +33,14 @@ public static partial class Memory
     private interface IFloatOperation
     {
         static abstract Vector<float> Apply(Vector<float> a, Vector<float> gain, Vector<float> b);
+        static abstract Vector256<float> Apply(Vector256<float> a, Vector256<float> gain, Vector256<float> b);
         static abstract Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b);
     }
 
     private readonly struct Sum : IFloatOperation
     {
         public static Vector<float> Apply(Vector<float> a, Vector<float> gain, Vector<float> b) => a + b;
+        public static Vector256<float> Apply(Vector256<float> a, Vector256<float> gain, Vector256<float> b) => a + b;
         public static Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b) => a + b;
     }
 
@@ -46,9 +48,15 @@ public static partial class Memory
     {
         public static Vector<float> Apply(Vector<float> a, Vector<float> gain, Vector<float> b)
             => VFloat.MulAdd(new(a), new(gain), new(b)).V;
+        public static Vector256<float> Apply(Vector256<float> a, Vector256<float> gain, Vector256<float> b)
+#if NET9_0_OR_GREATER
+            => Vector256.MultiplyAddEstimate(a, gain, b);
+#else
+            => SimdDispatch.HasFma() ? Fma.MultiplyAdd(a, gain, b) : (a * gain) + b;
+#endif
         public static Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b)
             // Match the rounding of the ordinary gang, even when FMA is disabled.
-            => Fma.IsSupported || VFloat.LaneCount == 16
+            => SimdDispatch.HasFma() || VFloat.LaneCount == 16
 #if NET9_0_OR_GREATER
                 ? Vector512.FusedMultiplyAdd(a, gain, b)
 #else
@@ -72,9 +80,9 @@ public static partial class Memory
         int w = Vector<float>.Count;
         // For short SSE sums the simple vector loop was faster in testing.
         // Avoid the extra alias checks and unrolled loop setup.
-        if (Sse.IsSupported && w == 4 && typeof(TOp) == typeof(Sum) && end - start < 2048)
+        if (SimdDispatch.HasSse() && !SimdDispatch.AcceleratesVector256() && w == 4 && typeof(TOp) == typeof(Sum) && end - start < 2048)
             return start;
-        if (!Vector.IsHardwareAccelerated || start < 0 || end <= start || end - start < 8 * w ||
+        if (!SimdDispatch.AcceleratesVector() || start < 0 || end <= start || end - start < 8 * w ||
             end > a.Length || end > b.Length || end > output.Length)
         {
             return start;
@@ -88,10 +96,10 @@ public static partial class Memory
             return start;
 
         // A parallel worker may own just one chunk of a much larger output.
-        bool stream = output.Length >= 1 << 21 && end - start >= 16384 && (Sse.IsSupported || AdvSimd.Arm64.IsSupported);
+        bool stream = output.Length >= 1 << 21 && end - start >= 16384 && SimdDispatch.CanStream();
         // Vector<float> can stay at 256 bits even when the CPU supports AVX-512.
         // Use whole cache lines for cached output as well on wide targets.
-        if (stream || (Avx512F.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams))
+        if (stream || SimdDispatch.UseWideStreams() || (SimdDispatch.AcceleratesVector256() && w != 8))
             return AlignedBlocks<TOp>(a, b, output, start, end, gain, stream);
 
         return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
@@ -143,7 +151,7 @@ public static partial class Memory
     public static int AddStreaming(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
         Span<float> output, int start, int end)
     {
-        if ((!Sse.IsSupported && !AdvSimd.Arm64.IsSupported) || output.Length < 1 << 21 ||
+        if (!SimdDispatch.CanStream() || output.Length < 1 << 21 ||
             !CanProcess(a, b, output, start, end, 16384))
         {
             return start;
@@ -193,7 +201,7 @@ public static partial class Memory
             for (int j = start; j < i; j += w)
                 TOp.Apply(Vector.Load(x + j), scale, Vector.Load(y + j)).Store(dst + j);
 
-            if (Avx512F.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams)
+            if (SimdDispatch.UseWideStreams())
             {
                 var wide = Vector512.Create(gain);
                 if (stream)
@@ -209,6 +217,19 @@ public static partial class Memory
                         TOp.Apply(Vector512.Load(x + i), wide, Vector512.Load(y + i)).StoreAligned(dst + i);
                 }
             }
+            else if (SimdDispatch.AcceleratesVector256() && w != 8)
+            {
+                // Also honor the Zen 4 stream policy if Vector<T> was set to 512 bits.
+                var mid = Vector256.Create(gain);
+                for (; i <= stop - 8; i += 8)
+                {
+                    var value = TOp.Apply(Vector256.Load(x + i), mid, Vector256.Load(y + i));
+                    if (stream)
+                        value.StoreAlignedNonTemporal(dst + i);
+                    else
+                        value.StoreAligned(dst + i);
+                }
+            }
             else
             {
                 for (; i <= stop - (4 * w); i += 4 * w)
@@ -217,7 +238,7 @@ public static partial class Memory
                     var v1 = TOp.Apply(Vector.Load(x + i + w), scale, Vector.Load(y + i + w));
                     var v2 = TOp.Apply(Vector.Load(x + i + (2 * w)), scale, Vector.Load(y + i + (2 * w)));
                     var v3 = TOp.Apply(Vector.Load(x + i + (3 * w)), scale, Vector.Load(y + i + (3 * w)));
-                    if (AdvSimd.Arm64.IsSupported && w == 4)
+                    if (SimdDispatch.AdvSimdArm64Gang())
                     {
                         AdvSimd.Arm64.StorePairNonTemporal(dst + i, v0.AsVector128(), v1.AsVector128());
                         AdvSimd.Arm64.StorePairNonTemporal(dst + i + 8, v2.AsVector128(), v3.AsVector128());
@@ -250,7 +271,7 @@ public static partial class Memory
     public static unsafe int MultiplyHigh(ReadOnlySpan<short> a, ReadOnlySpan<short> b,
         Span<short> output, int start, int end)
     {
-        if ((!Avx2.IsSupported && !System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported) ||
+        if ((!SimdDispatch.HasAvx2() && !SimdDispatch.HasAdvSimd()) ||
             !CanProcess(a, b, output, start, end, 4096))
         {
             return start;
@@ -259,12 +280,12 @@ public static partial class Memory
         int i = start;
         fixed (short* x = a, y = b, dst = output)
         {
-            if (Avx512BW.IsSupported && !ProcessorPolicy.Settings.Prefer256BitStreams)
+            if (SimdDispatch.UseWideStreams() && SimdDispatch.HasAvx512BW())
             {
                 for (; i <= end - 32; i += 32)
                     Avx512BW.MultiplyHigh(Vector512.Load(x + i), Vector512.Load(y + i)).Store(dst + i);
             }
-            else if (Avx2.IsSupported)
+            else if (SimdDispatch.HasAvx2())
             {
                 for (; i <= end - 16; i += 16)
                     Avx2.MultiplyHigh(Vector256.Load(x + i), Vector256.Load(y + i)).Store(dst + i);
@@ -289,7 +310,12 @@ public static partial class Reduce
     /// <summary>Fold full blocks of a float minimum or maximum. Returns the first unprocessed index.</summary>
     public static int Extremum(ReadOnlySpan<float> source, int start, int end, bool maximum, ref float result)
     {
-        if (!Avx.IsSupported || VFloat.LaneCount != 8 || start < 0 || end <= start || end > source.Length || end - start < 128)
+        if (start < 0 || end <= start || end > source.Length || end - start < 128)
+            return start;
+
+        if (SimdDispatch.CanUseAvx512F())
+            return Extremum512(source, start, end, maximum, ref result);
+        if (!SimdDispatch.CanUseAvx())
             return start;
 
         // This kernel tracks NaNs separately and resolves signed zero after
@@ -336,19 +362,70 @@ public static partial class Reduce
         if (unordered.ExtractMostSignificantBits() != 0)
             return start;
         var lanes = maximum ? MaxNative(MaxNative(a, b), MaxNative(c, d)) : MinNative(MinNative(a, b), MinNative(c, d));
-        var values = new VFloat(lanes.AsVector());
-        float value = maximum ? Max(values) : Min(values);
+        float value;
+        if (VFloat.LaneCount == 8)
+        {
+            var values = new VFloat(lanes.AsVector());
+            value = maximum ? Max(values) : Min(values);
+        }
+        else
+        {
+            value = lanes[0];
+            for (int lane = 1; lane < Vector256<float>.Count; lane++)
+                value = maximum ? MathF.Max(value, lanes[lane]) : MathF.Min(value, lanes[lane]);
+        }
+
+        return FinishExtremum(source, start, (int)i, maximum, value, ref result);
+    }
+
+    // The same 32-element prefix as the AVX kernel, independent of Vector<float>.Count.
+    private static int Extremum512(ReadOnlySpan<float> source, int start, int end, bool maximum, ref float result)
+    {
+#if NET9_0_OR_GREATER
+        static Vector512<float> MinNative(Vector512<float> a, Vector512<float> b) => Vector512.MinNative(a, b);
+        static Vector512<float> MaxNative(Vector512<float> a, Vector512<float> b) => Vector512.MaxNative(a, b);
+#else
+        static Vector512<float> MinNative(Vector512<float> a, Vector512<float> b) => Avx512F.Min(a, b);
+        static Vector512<float> MaxNative(Vector512<float> a, Vector512<float> b) => Avx512F.Max(a, b);
+#endif
+        var a = Vector512.Create(maximum ? float.NegativeInfinity : float.PositiveInfinity);
+        var b = a;
+        var unordered = Vector512<float>.Zero;
+        ref float first = ref MemoryMarshal.GetReference(source);
+        int i = start;
+        for (; i <= end - 32; i += 32)
+        {
+            var x = Vector512.LoadUnsafe(ref first, (uint)i);
+            var y = Vector512.LoadUnsafe(ref first, (uint)(i + 16));
+            unordered |= Avx512F.CompareUnordered(x, y);
+            a = maximum ? MaxNative(a, x) : MinNative(a, x);
+            b = maximum ? MaxNative(b, y) : MinNative(b, y);
+        }
+
+        if (unordered.ExtractMostSignificantBits() != 0)
+            return start;
+        var lanes = maximum ? MaxNative(a, b) : MinNative(a, b);
+        float value = lanes[0];
+        for (int lane = 1; lane < Vector512<float>.Count; lane++)
+            value = maximum ? MathF.Max(value, lanes[lane]) : MathF.Min(value, lanes[lane]);
+        return FinishExtremum(source, start, i, maximum, value, ref result);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FinishExtremum(ReadOnlySpan<float> source, int start, int i, bool maximum,
+        float value, ref float result)
+    {
         if (value == 0f)
         {
             // A zero tie returns the second operand on x86. Resolve the sign
             // once for the whole prefix using an exact bitwise search.
             int preferred = maximum ? 0 : int.MinValue;
-            var bits = MemoryMarshal.Cast<float, int>(source[start..(int)i]);
+            var bits = MemoryMarshal.Cast<float, int>(source[start..i]);
             if (bits.Contains(preferred))
                 value = BitConverter.Int32BitsToSingle(preferred);
         }
 
         result = maximum ? MathF.Max(result, value) : MathF.Min(result, value);
-        return (int)i;
+        return i;
     }
 }

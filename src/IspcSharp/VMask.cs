@@ -94,7 +94,7 @@ public readonly struct VMask(Vector<int> bits) : IEquatable<VMask>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong CombineBits(VMask a, VMask b, VMask c, VMask d)
     {
-        if (LaneCount == 4 && System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
+        if (SimdDispatch.AdvSimdGang())
         {
             // NEON lacks a direct movemask. Each lane is 0 or -1, so it
             // survives narrowing and all 16 signs can be extracted together.

@@ -143,13 +143,13 @@ public readonly struct VFloat : IEquatable<VFloat>
         => new(Vector.MultiplyAddEstimate(a.V, b.V, c.V));
 #else
     {
-        if (Avx512F.IsSupported && LaneCount == Vector512<float>.Count)
+        if (SimdDispatch.Avx512FGang())
             return new(Avx512F.FusedMultiplyAdd(a.V.AsVector512(), b.V.AsVector512(), c.V.AsVector512()).AsVector());
-        if (Fma.IsSupported && LaneCount == Vector256<float>.Count)
+        if (SimdDispatch.FmaGang256())
             return new(Fma.MultiplyAdd(a.V.AsVector256(), b.V.AsVector256(), c.V.AsVector256()).AsVector());
-        if (Fma.IsSupported && LaneCount == Vector128<float>.Count)
+        if (SimdDispatch.FmaGang128())
             return new(Fma.MultiplyAdd(a.V.AsVector128(), b.V.AsVector128(), c.V.AsVector128()).AsVector());
-        if (AdvSimd.IsSupported && LaneCount == Vector128<float>.Count)
+        if (SimdDispatch.AdvSimdGang())
             return new(AdvSimd.FusedMultiplyAdd(c.V.AsVector128(), a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return (a * b) + c;
     }
@@ -168,7 +168,7 @@ public readonly struct VFloat : IEquatable<VFloat>
     public static VFloat Select(VMask mask, VFloat ifTrue, VFloat ifFalse)
         // A precomputed mask lowers to three logical operations with
         // ConditionalSelect on AVX2. Keep the single blend for divergent loops.
-        => Avx.IsSupported && LaneCount == 8
+        => SimdDispatch.AvxGang()
             ? new(Avx.BlendVariable(ifFalse.V.AsVector256(), ifTrue.V.AsVector256(), mask.Bits.AsVector256().AsSingle()).AsVector())
             : new(Vector.ConditionalSelect(mask.Bits, ifTrue.V, ifFalse.V));
 

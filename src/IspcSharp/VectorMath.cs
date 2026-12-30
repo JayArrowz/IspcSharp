@@ -3,8 +3,8 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 #if !NET9_0_OR_GREATER
 using System.Runtime.Intrinsics;
-#endif
 using System.Runtime.Intrinsics.X86;
+#endif
 
 namespace IspcSharp;
 
@@ -55,7 +55,7 @@ public static class VectorMath
     public static VFloat ClampOrdered(VFloat x, VFloat lo, VFloat hi)
     {
         // MAXPS and MINPS return the second operand for NaNs and signed-zero ties.
-        if (Avx.IsSupported && VFloat.LaneCount == 8)
+        if (SimdDispatch.AvxGang())
         {
 #if NET9_0_OR_GREATER
             return new(Vector.MinNative(hi.V, Vector.MaxNative(lo.V, x.V)));
@@ -352,7 +352,7 @@ public static class VectorMath
     {
         // sin(x) cos(x) = sin(2x) / 2. With FMA the split reduction
         // retains its precision over the documented range even after doubling.
-        if (System.Runtime.Intrinsics.X86.Fma.IsSupported || System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
+        if (SimdDispatch.HasFastMultiplyAdd())
             return Sin(x + x) * new VFloat(0.5f);
 
         // Without FMA, reduce before doubling to keep the products exact.

@@ -42,7 +42,7 @@ public static class LaneBits
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong PrefixXor(ulong bits)
     {
-        if (Pclmulqdq.IsSupported)
+        if (SimdDispatch.HasPclmulqdq())
         {
             // Each coefficient of this polynomial product is one prefix parity.
             return Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(bits),
@@ -76,7 +76,7 @@ public static class LaneBits
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VInt PopCount(VInt x)
     {
-        if (Avx2.IsSupported && Vector<int>.Count == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             var input = x.V.AsVector256().AsByte();
             // Each half of VPSHUFB needs its own copy of the 4-bit population counts.
@@ -99,6 +99,10 @@ public static class LaneBits
 
     public static VInt LeadingZeros(VInt x)
     {
+        if (SimdDispatch.Avx512CDGang())
+            return new(Avx512CD.LeadingZeroCount(x.V.AsVector512()).AsVector());
+        if (SimdDispatch.Avx512CDVLGang())
+            return new(Avx512CD.VL.LeadingZeroCount(x.V.AsVector256()).AsVector());
         var v = Vector.AsVectorUInt32(x.V);
         v |= v >> 1;
         v |= v >> 2;
@@ -110,15 +114,15 @@ public static class LaneBits
 
     public static VInt TrailingZeros(VInt x) => PopCount(new VInt(~x.V & (x.V - Vector<int>.One)));
 
-    public static uint Deposit(uint x, uint mask) => Bmi2.IsSupported
+    public static uint Deposit(uint x, uint mask) => SimdDispatch.HasBmi2()
         ? Bmi2.ParallelBitDeposit(x, mask) : (uint)Deposit((ulong)x, mask);
 
-    public static uint Extract(uint x, uint mask) => Bmi2.IsSupported
+    public static uint Extract(uint x, uint mask) => SimdDispatch.HasBmi2()
         ? Bmi2.ParallelBitExtract(x, mask) : (uint)Extract((ulong)x, mask);
 
     public static ulong Deposit(ulong x, ulong mask)
     {
-        if (Bmi2.X64.IsSupported)
+        if (SimdDispatch.HasBmi2X64())
             return Bmi2.X64.ParallelBitDeposit(x, mask);
         ulong result = 0;
         while (mask != 0)
@@ -134,7 +138,7 @@ public static class LaneBits
 
     public static ulong Extract(ulong x, ulong mask)
     {
-        if (Bmi2.X64.IsSupported)
+        if (SimdDispatch.HasBmi2X64())
             return Bmi2.X64.ParallelBitExtract(x, mask);
         ulong result = 0;
         for (ulong bit = 1; mask != 0; bit <<= 1)
