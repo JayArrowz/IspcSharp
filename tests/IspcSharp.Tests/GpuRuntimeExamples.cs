@@ -253,7 +253,7 @@ internal sealed partial class RuntimeExample(ISymbol member)
             else if (Owner == "HalfIO" || (Owner.StartsWith('V') && (Name.StartsWith("Load", StringComparison.Ordinal) ||
                 Name.StartsWith("Store", StringComparison.Ordinal))) || (Owner == "Memory" &&
                 (Name is "Gather" or "GatherCoherent" && method.Parameters.Length < 5 ||
-                 Name is "Scatter" or "LoadStrided" or "StoreStrided" or "LoadStreaming" or "PackedLoadActive" or "PackedStoreActive" or "GatherExtremum")))
+                 Name is "Scatter" or "LoadStrided" or "StoreStrided" or "LoadStreaming" or "PackedLoadActive" or "PackedStoreActive" or "PackedStoreBits" or "GatherExtremum")))
             {
                 MemoryCall(method);
             }

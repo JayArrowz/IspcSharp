@@ -36,7 +36,7 @@ internal sealed partial class SpirvEmitter
         bool span = args.Length == 1 && method.ContainingType.Name == "VFloat" && name is "Load" or "Store";
         if (name is not ("LoadStreaming" or "Load16" or "Store16" or "Load" or "LoadMasked" or "LoadZeroExtend" or "LoadSignExtend" or "Store" or
             "StoreMasked" or "StoreNarrow" or "StoreNonTemporal" or "Gather" or "GatherCoherent" or
-            "Scatter" or "GatherExtremum" or "LoadStrided" or "StoreStrided" or "PackedStoreActive" or "PackedLoadActive") ||
+            "Scatter" or "GatherExtremum" or "LoadStrided" or "StoreStrided" or "PackedStoreActive" or "PackedStoreBits" or "PackedLoadActive") ||
             (!span && args.Length < 2) || ManualPlan.Buffer(args[0]) is not { } p || KernelParameter.BufferElement(p.Type) is not { } element ||
             !GpuTypes.Scalar(element) || !SymbolEqualityComparer.Default.Equals(p.ContainingSymbol,
                 compilation.GetSemanticModel(ir.Entry.SyntaxTree).GetEnclosingSymbol(ir.Entry.SpanStart)))
@@ -94,6 +94,17 @@ internal sealed partial class SpirvEmitter
             if (!indexed && !store)
                 mask = Or(mask, And(Not(Less(index, I(0))), InRange(buffer, Sub(Add(index, Width(vector)), I(1)))));
             enabled = And(enabled, mask);
+        }
+
+        if (name == "PackedStoreBits")
+        {
+            // The CPU may use excess space, but exact stores also satisfy the
+            // scratch contract. A ulong only addresses the first 64 byte lanes.
+            uint shift = _m.Result(Op.BitwiseAnd, _m.Int, _lane, I(63));
+            uint bitAtLane = _m.Result(Op.ShiftLeftLogical, _m.ULong, _m.Constant(_m.ULong, 1), shift);
+            uint selected = _m.Result(Op.BitwiseAnd, _m.ULong, Value(args[3]), bitAtLane);
+            uint active = _m.Result(Op.INotEqual, _m.Bool, selected, _m.Constant(_m.ULong, 0));
+            enabled = And(enabled, And(Less(_lane, I(64)), active));
         }
 
         int maskAt = method.Parameters.FirstOrDefault(x => x.Name == "mask")?.Ordinal ?? -1;

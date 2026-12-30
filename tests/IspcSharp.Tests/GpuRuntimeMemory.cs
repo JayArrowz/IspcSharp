@@ -24,6 +24,8 @@ internal sealed partial class RuntimeExample
         string data = Bind(element.ToDisplayString(), writes ? shape : "Input", 11, 2);
         string Arg(IParameterSymbol p)
         {
+            if (Name == "PackedStoreBits" && p.Ordinal >= 3)
+                return p.Ordinal == 3 ? "0xaaaaaaaaaaaaaaaaUL" : "false";
             if (p.Ordinal == 0)
                 return $"({first.ToDisplayString()}){data}";
             if (Name is "LoadStrided" or "StoreStrided" && p.Ordinal is 2 or 3)

@@ -73,6 +73,19 @@ int written = DecimalUtf8.Format(values, bytes, ends);
 
 The formatter adds no separators. Use the offsets to place numbers in your own output format. [CPU and Vulkan examples, hardware requirements and timings](benchmarks/DecimalResults.md) also cover `Memory.PackedStoreActive` for bytes and the two `VLong.MultiplyAdd52` operations.
 
+### Working directly with byte masks
+
+Use `LaneBits.PrefixXor(bits)` to compute inclusive parity over a 64-bit mask. For example, if bit *i* marks an unescaped quote, bit *i* of the result tells you whether you are inside a string after that byte. XOR the result with all ones when a block starts inside a string.
+
+```csharp
+VByte block = VByte.Load(input, offset);
+ulong keep = (block < 128).ToBitmask();
+int count = Memory.PackedStoreBits(output, written, block, keep);
+written += count;
+```
+
+Bit zero selects the first byte. The default store touches only the selected prefix. For private streaming output, passing `allowScratch: true` permits overlapping stores within one full vector at the destination. Advance by the returned count and keep the remaining capacity free for scratch. On AVX2 this uses a shared 512 KiB shuffle table initialized on first use. On .NET 10+ with VBMI2 support for the vector width it uses hardware byte compression. Generated Vulkan stores are exact in either mode. A 64-bit mask selects at most the first 64 byte lanes, even in a wider GPU group.
+
 ## GPU compute
 
 [Transfer buffers, command replay and automatic CPU/GPU selection](benchmarks/SubmissionResults.md) describes the current source build, with an RTX 3080 comparison against 2.0.0.

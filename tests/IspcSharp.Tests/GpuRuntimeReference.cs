@@ -33,6 +33,8 @@ internal sealed partial class RuntimeExample
             return 0x55555555aaaaaaaaUL;
         if (Owner == "UnsignedLanes" && Name == "Sum")
             return unchecked((uint)value * (uint)(width / Spmd.LaneCount));
+        if (Name == "PackedStoreBits")
+            return 32;
         if (Name == "PackedStoreActive")
             return Lanes(((IMethodSymbol)member).Parameters[2].Type.Name, width) / 2;
         if (Name is "CountActive" or "ReduceAdd" || (Owner == "Reduce" && Name == "Add"))
@@ -92,6 +94,10 @@ internal sealed partial class RuntimeExample
                 if (shape == "Scalar")
                 {
                     value = WideScalar(value);
+                }
+                else if (Name == "PackedStoreBits")
+                {
+                    value = i < 32 ? cpu.GetValue(0)! : 91;
                 }
                 else if (Name == "PackedStoreActive")
                 {

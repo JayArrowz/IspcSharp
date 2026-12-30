@@ -542,6 +542,18 @@ internal sealed partial class SpirvEmitter(KernelIr ir, Compilation compilation,
             }
         }
 
+        if (owner == "IspcSharp.LaneBits" && method.Name == "PrefixXor")
+        {
+            uint prefix = args[0];
+            for (int shift = 1; shift < 64; shift *= 2)
+            {
+                uint prior = _m.Result(Op.ShiftLeftLogical, type, prefix, I(shift));
+                prefix = _m.Result(Op.BitwiseXor, type, prefix, prior);
+            }
+
+            return prefix;
+        }
+
         if (owner == "IspcSharp.LaneBits" && args.Length == 2 && (type == _m.UInt || type == _m.ULong) && method.Name is "Deposit" or "Extract")
             return PermuteBits(args[0], args[1], method.Name == "Deposit", type);
 

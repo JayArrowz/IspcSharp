@@ -9,6 +9,25 @@ namespace IspcSharp;
 /// <summary>Integer bit operations. Counts stay in their original lane width.</summary>
 public static class LaneBits
 {
+    /// <summary>Bit i is the parity of input bits 0 through i, inclusive.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong PrefixXor(ulong bits)
+    {
+        if (Pclmulqdq.IsSupported)
+        {
+            // Each coefficient of this polynomial product is one prefix parity.
+            return Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(bits),
+                Vector128.Create(ulong.MaxValue), 0).ToScalar();
+        }
+
+        bits ^= bits << 1;
+        bits ^= bits << 2;
+        bits ^= bits << 4;
+        bits ^= bits << 8;
+        bits ^= bits << 16;
+        return bits ^ (bits << 32);
+    }
+
     public static int PopCount(int x) => BitOperations.PopCount((uint)x);
     public static int LeadingZeros(int x) => BitOperations.LeadingZeroCount((uint)x);
     public static int TrailingZeros(int x) => BitOperations.TrailingZeroCount((uint)x);

@@ -209,6 +209,7 @@ public class GpuApiAuditTests
             {
                 args[1] = method.ContainingType.Name switch
                 {
+                    "Memory" when method.Name == "PackedStoreBits" => "c.Base * 4",
                     "VByte" => "c.Base * 4",
                     "VShort" => "c.Base * 2",
                     _ => "c.Base"
