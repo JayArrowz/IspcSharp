@@ -65,7 +65,7 @@ internal sealed partial class SpirvModule
         When(Less(X, count), () =>
         {
             uint valid = Result(Op.IEqual, Bool, LoadElement(Int, flags, X), C(0));
-            When(valid, () => Emit(Op.Store, Element(Int, output, X), LoadElement(Int, input, X)));
+            When(valid, () => Emit(Op.Store, Element(Int, output, X), Result(Op.BitwiseAnd, Int, LoadElement(Int, input, X), C(255))));
             uint previous = GuardedLoad(Int, flags, SubI(X, C(1)), Less(C(0), X));
             uint firstInvalid = Both(Result(Op.LogicalNot, Bool, valid), Result(Op.IEqual, Bool, previous, C(0)));
             uint last = Both(valid, Result(Op.IEqual, Bool, AddI(X, C(1)), count));

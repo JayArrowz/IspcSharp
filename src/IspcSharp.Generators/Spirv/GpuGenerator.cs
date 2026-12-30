@@ -89,6 +89,8 @@ internal static partial class GpuGenerator
             if (ns.Length != 0)
                 _ = code.AppendLine($"namespace {ns};");
             _ = code.AppendLine(header).AppendLine("{");
+            if (ir.Plan.Ordered is { } orderedRange)
+                return OrderedGpu(code, hint, access, symbol, name, parameters, orderedRange, model);
             var manual = ir.Plan.Manual;
             if (manual?.Bulk is { } operation)
             {

@@ -144,6 +144,17 @@ internal sealed record KernelIr(KernelPlan Plan, SyntaxNode Domain, string X, st
             return null;
         }
 
+        if (simpleShape && !is2D && spmdForeaches.Count == 1 && fe is ForEachStatementSyntax range &&
+            OrderedRange.Bind(method, range, model) is { } ordered)
+        {
+            var signature = model.GetDeclaredSymbol(method)!.Parameters.Select(p =>
+                new KernelParameter(Classify(p.Type.ToDisplayString()), KernelParameter.BufferElement(p.Type) != null));
+            var orderedPlan = new KernelPlan(loopVar, "", false, false, false, true, 0, 1, default,
+                new([.. signature]), default, default, null, null, new(default, default), null)
+            { Ordered = ordered };
+            return new(orderedPlan, fe, loopVar, "", "0", "", "", "", "", "", false, false, false, true, pre, [], []);
+        }
+
         var lane = spmdForeaches.SelectMany(f => f.Statement is BlockSyntax block
             ? block.Statements : SyntaxFactory.SingletonList(f.Statement)).ToArray();
         var body = fe.Statement is BlockSyntax b ? b.Statements : LaneList(lane);

@@ -282,6 +282,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             return null;
         }
 
+        if (kernel.Plan?.Ordered is { } ordered)
+            return OrderedCpu.Emit(kernel, ordered);
         if (kernel.Plan?.Manual is { } manual)
             return manual.CpuSource;
 

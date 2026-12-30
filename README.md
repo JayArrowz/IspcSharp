@@ -89,6 +89,30 @@ public static int AsciiPrefix(ReadOnlySpan<short> src, Span<byte> dst)
 
 Use constant settings and pass the two buffers in parameter order. For the quoted filter, the first two bytes designate quote and escape. The remaining four are removed outside quotes. Provide a destination at least as long as the input. By default the unused suffix is preserved. Set `exact: false` to allow scratch writes. The SIMD loop combines two 32-byte vectors per mask when available. `OutsideQuotes_ParallelSimd` accepts `ReadOnlyMemory<byte>` and `Memory<byte>`. It computes both possible starting states per chunk, resolves their prefix and writes the result in order. Vulkan uses a prefix maximum to find escape runs and two scans for quote parity and output positions. `AsciiPrefix_Simd` and `AsciiPrefix_Gpu` stop before the first non-ASCII code unit, either excluded byte or a value below the minimum.
 
+The generator can carry booleans across iterations of a single `Spmd.Range`. Write the scalar reference once. Here the quote test reads the previous escape state, while the output condition reads the updated quote state.
+
+```csharp
+[Spmd(GenerateGpu = true)]
+public static int CompactRange(ReadOnlySpan<byte> input, Span<byte> output)
+{
+    bool inside = false, escaped = false;
+    int written = 0;
+    foreach (int i in Spmd.Range(input.Length))
+    {
+        byte b = input[i];
+        inside ^= b == '"' && !escaped;
+        escaped = b == '\\' && !escaped;
+        if (inside || (b != ' ' && b != '\t' && b != '\n' && b != '\r'))
+            output[written++] = b;
+    }
+    return written;
+}
+```
+
+Use `CompactRange_Simd` to preserve the output suffix, `CompactRange_ScratchSimd` when the unused suffix may be overwritten, or `CompactRange_ParallelSimd` for disjoint memory buffers. Provide space for the entire input. Exact in-place compaction is supported and uses a sequential CPU loop. `CompactRange_Gpu` accepts resident buffers and either returns the count or writes it to another device buffer.
+
+The same generator supports a prefix copy with a conditional `break` and variable-length integer expansion with a `do` loop, constant remainder and division, optional reversal and one end offset per input. The [ordered range tests](tests/IspcSharp.Tests/OrderedRangeTests.cs) include non-JSON examples. See the [supported loop forms](https://github.com/JayArrowz/IspcSharp/wiki/Byte-streams#supported-forms) for restrictions.
+
 For a custom ordered stream, declare scalar locals before a single synchronous `Spmd.Foreach` and return an `int` after it. The generated CPU driver preserves the captures and their order. Vulkan processes the gangs in one workgroup so that carry state is available before the next gang starts. These arbitrary dependencies preclude an automatic parallel CPU driver. Use the recognized filters above for parallel compaction. `[Spmd(Unroll = 2)]` through `Unroll = 4` repeat full gangs in manual 1D loops and noncompact 2D rows, leaving the masked tail intact. See [the CPU and Vulkan tests](tests/IspcSharp.Tests/StreamTests.cs).
 
 ## Integer formatting and byte packing

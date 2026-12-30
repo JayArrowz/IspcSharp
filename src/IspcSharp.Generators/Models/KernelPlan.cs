@@ -14,6 +14,7 @@ internal sealed record KernelPlan(string X, string Y, bool Is2D, bool Tiled, boo
     EquatableReadOnlyList<KeyValuePair<string, Kind>> Locals, EquatableReadOnlyList<ReductionInfo> Reductions,
     string? Cursor, string? Destination, KernelEffects Effects, RowDomain? Rows)
 {
+    public OrderedRange? Ordered { get; init; }
     public ManualPlan? Manual { get; init; }
 
     // Attach the qualified CPU syntax to the existing domain and statement
