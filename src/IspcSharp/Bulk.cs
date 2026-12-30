@@ -318,11 +318,27 @@ public static partial class Reduce
         if (!SimdDispatch.CanUseAvx())
             return start;
 
-        // This kernel tracks NaNs separately and resolves signed zero after
-        // the loop. Keep native min/max semantics for each accumulator.
+        // AVX10.2 MINMAX propagates NaNs and keeps the result sign with
+        // controls 0x04 (min) and 0x05 (max). Earlier ISAs track NaNs separately.
+        // In both cases leave a NaN prefix to the ordinary reduction.
 #if NET9_0_OR_GREATER
-        static Vector256<float> MinNative(Vector256<float> a, Vector256<float> b) => Vector256.MinNative(a, b);
-        static Vector256<float> MaxNative(Vector256<float> a, Vector256<float> b) => Vector256.MaxNative(a, b);
+        static Vector256<float> MinNative(Vector256<float> a, Vector256<float> b)
+        {
+#if NET10_0_OR_GREATER
+            if (SimdDispatch.HasAvx10v2())
+                return Avx10v2.MinMax(a, b, 0x04);
+#endif
+            return Vector256.MinNative(a, b);
+        }
+
+        static Vector256<float> MaxNative(Vector256<float> a, Vector256<float> b)
+        {
+#if NET10_0_OR_GREATER
+            if (SimdDispatch.HasAvx10v2())
+                return Avx10v2.MinMax(a, b, 0x05);
+#endif
+            return Vector256.MaxNative(a, b);
+        }
 #else
         static Vector256<float> MinNative(Vector256<float> a, Vector256<float> b) => Avx.Min(a, b);
         static Vector256<float> MaxNative(Vector256<float> a, Vector256<float> b) => Avx.Max(a, b);
@@ -340,7 +356,8 @@ public static partial class Reduce
             var y = Vector256.LoadUnsafe(ref first, i + 8);
             var z = Vector256.LoadUnsafe(ref first, i + 16);
             var w = Vector256.LoadUnsafe(ref first, i + 24);
-            unordered |= Avx.CompareUnordered(x, y) | Avx.CompareUnordered(z, w);
+            if (!SimdDispatch.HasAvx10v2())
+                unordered |= Avx.CompareUnordered(x, y) | Avx.CompareUnordered(z, w);
             if (maximum)
             {
                 a = MaxNative(a, x);
@@ -362,6 +379,8 @@ public static partial class Reduce
         if (unordered.ExtractMostSignificantBits() != 0)
             return start;
         var lanes = maximum ? MaxNative(MaxNative(a, b), MaxNative(c, d)) : MinNative(MinNative(a, b), MinNative(c, d));
+        if (SimdDispatch.HasAvx10v2() && !Vector256.EqualsAll(lanes, lanes))
+            return start;
         float value;
         if (VFloat.LaneCount == 8)
         {
@@ -382,8 +401,23 @@ public static partial class Reduce
     private static int Extremum512(ReadOnlySpan<float> source, int start, int end, bool maximum, ref float result)
     {
 #if NET9_0_OR_GREATER
-        static Vector512<float> MinNative(Vector512<float> a, Vector512<float> b) => Vector512.MinNative(a, b);
-        static Vector512<float> MaxNative(Vector512<float> a, Vector512<float> b) => Vector512.MaxNative(a, b);
+        static Vector512<float> MinNative(Vector512<float> a, Vector512<float> b)
+        {
+#if NET10_0_OR_GREATER
+            if (SimdDispatch.HasAvx10v2V512())
+                return Avx10v2.V512.MinMax(a, b, 0x04);
+#endif
+            return Vector512.MinNative(a, b);
+        }
+
+        static Vector512<float> MaxNative(Vector512<float> a, Vector512<float> b)
+        {
+#if NET10_0_OR_GREATER
+            if (SimdDispatch.HasAvx10v2V512())
+                return Avx10v2.V512.MinMax(a, b, 0x05);
+#endif
+            return Vector512.MaxNative(a, b);
+        }
 #else
         static Vector512<float> MinNative(Vector512<float> a, Vector512<float> b) => Avx512F.Min(a, b);
         static Vector512<float> MaxNative(Vector512<float> a, Vector512<float> b) => Avx512F.Max(a, b);
@@ -397,7 +431,8 @@ public static partial class Reduce
         {
             var x = Vector512.LoadUnsafe(ref first, (uint)i);
             var y = Vector512.LoadUnsafe(ref first, (uint)(i + 16));
-            unordered |= Avx512F.CompareUnordered(x, y);
+            if (!SimdDispatch.HasAvx10v2V512())
+                unordered |= Avx512F.CompareUnordered(x, y);
             a = maximum ? MaxNative(a, x) : MinNative(a, x);
             b = maximum ? MaxNative(b, y) : MinNative(b, y);
         }
@@ -405,6 +440,8 @@ public static partial class Reduce
         if (unordered.ExtractMostSignificantBits() != 0)
             return start;
         var lanes = maximum ? MaxNative(a, b) : MinNative(a, b);
+        if (SimdDispatch.HasAvx10v2V512() && !Vector512.EqualsAll(lanes, lanes))
+            return start;
         float value = lanes[0];
         for (int lane = 1; lane < Vector512<float>.Count; lane++)
             value = maximum ? MathF.Max(value, lanes[lane]) : MathF.Min(value, lanes[lane]);

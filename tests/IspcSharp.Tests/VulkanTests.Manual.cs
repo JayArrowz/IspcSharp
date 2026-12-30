@@ -51,6 +51,9 @@ public static partial class ManualKernels
     public static int SignedDot(sbyte[] x, sbyte[] y) => PackedMath.Dot(x, y);
 
     [Spmd(GenerateGpu = true)]
+    public static int MixedShortDot(ushort[] x, short[] y) => PackedMath.Dot(x, y);
+
+    [Spmd(GenerateGpu = true)]
     public static int ShortDot(short[] x, short[] y) => PackedMath.Dot(x, y);
 
     [Spmd(GenerateGpu = true)]
@@ -244,6 +247,9 @@ public partial class VulkanTests
         Assert.Equal(ManualKernels.PackedDot(x, y), ManualKernels.PackedDot_Gpu(gpu, a, b));
         Assert.Equal(ManualKernels.SignedDot(y, y), ManualKernels.SignedDot_Gpu(gpu, b, b));
         Assert.Equal(ManualKernels.ShortDot(z, z), ManualKernels.ShortDot_Gpu(gpu, c, c));
+        ushort[] u = Array.ConvertAll(z, v => unchecked((ushort)v));
+        using var d = gpu.Upload(u);
+        Assert.Equal(ManualKernels.MixedShortDot(u, z), ManualKernels.MixedShortDot_Gpu(gpu, d, c));
 
         uint[] words = Array.ConvertAll(x, v => v * 12345671u);
         byte[] lengths = Array.ConvertAll(x, v => (byte)(v % 33));

@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp.CompilerServices;
@@ -12,7 +13,7 @@ namespace IspcSharp.CompilerServices;
 /// <remarks>Keep feature probes inlinable so the JIT can discard unsupported paths.
 /// Only the processor-specific cost model needs a one-time initialization.</remarks>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public static class SimdDispatch
+public static partial class SimdDispatch
 {
     /// <summary>Can the loop combine complete gangs into a 512-bit block?</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -85,6 +86,26 @@ public static class SimdDispatch
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Ssse3Gang() => Ssse3.IsSupported && Vector<byte>.Count == 16;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool WasmGang() => PackedSimd.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool RdmGang() => Rdm.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512VbmiGang() => Avx512Vbmi.IsSupported && Vector<byte>.Count == 64;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512VbmiVLGang() => Avx512Vbmi.VL.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasPackedSimd() => PackedSimd.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512DQGang()
+        => (Avx512DQ.IsSupported && Vector<byte>.Count == 64) ||
+           (Avx512DQ.VL.IsSupported && Vector<byte>.Count is 16 or 32);
+
     // Fixed-size blocks and instructions that don't depend on the gang width.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool AcceleratesVector() => Vector.IsHardwareAccelerated;
@@ -156,6 +177,27 @@ public static class SimdDispatch
 
 #if NET10_0_OR_GREATER
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvxVnniInt8() => AvxVnniInt8.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvxVnniInt16() => AvxVnniInt16.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanUseAvxVnniInt16V512() => Vector512.IsHardwareAccelerated && AvxVnniInt16.V512.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx10v1() => Avx10v1.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx10v2() => Avx10v2.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx10v2V512() => Avx10v2.V512.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanPackInt32() => (Avx512F.VL.IsSupported || HasAvx10v1()) && Vector<byte>.Count is 16 or 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Avx512Vbmi2Gang() => Avx512Vbmi2.IsSupported && Vector<byte>.Count == 64;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -169,7 +211,53 @@ public static class SimdDispatch
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool HasAvxVnniInt8V512() => AvxVnniInt8.V512.IsSupported;
+#else
+    internal static bool HasAvx10v2() => false;
+    internal static bool HasAvx10v2V512() => false;
 #endif
+
+    /// <summary>Signed Q15 multiply-add with rounding and final saturation for generated short kernels.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VShort MultiplyAddQ15(VShort acc, VShort a, VShort b)
+    {
+#if NET10_0_OR_GREATER
+        if (Sve2Gang())
+            return new(SveMultiplyAddQ15(acc.V, a.V, b.V));
+#endif
+        if (RdmGang())
+        {
+            return new(Rdm.MultiplyRoundedDoublingAndAddSaturateHigh(
+                acc.V.AsVector128(), a.V.AsVector128(), b.V.AsVector128()).AsVector());
+        }
+
+        if (Avx512BWGang())
+            return AddRounded(acc, Avx512BW.MultiplyHighRoundScale(a.V.AsVector512(), b.V.AsVector512()).AsVector());
+        if (Avx2Gang())
+            return AddRounded(acc, Avx2.MultiplyHighRoundScale(a.V.AsVector256(), b.V.AsVector256()).AsVector());
+        if (Ssse3Gang())
+            return AddRounded(acc, Ssse3.MultiplyHighRoundScale(a.V.AsVector128(), b.V.AsVector128()).AsVector());
+
+        static VShort AddRounded(VShort c, Vector<short> product)
+        {
+            // PMULHRSW wraps +32768 to -32768 only for MinValue * MinValue.
+            // Add that positive carry before saturation, even for negative c.
+            var sign = new Vector<short>(short.MinValue);
+            var overflow = Vector.Equals(product, sign);
+            var corrected = Vector.Min(c.V, new Vector<short>(-1)) ^ sign;
+            var normal = VShort.AddSaturate(c, new VShort(product));
+            return new(Vector.ConditionalSelect(overflow, corrected, normal.V));
+        }
+
+        static Vector<int> Compute(Vector<int> c, Vector<int> x, Vector<int> y)
+        {
+            var sum = c + (((x * y) + new Vector<int>(16384)) >> 15);
+            return Vector.Min(Vector.Max(sum, new Vector<int>(short.MinValue)), new Vector<int>(short.MaxValue));
+        }
+
+        return new(Vector.Narrow(
+            Compute(Vector.WidenLower(acc.V), Vector.WidenLower(a.V), Vector.WidenLower(b.V)),
+            Compute(Vector.WidenUpper(acc.V), Vector.WidenUpper(a.V), Vector.WidenUpper(b.V))));
+    }
 
     // The inline feature check lets the JIT branch on the comparison directly.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

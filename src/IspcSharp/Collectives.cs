@@ -291,7 +291,23 @@ public static partial class Lanes
         => Shuffle(a, indices) | Shuffle(b, indices - (short)VShort.LaneCount);
 
     public static VByte Shuffle(VByte a, VByte b, VByte indices)
-        => Shuffle(a, indices) | Shuffle(b, indices - (byte)VByte.LaneCount);
+    {
+        if (SimdDispatch.Avx512VbmiGang())
+        {
+            var idx = indices.V.AsVector512();
+            var data = Avx512Vbmi.PermuteVar64x8x2(a.V.AsVector512(), idx, b.V.AsVector512());
+            return new VByte((data & Vector512.LessThan(idx, Vector512.Create((byte)128))).AsVector());
+        }
+
+        if (SimdDispatch.Avx512VbmiVLGang())
+        {
+            var idx = indices.V.AsVector256();
+            var data = Avx512Vbmi.VL.PermuteVar32x8x2(a.V.AsVector256(), idx, b.V.AsVector256());
+            return new VByte((data & Vector256.LessThan(idx, Vector256.Create((byte)64))).AsVector());
+        }
+
+        return Shuffle(a, indices) | Shuffle(b, indices - (byte)VByte.LaneCount);
+    }
 
     public static VInt ExclusiveScanAdd(VInt value, VMask mask)
         => ExclusiveScanAdd(VInt.Select(mask, value, VInt.Zero));

@@ -9,7 +9,8 @@ public static partial class GpuAlgorithms
         GpuBuffer<int> result) where T : unmanaged where U : unmanaged
     {
         if (x.Length != y.Length || !(((typeof(T) == typeof(byte) || typeof(T) == typeof(sbyte)) &&
-            typeof(U) == typeof(sbyte)) || (typeof(T) == typeof(short) && typeof(U) == typeof(short))))
+            typeof(U) == typeof(sbyte)) ||
+            ((typeof(T) == typeof(ushort) || typeof(T) == typeof(short)) && typeof(U) == typeof(short))))
         {
             throw new ArgumentException("Expected equal-length packed integer inputs.");
         }

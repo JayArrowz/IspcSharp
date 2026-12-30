@@ -196,7 +196,10 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                     case "Eq":
                         name = "Equals";
                         break;
-                    case "Min" or "Max" when element is not ("float" or "double"):
+                    case "Min" or "Max":
+                        if (element is "float" or "double")
+                            _version = System.Math.Max(_version, 9);
+                        break;
                     case "ConditionalSelect" or "GreaterThan" or "LessThan" or "LessThanOrEqual" or "GreaterThanOrEqual" or "Equals":
                     case "Abs" or "Sqrt" when element is "float" or "double":
                         break;

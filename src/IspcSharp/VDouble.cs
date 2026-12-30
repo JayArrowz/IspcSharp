@@ -218,10 +218,17 @@ public readonly struct VDouble : IEquatable<VDouble>
     public static VDouble Sqrt(VDouble x) => new(Vector.SquareRoot(x.V));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VDouble Abs(VDouble x) => new(Vector.Abs(x.V));
+#if NET9_0_OR_GREATER
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VDouble Min(VDouble a, VDouble b) => new(Vector.Min(a.V, b.V));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VDouble Max(VDouble a, VDouble b) => new(Vector.Max(a.V, b.V));
+#else
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VDouble Min(VDouble a, VDouble b) => new(VectorMath.FloatingExtremum(a.V, b.V, false));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VDouble Max(VDouble a, VDouble b) => new(VectorMath.FloatingExtremum(a.V, b.V, true));
+#endif
 
     /// <summary>
     /// Sum of all lanes.

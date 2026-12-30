@@ -34,6 +34,10 @@ public static partial class Memory
                     Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
                 else if (SimdDispatch.Avx512Vbmi2VLGang128())
                     Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
+                else if (SimdDispatch.HasAvx10v1() && VByte.LaneCount == 32)
+                    Avx10v1.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                else if (SimdDispatch.HasAvx10v1() && VByte.LaneCount == 16)
+                    Avx10v1.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
                 else
                     PackBytes(prefix, values, mask, bits);
             }
@@ -155,6 +159,27 @@ public static partial class Memory
         {
             fixed (int* ptr = prefix)
                 Avx512F.CompressStore(ptr, mask.Bits.AsVector512(), values.V.AsVector512());
+        }
+        else if (SimdDispatch.CanPackInt32())
+        {
+            fixed (int* ptr = prefix)
+            {
+                if (SimdDispatch.HasAvx10v1())
+                {
+                    if (VInt.LaneCount == 8)
+                        Avx10v1.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                    else
+                        Avx10v1.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
+                }
+                else if (VInt.LaneCount == 8)
+                {
+                    Avx512F.VL.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                }
+                else
+                {
+                    Avx512F.VL.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
+                }
+            }
         }
 #endif
         else if (SimdDispatch.Avx2Gang())
@@ -334,6 +359,23 @@ public static partial class Memory
         {
             fixed (int* ptr = prefix)
                 return new VInt(Avx512F.ExpandLoad(ptr, mask.Bits.AsVector512(), Vector512<int>.Zero).AsVector());
+        }
+
+        if (SimdDispatch.CanPackInt32())
+        {
+            fixed (int* ptr = prefix)
+            {
+                if (SimdDispatch.HasAvx10v1())
+                {
+                    return VInt.LaneCount == 8
+                        ? new(Avx10v1.ExpandLoad(ptr, mask.Bits.AsVector256(), Vector256<int>.Zero).AsVector())
+                        : new(Avx10v1.ExpandLoad(ptr, mask.Bits.AsVector128(), Vector128<int>.Zero).AsVector());
+                }
+
+                return VInt.LaneCount == 8
+                    ? new(Avx512F.VL.ExpandLoad(ptr, mask.Bits.AsVector256(), Vector256<int>.Zero).AsVector())
+                    : new(Avx512F.VL.ExpandLoad(ptr, mask.Bits.AsVector128(), Vector128<int>.Zero).AsVector());
+            }
         }
 #endif
         if (SimdDispatch.Avx2Gang())

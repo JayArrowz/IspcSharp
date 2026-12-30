@@ -117,6 +117,18 @@ internal sealed class NarrowKernel(string index, List<ParamInfo> parameters, Con
         {
             var args = clamp.ArgumentList.Arguments;
             bool fullRange = IsLimit(args[1].Expression, kind, false) && IsLimit(args[2].Expression, kind, true);
+            // Q15 multiply-add rounds the product before adding and saturates
+            // only the final sum. Match the exact bias, shift and operand widths.
+            if (fullRange && kind == Kind.S &&
+                Strip(args[0].Expression) is BinaryExpressionSyntax { OperatorToken.Text: "+" } add &&
+                Strip(add.Right) is BinaryExpressionSyntax { OperatorToken.Text: ">>" } shift && Literal(shift.Right, 15) &&
+                Strip(shift.Left) is BinaryExpressionSyntax { OperatorToken.Text: "+" } round && Literal(round.Right, 16384) &&
+                Strip(round.Left) is BinaryExpressionSyntax { OperatorToken.Text: "*" } product &&
+                Leaf(add.Left, kind) is { } acc && Leaf(product.Left, kind) is { } left && Leaf(product.Right, kind) is { } right)
+            {
+                return $"global::IspcSharp.CompilerServices.SimdDispatch.MultiplyAddQ15({acc}, {left}, {right})";
+            }
+
             if (fullRange && Strip(args[0].Expression) is BinaryExpressionSyntax { OperatorToken.Text: "+" or "-" } op &&
                 Leaf(op.Left, kind) is { } a && Leaf(op.Right, kind) is { } b)
             {

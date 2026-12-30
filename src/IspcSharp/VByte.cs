@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -256,6 +257,9 @@ public readonly struct VByte : IEquatable<VByte>
             return new VByte(Vector128.AsVector(AdvSimd.FusedAddRoundedHalving(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
         }
+
+        if (SimdDispatch.WasmGang())
+            return new VByte(PackedSimd.AverageRounded(a.V.AsVector128(), b.V.AsVector128()).AsVector());
 #endif
         return AveragePortable(a, b);
     }

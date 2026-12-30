@@ -1,7 +1,9 @@
 using System;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -75,18 +77,48 @@ public static class PackedMath
         ref sbyte b = ref MemoryMarshal.GetReference(y);
         if (SimdDispatch.CanUseAvx512BW() && x.Length >= 32)
         {
-            sum = DotBytes512(ref a, ref b, x.Length);
             i = x.Length & ~31;
+#if NET10_0_OR_GREATER
+            // A 256-bit VNNI dot already consumes 32 elements without widening.
+            if (SimdDispatch.HasAvxVnniInt8())
+                i = SimdDispatch.HasAvxVnniInt8V512() ? x.Length & ~63 : 0;
+#endif
+            if (i != 0)
+                sum = DotBytes512(ref a, ref b, i);
         }
-
-        if (SimdDispatch.HasDp())
+#if NET10_0_OR_GREATER
+        else if (SimdDispatch.SveGang())
+        {
+            sum = SimdDispatch.SveDot(ref a, ref b, x.Length, out i);
+        }
+#endif
+        else if (SimdDispatch.HasDp())
         {
             var acc = Vector128<int>.Zero;
             for (; i <= x.Length - 16; i += 16)
                 acc = Dp.DotProduct(acc, Vector128.LoadUnsafe(ref a, (nuint)i), Vector128.LoadUnsafe(ref b, (nuint)i));
             sum = Vector128.Sum(acc);
         }
+
+#if NET10_0_OR_GREATER
+        if (SimdDispatch.HasAvxVnniInt8())
+        {
+            var acc = Vector256<int>.Zero;
+            for (; i <= x.Length - 32; i += 32)
+                acc = AvxVnniInt8.MultiplyWideningAndAdd(acc, Vector256.LoadUnsafe(ref a, (nuint)i), Vector256.LoadUnsafe(ref b, (nuint)i));
+            sum = unchecked(sum + Vector256.Sum(acc));
+            if (i <= x.Length - 16)
+            {
+                var tail = AvxVnniInt8.MultiplyWideningAndAdd(Vector128<int>.Zero,
+                    Vector128.LoadUnsafe(ref a, (nuint)i), Vector128.LoadUnsafe(ref b, (nuint)i));
+                sum = unchecked(sum + Vector128.Sum(tail));
+                i += 16;
+            }
+        }
         else if (SimdDispatch.HasAvx2())
+#else
+        if (SimdDispatch.HasAvx2())
+#endif
         {
             var acc = Vector256<int>.Zero;
             for (; i <= x.Length - 16; i += 16)
@@ -124,6 +156,13 @@ public static class PackedMath
             for (; i <= x.Length - 32; i += 32)
                 acc = AvxVnni.MultiplyWideningAndAdd(acc, Vector256.LoadUnsafe(ref a, (nuint)i), Vector256.LoadUnsafe(ref b, (nuint)i));
             sum = Vector256.Sum(acc);
+            if (i <= x.Length - 16)
+            {
+                var tail = AvxVnni.MultiplyWideningAndAdd(Vector128<int>.Zero,
+                    Vector128.LoadUnsafe(ref a, (nuint)i), Vector128.LoadUnsafe(ref b, (nuint)i));
+                sum = unchecked(sum + Vector128.Sum(tail));
+                i += 16;
+            }
         }
 #endif
         if (SimdDispatch.HasAvx2())
@@ -176,13 +215,37 @@ public static class PackedMath
             sum = Vector512.Sum(acc);
         }
 
+#if NET9_0_OR_GREATER
+        if (SimdDispatch.HasAvxVnni())
+        {
+            var acc = Vector256<int>.Zero;
+            for (; i <= x.Length - 16; i += 16)
+                acc = AvxVnni.MultiplyWideningAndAdd(acc, Vector256.LoadUnsafe(ref a, (nuint)i), Vector256.LoadUnsafe(ref b, (nuint)i));
+            sum = unchecked(sum + Vector256.Sum(acc));
+            if (i <= x.Length - 8)
+            {
+                var tail = AvxVnni.MultiplyWideningAndAdd(Vector128<int>.Zero,
+                    Vector128.LoadUnsafe(ref a, (nuint)i), Vector128.LoadUnsafe(ref b, (nuint)i));
+                sum = unchecked(sum + Vector128.Sum(tail));
+                i += 8;
+            }
+        }
+        else if (SimdDispatch.HasAvx2())
+#else
         if (SimdDispatch.HasAvx2())
+#endif
         {
             var acc = Vector256<int>.Zero;
             for (; i <= x.Length - 16; i += 16)
                 acc += Avx2.MultiplyAddAdjacent(Vector256.LoadUnsafe(ref a, (nuint)i), Vector256.LoadUnsafe(ref b, (nuint)i));
             sum = unchecked(sum + Vector256.Sum(acc));
         }
+#if NET10_0_OR_GREATER
+        else if (SimdDispatch.Sve2Gang())
+        {
+            sum = SimdDispatch.Sve2Dot(ref a, ref b, x.Length, out i);
+        }
+#endif
         else if (SimdDispatch.AcceleratesVector128())
         {
             var acc = Vector128<int>.Zero;
@@ -194,6 +257,10 @@ public static class PackedMath
                 {
                     acc += Sse2.MultiplyAddAdjacent(left, right);
                 }
+                else if (SimdDispatch.HasPackedSimd())
+                {
+                    acc += PackedSimd.Dot(left, right);
+                }
                 else
                 {
                     acc += (Vector128.WidenLower(left) * Vector128.WidenLower(right)) +
@@ -202,6 +269,81 @@ public static class PackedMath
             }
 
             sum = Vector128.Sum(acc);
+        }
+
+        for (; i < x.Length; i++)
+            sum = unchecked(sum + (x[i] * y[i]));
+        return sum;
+    }
+
+    /// <summary>Accumulate unsigned samples times signed coefficients, wrapping at 32 bits.</summary>
+    public static int Dot(ReadOnlySpan<ushort> x, ReadOnlySpan<short> y)
+    {
+        if (x.Length != y.Length)
+            throw new ArgumentException("Dot product lengths must match.");
+
+        ref ushort a = ref MemoryMarshal.GetReference(x);
+        ref short b = ref MemoryMarshal.GetReference(y);
+        int i = 0;
+        int sum = 0;
+#if NET10_0_OR_GREATER
+        if (SimdDispatch.CanUseAvxVnniInt16V512() && x.Length >= 32)
+        {
+            var acc = Vector512<int>.Zero;
+            for (; i <= x.Length - 32; i += 32)
+            {
+                acc = AvxVnniInt16.V512.MultiplyWideningAndAdd(acc,
+                    Vector512.LoadUnsafe(ref a, (nuint)i), Vector512.LoadUnsafe(ref b, (nuint)i));
+            }
+
+            sum = Vector512.Sum(acc);
+        }
+
+        if (SimdDispatch.HasAvxVnniInt16())
+        {
+            var acc = Vector256<int>.Zero;
+            for (; i <= x.Length - 16; i += 16)
+            {
+                acc = AvxVnniInt16.MultiplyWideningAndAdd(acc,
+                    Vector256.LoadUnsafe(ref a, (nuint)i), Vector256.LoadUnsafe(ref b, (nuint)i));
+            }
+
+            sum = unchecked(sum + Vector256.Sum(acc));
+            if (i <= x.Length - 8)
+            {
+                var tail = AvxVnniInt16.MultiplyWideningAndAdd(Vector128<int>.Zero,
+                    Vector128.LoadUnsafe(ref a, (nuint)i), Vector128.LoadUnsafe(ref b, (nuint)i));
+                sum = unchecked(sum + Vector128.Sum(tail));
+                i += 8;
+            }
+        }
+        else
+#endif
+        {
+            if (SimdDispatch.CanWiden512<short>(Vector<short>.Count) && i <= x.Length - 32)
+            {
+                var wide = Vector512<int>.Zero;
+                for (; i <= x.Length - 32; i += 32)
+                {
+                    var left = Vector512.LoadUnsafe(ref a, (nuint)i);
+                    var right = Vector512.LoadUnsafe(ref b, (nuint)i);
+                    wide += Vector512.WidenLower(left).AsInt32() * Vector512.WidenLower(right);
+                    wide += Vector512.WidenUpper(left).AsInt32() * Vector512.WidenUpper(right);
+                }
+
+                sum = unchecked(sum + Vector512.Sum(wide));
+            }
+
+            var acc = Vector<int>.Zero;
+            for (; i <= x.Length - Vector<short>.Count; i += Vector<short>.Count)
+            {
+                var left = Vector.LoadUnsafe(ref a, (nuint)i);
+                var right = Vector.LoadUnsafe(ref b, (nuint)i);
+                acc += Vector.AsVectorInt32(Vector.WidenLower(left)) * Vector.WidenLower(right);
+                acc += Vector.AsVectorInt32(Vector.WidenUpper(left)) * Vector.WidenUpper(right);
+            }
+
+            sum = unchecked(sum + Vector.Sum(acc));
         }
 
         for (; i < x.Length; i++)

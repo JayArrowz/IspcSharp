@@ -2,6 +2,8 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -88,6 +90,22 @@ public static class LaneBits
             // Sum consecutive bytes in pairs, then combine the two pairs in each 32-bit lane.
             var pairs = Avx2.MultiplyAddAdjacent(cnt, Vector256.Create((sbyte)1));
             return new(Avx2.MultiplyAddAdjacent(pairs, Vector256.Create((short)1)).AsVector());
+        }
+
+#if NET10_0_OR_GREATER
+        if (SimdDispatch.SveGang())
+            return new(SimdDispatch.SvePopCount(x.V));
+#endif
+        if (SimdDispatch.AdvSimdGang())
+        {
+            var bytes = AdvSimd.PopCount(x.V.AsVector128().AsByte());
+            return new(AdvSimd.AddPairwiseWidening(AdvSimd.AddPairwiseWidening(bytes)).AsInt32().AsVector());
+        }
+
+        if (SimdDispatch.WasmGang())
+        {
+            var bytes = PackedSimd.PopCount(x.V.AsVector128().AsByte());
+            return new(PackedSimd.AddPairwiseWidening(PackedSimd.AddPairwiseWidening(bytes)).AsInt32().AsVector());
         }
 
         var v = Vector.AsVectorUInt32(x.V);
