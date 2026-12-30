@@ -1,0 +1,49 @@
+name: Foreach benchmarks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/foreach.yml'
+      - 'benchmarks/IspcSharp.Benchmarks/ForeachBenchmarks.cs'
+      - 'src/IspcSharp.Generators/Models/Manual*.cs'
+      - 'src/IspcSharp/Spmd.cs'
+      - 'src/IspcSharp/Iteration.cs'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[benchmarks]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Check generated loops and runtime parity
+        run: dotnet test tests/IspcSharp.Tests -c Release --filter "FullyQualifiedName~ManualCpuTests|FullyQualifiedName~SpmdEngineTests|FullyQualifiedName~GpuCachingTests"
+      - name: Compare callback and generated loops on the same runner
+        id: bench
+        shell: bash
+        env:
+          DOTNET_TieredCompilation: '0'
+        run: |
+          dotnet run -c Release --project benchmarks/IspcSharp.Benchmarks -- --foreach | tee timings.txt
+          grep '^|' timings.txt > timings.md
+          test "$(grep -c 'x |' timings.md)" = 5
+          echo "ratios=$(awk '/x \|/ {printf "%s %s ", $2, $8}' timings.md)" >> "$GITHUB_OUTPUT"
+      - name: Publish speedups · ${{ steps.bench.outputs.ratios }}
+        shell: bash
+        run: cat timings.md >> "$GITHUB_STEP_SUMMARY"

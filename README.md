@@ -45,6 +45,20 @@ public static partial class Kernels
 
 The result is `-4, 0, 2, 6, 10, 16, 26, 42, 68`. Use `Scale` to debug the scalar loop, `Scale_Simd` for one thread or `Scale_ParallelSimd` for larger independent batches.
 
+### Manual SIMD loops
+
+In a static `[Spmd]` method, keep your existing inline callback and call the generated companion for the optimized loop.
+
+```csharp
+[Spmd]
+public static void Ramp(int[] output, int count) => Spmd.Foreach(count, (in ctx) =>
+    ctx.Index.StoreMasked(output, ctx.Base, ctx.Active));
+```
+
+In this source build, `Ramp_Simd` and `Ramp_ParallelSimd` call the body directly for each group of lanes. The JIT can inline it and remove unused context fields. Calling `Ramp` still uses the runtime delegate. This applies to synchronous callbacks in single-call kernels using `Foreach`, `ParallelForeach`, `Foreach2D`, `ParallelForeach2D` and `Foreach2DCompact`. Compact and scatter kernels generate only the sequential CPU companion.
+
+Run `dotnet run -c Release --project benchmarks/IspcSharp.Benchmarks -- --foreach` to compare the original and generated paths. The [paired benchmark](benchmarks/IspcSharp.Benchmarks/ForeachBenchmarks.cs) checks equal output, then alternates execution order for 31 measured rounds after warmup. The 1D cases scan 1 MiB for JSON escapes. The 2D cases write a 1024 × 256 index grid. Set `DOTNET_TieredCompilation=0` to match the CI benchmark settings.
+
 ## GPU compute
 
 [Transfer buffers, command replay and automatic CPU/GPU selection](benchmarks/SubmissionResults.md) describes the current source build, with an RTX 3080 comparison against 2.0.0.

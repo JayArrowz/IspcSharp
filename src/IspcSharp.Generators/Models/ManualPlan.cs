@@ -85,12 +85,8 @@ internal sealed record ManualPlan(string CpuSource, int Width, bool Isolated, in
         _ = code.AppendLine(header).AppendLine("{");
         foreach (bool multi in parallel && !compact && bulk == null && scatters.Length == 0 ? new[] { false, true } : [false])
         {
-            string driver = (multi ? "ParallelForeach" : "Foreach") + (grid ? "2D" : "");
-            var args = call.Arguments.Where(a => !a.IsImplicit && (multi || a.Parameter!.Name != "minChunkSize"))
-                .Select(a => (ArgumentSyntax)a.Syntax);
-            var rewritten = entry.WithExpression(SyntaxFactory.ParseExpression("global::IspcSharp.Spmd." + driver))
-                .WithArgumentList(SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(args)));
-            var companion = (bulk == null && !compact ? method.ReplaceNode(entry, rewritten) : method).WithAttributeLists(default)
+            var companion = (bulk == null ? ManualCpu.Emit(method, call, lambda!, multi, grid, compact) : method)
+                .WithAttributeLists(default)
                 .WithIdentifier(SyntaxFactory.Identifier(symbol.Name + (multi ? "_ParallelSimd" : "_Simd")));
             _ = code.AppendLine("/// <summary>Run the manual SIMD kernel.</summary>").AppendLine(companion.NormalizeWhitespace().ToFullString());
         }

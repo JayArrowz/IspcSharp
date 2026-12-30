@@ -9,6 +9,12 @@ public static class Program
     public static void Main(string[] args)
     {
         PrintEnvironmentBanner();
+        if (args is ["--foreach"])
+        {
+            ForeachBenchmarks.Run();
+            return;
+        }
+
         if (args is ["--gpu-copy"] or ["--gpu-copy-control"])
         {
             if (args[0] == "--gpu-copy")
