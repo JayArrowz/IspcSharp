@@ -272,6 +272,12 @@ internal sealed class UnsignedKernel(string index, List<ParamInfo> parameters, s
             return $"{Ops}.ConditionalSelect({test}, {yes}, {no})";
         }
 
+        if (type == "ulong" && e is InvocationExpressionSyntax parity && parity.Expression.ToString() == "LaneBits.PrefixXor" &&
+            parity.ArgumentList.Arguments.Count == 1)
+        {
+            return $"LaneBits.PrefixXor({Value(parity.ArgumentList.Arguments[0].Expression, mask)})";
+        }
+
         if (e is InvocationExpressionSyntax call && call.ArgumentList.Arguments.Count == 2)
         {
             string fn = call.Expression.ToString();

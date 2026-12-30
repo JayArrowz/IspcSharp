@@ -93,9 +93,9 @@ internal static partial class GpuGenerator
             if (manual?.Bulk is { } operation)
             {
                 var actual = range.Arguments.OrderBy(a => a.Parameter!.Ordinal).ToArray();
-                if (operation is not ("PackBits" or "PackedDot" or "FormatDecimal"))
+                if (operation is not ("PackBits" or "PackedDot" or "FormatDecimal" or "FilterQuoted" or "CopyAscii"))
                     return BulkWrapper(code, hint, access, symbol, range, model, operation, device, parameters);
-                int count = operation == "PackedDot" ? 2 : 3;
+                int count = operation is "PackedDot" or "FilterQuoted" or "CopyAscii" ? 2 : 3;
                 if (symbol.ReturnType.SpecialType != SpecialType.System_Int32 || symbol.Parameters.Length != count ||
                     actual.Take(count).Where((a, i) => ManualPlan.Buffer(a.Value)?.Ordinal != i).Any() ||
                     actual.Skip(count).Any(a => !a.Value.ConstantValue.HasValue) || symbol.Parameters.Any(p => p.RefKind != RefKind.None))
@@ -106,6 +106,12 @@ internal static partial class GpuGenerator
                 if (model.Compilation.GetTypeByMetadataName("IspcSharp.Vulkan.GpuAlgorithms")?.GetMembers(operation).Length is not > 0)
                     throw new GpuProblem(GpuRules.Runtime, "Reference the matching IspcSharp.Vulkan runtime.");
                 string extraArgs = operation == "PackBits" ? ", " + actual[3].Value.ConstantValue.Value : "";
+                if (operation is "FilterQuoted" or "CopyAscii")
+                {
+                    extraArgs = string.Concat(actual.Skip(2).Where(a => a.Parameter!.Type.SpecialType == SpecialType.System_Byte)
+                        .Select(a => ", " + a.Value.ConstantValue.Value));
+                }
+
                 string buffersList = string.Concat(symbol.Parameters.Select(p => ", @" + p.Name));
                 string answer = device + "Written";
                 while (symbol.Parameters.Any(p => p.Name == answer))
@@ -194,15 +200,20 @@ internal static partial class GpuGenerator
                     throw new GpuProblem(GpuRules.Shape, "Use 4, 8, 16 or 32 logical lanes and default tile sizes.");
                 }
 
-                statements = [range];
+                if (manual.Ordered && manual.Scatter >= 0)
+                    throw new GpuProblem(GpuRules.Race, "Use packed or contiguous stores in an ordered stream.");
+                statements = manual.Ordered
+                    ? [range, .. ir.Prologue.Select(s => model.GetOperation(s)!), model.GetOperation(ir.Epilogue.Single())!]
+                    : [range];
             }
 
             var captures = GpuTypes.Captures(body);
             string[] words = GpuTypes.PushWords(uniforms, captures);
             var filter = GpuFilter.Match(ir, model, symbol, buffers);
-            var sum = filter == null && (ir.Epilogue.Count != 0 || ir.Prologue.Count != 0 || !symbol.ReturnsVoid)
+            bool ordered = manual?.Ordered == true;
+            var sum = !ordered && filter == null && (ir.Epilogue.Count != 0 || ir.Prologue.Count != 0 || !symbol.ReturnsVoid)
                 ? GpuSum.Match(ir, model, statements, buffers, words.Length, symbol) : null;
-            int bindings = buffers.Length + (sum?.Returns == true || filter != null ? 1 : 0);
+            int bindings = buffers.Length + (ordered || sum?.Returns == true || filter != null ? 1 : 0);
             string extent = sum != null && ir.Is2D ? $"checked({width} * {height})" : width;
             var values = words.ToList();
             values.Add($"unchecked((uint){extent})");
@@ -255,8 +266,10 @@ internal static partial class GpuGenerator
             string layout = manual == null ? "" : manual.Isolated
                 ? $"LocalSizeX = {manual.GroupSize}, LogicalGroupWidth = (uint){lanes}, LocalSizeY = 1, "
                 : "LocalSizeX = 128, LocalSizeY = 1, ";
+            if (ordered)
+                layout += "OrderedStream = true, ";
             _ = code.Append($") {{ {layout}RequiresInt64 = {(emitter.RequiresInt64 ? "true" : "false")}, RequiresFloat64 = {(emitter.RequiresFloat64 ? "true" : "false")}, LinearBindings = {emitter.Linear}, AtomicBindings = {emitter.Atomics}, ScatterOutput = {emitter.ScatterOutput}");
-            if (manual is { Narrow: false } && emitter.HasExchange && !emitter.RequiresFloat64 && !emitter.RequiresInt64)
+            if (manual is { Narrow: false, Ordered: false } && emitter.HasExchange && !emitter.RequiresFloat64 && !emitter.RequiresInt64)
             {
                 var native = new SpirvEmitter(ir, model.Compilation, null, null, false, subgroups: true);
                 _ = code.AppendLine(", ShuffleVariant = ");
@@ -270,7 +283,7 @@ internal static partial class GpuGenerator
                 result += "_";
             string returnType = GpuTypes.Name(symbol.ReturnType);
             string extra = "";
-            if (sum?.Returns == true || filter != null)
+            if (ordered || sum?.Returns == true || filter != null)
             {
                 extra = $", {Vk}.GpuBuffer<{returnType}> {result}";
                 if (filter == null)
@@ -304,6 +317,14 @@ internal static partial class GpuGenerator
             {
                 _ = code.AppendLine($"        global::System.ArgumentOutOfRangeException.ThrowIfNegative({width});")
                     .AppendLine($"        global::System.ArgumentOutOfRangeException.ThrowIfNegative({height});");
+            }
+
+            if (ordered)
+            {
+                // A single workgroup executes all gangs in order. The original
+                // domain size stays in push constants, including the empty case.
+                _ = code.AppendLine($"        global::System.ArgumentOutOfRangeException.ThrowIfNegative({width});");
+                extent = "1";
             }
 
             if (emitter.SingleGang)

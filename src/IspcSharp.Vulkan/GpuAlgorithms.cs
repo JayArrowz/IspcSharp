@@ -15,6 +15,9 @@ public static partial class GpuAlgorithms
 
     /// <summary>Inclusive integer scan. Input and output may be the same buffer.</summary>
     public static void PrefixSum(this GpuCommandList batch, GpuBuffer<int> input, GpuBuffer<int> output, int count, bool flags = false)
+        => Scan(batch, input, output, count, flags, false);
+
+    private static void Scan(GpuCommandList batch, GpuBuffer<int> input, GpuBuffer<int> output, int count, bool flags, bool maximum)
     {
         Require(input, count);
         Require(output, count);
@@ -22,11 +25,11 @@ public static partial class GpuAlgorithms
             return;
         int blocks = 1 + ((count - 1) / 128);
         var totals = batch.Temporary<int>(blocks);
-        batch.Dispatch(ScanBlocks, count, 1, [(uint)count, flags ? 1u : 0u], input, output, totals);
+        batch.Dispatch(maximum ? ScanMaxBlocks : ScanBlocks, count, 1, [(uint)count, flags ? 1u : 0u], input, output, totals);
         if (blocks > 1)
         {
-            batch.PrefixSum(totals, totals, blocks);
-            batch.Dispatch(AddOffsets, count, 1, [(uint)count], output, totals);
+            Scan(batch, totals, totals, blocks, false, maximum);
+            batch.Dispatch(maximum ? MaxOffsets : AddOffsets, count, 1, [(uint)count], output, totals);
         }
     }
 

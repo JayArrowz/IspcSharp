@@ -15,7 +15,7 @@ namespace IspcSharp.Generators.Models;
 internal static class ManualCpu
 {
     public static MethodDeclarationSyntax Emit(MethodDeclarationSyntax method, IInvocationOperation call,
-        IAnonymousFunctionOperation lambda, bool parallel, bool grid, bool compact)
+        IAnonymousFunctionOperation lambda, bool parallel, bool grid, bool compact, int unroll)
     {
         if (lambda.Symbol.IsAsync || lambda.Syntax is not AnonymousFunctionExpressionSyntax body ||
             body is AnonymousMethodExpressionSyntax { ParameterList: null })
@@ -64,7 +64,19 @@ internal static class ManualCpu
             _ => "__Range(0, __count);"
         };
         if (!compact)
-            driver += Range.Replace("$row", grid ? ", int __row" : "").Replace("$arg", grid ? ", __row" : "");
+        {
+            string copies = "";
+            if (unroll is >= 2 and <= 4)
+            {
+                copies = $"for (; __fullEnd - __i >= {unroll} * __lanes; __i += {unroll} * __lanes)\n{{\n";
+                for (int i = 0; i < unroll; i++)
+                    copies += $"__Body(new global::IspcSharp.SpmdContext(__i + {i} * __lanes, global::IspcSharp.VMask.All, true)$arg);\n";
+                copies += "}\n";
+            }
+
+            driver += Range.Replace("$copies", copies).Replace("$row", grid ? ", int __row" : "").Replace("$arg", grid ? ", __row" : "");
+        }
+
         _ = code.AppendLine(driver.Replace("__", prefix));
 
         var parameters = lambda.Symbol.Parameters.Select(p =>
@@ -74,8 +86,10 @@ internal static class ManualCpu
             .Append("void ").Append(prefix).Append("Body(").Append(string.Join(", ", parameters)).AppendLine(")")
             .AppendLine(body.Block?.ToString() ?? ("=> " + body.ExpressionBody + ";"))
             .AppendLine("}");
-        return method.WithExpressionBody(null).WithSemicolonToken(default)
-            .WithBody((BlockSyntax)SyntaxFactory.ParseStatement(code.ToString()));
+        var block = (BlockSyntax)SyntaxFactory.ParseStatement(code.ToString());
+        if (method.Body?.Statements.Count > 1 && call.Syntax.Parent is ExpressionStatementSyntax statement)
+            return method.ReplaceNode(statement, block);
+        return method.WithExpressionBody(null).WithSemicolonToken(default).WithBody(block);
     }
 
     // Preserve the original driver for callbacks without a synchronous, named signature.
@@ -100,6 +114,7 @@ internal static class ManualCpu
             int __lanes = global::IspcSharp.Spmd.LaneCount;
             int __fullEnd = __end - ((__end - __start) % __lanes);
             int __i = __start;
+            $copies
             for (; __i < __fullEnd; __i += __lanes)
                 __Body(new global::IspcSharp.SpmdContext(__i, global::IspcSharp.VMask.All, true)$arg);
             if (__i < __end)

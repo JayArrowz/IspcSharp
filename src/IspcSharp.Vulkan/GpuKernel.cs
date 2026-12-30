@@ -46,6 +46,9 @@ public sealed class GpuKernel(ReadOnlySpan<uint> spirv, int bindings, int unifor
     public int AtomicBindings { get; init; }
     /// <summary>Logical elements per group for a single manual gang, or zero for full occupancy.</summary>
     public uint LogicalGroupWidth { get; init; }
+    /// <summary>A single workgroup loops over a logical extent followed by the
+    /// gang width in push constants. Its last binding holds the scalar result.</summary>
+    public bool OrderedStream { get; init; }
     internal uint GroupWidth => LogicalGroupWidth == 0 ? LocalSizeX : LogicalGroupWidth;
     public uint LocalSizeX { get; init; } = twoDimensional ? 8u : 128u;
     public uint LocalSizeY { get; init; } = twoDimensional ? 8u : 1u;
@@ -161,10 +164,17 @@ public sealed unsafe partial class GpuDevice
             throw new ArgumentException("Invalid kernel bindings or push constants.");
         }
 
+        if (kernel.OrderedStream && (width != 1 || height != 1 || uniforms.Length < 2 || uniforms[^2] > int.MaxValue))
+            throw new ArgumentException("Invalid ordered stream domain.");
+        int extent = kernel.OrderedStream ? (int)uniforms[^2] : width;
         for (int i = 0; i < buffers.Length; i++)
         {
             var buffer = buffers[i];
             Validate(buffer);
+            // Even an empty stream writes its initial accumulator. All other
+            // bindings are accessed only inside the loop.
+            if (kernel.OrderedStream && i == buffers.Length - 1 && buffer.Length < 1)
+                throw new ArgumentException("The stream needs one result element.");
             if (kernel.CustomBounds)
                 continue;
             if (kernel.Reduction?.Output == i)
@@ -182,7 +192,7 @@ public sealed unsafe partial class GpuDevice
 
             if (kernel.ScatterOutput == i || (kernel.AtomicBindings & (1 << i)) != 0)
             {
-                if (buffer.Length == 0 && width > 0 && height > 0)
+                if (buffer.Length == 0 && extent > 0 && height > 0)
                     throw new ArgumentException("A scatter, atomic or offset destination cannot be empty.");
                 for (int j = 0; j < buffers.Length; j++)
                 {
@@ -195,9 +205,9 @@ public sealed unsafe partial class GpuDevice
 
             if ((kernel.Gathers & (1 << i)) != 0)
             {
-                if ((kernel.LinearBindings & (1 << i)) != 0 && buffer.Length < (long)width * height)
+                if ((kernel.LinearBindings & (1 << i)) != 0 && buffer.Length < (long)extent * height)
                     throw new ArgumentException("A linear read requires the entire iteration domain.");
-                if (buffer.Length == 0 && width > 0 && height > 0)
+                if (buffer.Length == 0 && extent > 0 && height > 0)
                     throw new ArgumentException("A gather requires a nonempty table.");
                 for (int j = 0; j < buffers.Length; j++)
                 {
@@ -208,7 +218,7 @@ public sealed unsafe partial class GpuDevice
                 continue;
             }
 
-            if (buffer.Length < (long)width * height)
+            if (buffer.Length < (long)extent * height)
                 throw new ArgumentException("GPU buffer is smaller than the iteration domain.");
         }
 

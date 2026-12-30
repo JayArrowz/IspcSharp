@@ -96,7 +96,29 @@ internal sealed partial class SpirvEmitter(KernelIr ir, Compilation compilation,
 
         if (ir.Plan.Manual != null)
         {
-            ManualBody((IInvocationOperation)statements[0]);
+            var entry = (IInvocationOperation)statements[0];
+            if (ir.Plan.Manual.Ordered)
+            {
+                uint output = _m.Buffer(_m.Int, (uint)buffers.Length);
+                Writes |= 1 << buffers.Length;
+                Atomics |= 1 << buffers.Length;
+                for (int i = 1; i < statements.Length - 1; i++)
+                    Statement(statements[i]);
+                uint cursorSlot = NewLocal(_m.Int, I(0));
+                Loop(null, entry, () =>
+                {
+                    uint remaining = Sub(_count, _gangBase);
+                    _m.Emit(Op.Store, cursorSlot, Select(_m.Int, Less(remaining, _gangWidth), _count, Add(_gangBase, _gangWidth)));
+                }, cursorSlot);
+                var result = (IReturnOperation)statements[statements.Length - 1];
+                uint value = Value(result.ReturnedValue!);
+                Branch(Equal(_m.X, I(0)), () => _m.Emit(Op.Store, _m.Element(_m.Int, output, I(0)), value), () => { });
+            }
+            else
+            {
+                ManualBody(entry);
+            }
+
             return _m.Finish();
         }
 
@@ -255,6 +277,17 @@ internal sealed partial class SpirvEmitter(KernelIr ir, Compilation compilation,
     private static GpuProblem Unsupported(IOperation op)
         => new(GpuRules.Operation, $"Unsupported GPU operation '{op.Syntax}'.", op.Syntax.GetLocation());
 
+    private uint PrefixXor(uint prefix, uint type)
+    {
+        for (int shift = 1; shift < 64; shift *= 2)
+        {
+            uint prior = _m.Result(Op.ShiftLeftLogical, type, prefix, I(shift));
+            prefix = _m.Result(Op.BitwiseXor, type, prefix, prior);
+        }
+
+        return prefix;
+    }
+
     private void Statement(IOperation op)
     {
         if (_terminated)
@@ -391,7 +424,7 @@ internal sealed partial class SpirvEmitter(KernelIr ir, Compilation compilation,
         return _m.Result(Op.Load, type, slot);
     }
 
-    private void Loop(IOperation? condition, IOperation body, Action increment)
+    private void Loop(IOperation? condition, IOperation body, Action increment, uint cursorSlot = 0)
     {
         uint header = _m.Id(), check = _m.Id(), begin = _m.Id(), repeat = _m.Id(), end = _m.Id();
         _m.Emit(Op.Branch, header);
@@ -402,10 +435,19 @@ internal sealed partial class SpirvEmitter(KernelIr ir, Compilation compilation,
         if (condition != null)
             WarnDivergence(condition);
         uint test = condition == null ? _m.Constant(_m.Bool, 1) : Value(condition);
+        if (cursorSlot != 0)
+        {
+            _gangBase = ReadLocal(_m.Int, cursorSlot);
+            test = Less(_gangBase, _count);
+        }
+
         _m.Emit(Op.BranchConditional, test, begin, end);
         _m.Emit(Op.Label, begin);
         _loops.Push((end, repeat));
-        Statement(body);
+        if (cursorSlot == 0)
+            Statement(body);
+        else
+            ManualBody((IInvocationOperation)body);
         _ = _loops.Pop();
         if (!_terminated)
             _m.Emit(Op.Branch, repeat);
@@ -543,16 +585,7 @@ internal sealed partial class SpirvEmitter(KernelIr ir, Compilation compilation,
         }
 
         if (owner == "IspcSharp.LaneBits" && method.Name == "PrefixXor")
-        {
-            uint prefix = args[0];
-            for (int shift = 1; shift < 64; shift *= 2)
-            {
-                uint prior = _m.Result(Op.ShiftLeftLogical, type, prefix, I(shift));
-                prefix = _m.Result(Op.BitwiseXor, type, prefix, prior);
-            }
-
-            return prefix;
-        }
+            return PrefixXor(args[0], type);
 
         if (owner == "IspcSharp.LaneBits" && args.Length == 2 && (type == _m.UInt || type == _m.ULong) && method.Name is "Deposit" or "Extract")
             return PermuteBits(args[0], args[1], method.Name == "Deposit", type);

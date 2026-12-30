@@ -46,6 +46,13 @@ internal sealed partial class SpirvModule
         Add("Pack32", 5, 2, m => m.PackFields(m.UInt));
         Add("Pack64", 5, 2, m => m.PackFields(m.ULong));
         Add("ScanBlocks", 3, 2, m => m.Scan());
+        Add("ScanMaxBlocks", 3, 2, m => m.Scan(true));
+        Add("MaxOffsets", 2, 1, m => m.Offset(true));
+        Add("MarkNonEscape", 2, 2, m => m.NonEscapePass());
+        Add("MarkQuotes", 3, 2, m => m.QuotePass());
+        Add("MarkKept", 3, 5, m => m.KeepPass());
+        Add("MarkInvalid", 2, 4, m => m.AsciiPass(false));
+        Add("CopyPrefix", 4, 1, m => m.AsciiPass(true));
         Add("ScanCount", 2, 2, m => m.Count());
         Add("AddOffsets", 2, 1, m => m.Offset());
         Add("CompactWords", 4, 2, m => m.Compact());
@@ -92,7 +99,10 @@ internal sealed partial class SpirvModule
     }
 
     // Inclusive scan. Each block also emits one sum for the next level.
-    private void Scan()
+    private uint CombineScan(uint x, uint y, bool maximum)
+        => maximum ? Result(Op.Select, Int, Less(x, y), y, x) : AddI(x, y);
+
+    private void Scan(bool maximum = false)
     {
         uint input = Buffer(Int, 0), output = Buffer(Int, 1), totals = Buffer(Int, 2);
         uint[] args = PushConstants([Int, Int]);
@@ -109,7 +119,7 @@ internal sealed partial class SpirvModule
             uint valid = Result(Op.SGreaterThanEqual, Bool, lane, C(step));
             uint index = Result(Op.Select, Int, valid, SubI(lane, C(step)), C(0));
             uint other = Result(Op.Load, Int, Slot(Int, data, index));
-            sum = AddI(sum, Result(Op.Select, Int, valid, other, C(0)));
+            sum = CombineScan(sum, Result(Op.Select, Int, valid, other, C(0)), maximum);
             WorkgroupBarrier();
         }
 
@@ -127,14 +137,14 @@ internal sealed partial class SpirvModule
             AddI(args[1], GuardedLoad(Int, prefix, SubI(count, C(1)), Less(C(0), count)))));
     }
 
-    private void Offset()
+    private void Offset(bool maximum = false)
     {
         uint data = Buffer(Int, 0), offsets = Buffer(Int, 1);
         uint group = Result(Op.SDiv, Int, X, C(_sizeX));
         When(Both(Less(X, PushConstants([Int])[0]), Less(C(0), group)), () =>
         {
             uint slot = Element(Int, data, X);
-            Emit(Op.Store, slot, AddI(Result(Op.Load, Int, slot), LoadElement(Int, offsets, SubI(group, C(1)))));
+            Emit(Op.Store, slot, CombineScan(Result(Op.Load, Int, slot), LoadElement(Int, offsets, SubI(group, C(1))), maximum));
         });
     }
 

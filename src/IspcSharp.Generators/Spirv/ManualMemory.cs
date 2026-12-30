@@ -180,7 +180,8 @@ internal sealed partial class SpirvEmitter
         }
         else
         {
-            if (!linear && !denseLong)
+            bool cursor = ir.Plan.Manual.Ordered && packed && args[1] is ILocalReferenceOperation;
+            if (!linear && !denseLong && !cursor)
                 throw new GpuProblem(GpuRules.Race, "Store at ctx.Base or row * width + ctx.Base.", args[1].Syntax.GetLocation());
             if (packed || strided || denseLong)
             {

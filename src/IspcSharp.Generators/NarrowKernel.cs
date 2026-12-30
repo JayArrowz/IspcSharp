@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using IspcSharp.Generators.Exceptions;
 using IspcSharp.Generators.Models;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -77,6 +78,31 @@ internal sealed class NarrowKernel(string index, List<ParamInfo> parameters, Con
         }
 
         return null;
+    }
+
+    public (string Mask, string Data) ByteFilter(PackedFilter filter)
+    {
+        string Test(ExpressionSyntax expression)
+        {
+            if (Strip(expression) is BinaryExpressionSyntax b)
+            {
+                string op = b.OperatorToken.Text;
+                if (op is "&" or "|")
+                    return $"({Test(b.Left)} {op} {Test(b.Right)})";
+                if (Leaf(b.Left, Kind.B) is { } x && Leaf(b.Right, Kind.B) is { } y)
+                {
+                    if (op is "<" or ">" or "<=" or ">=")
+                        return $"({x} {op} {y})";
+                    if (op is "==" or "!=")
+                        return $"VByte.{(op == "==" ? "Eq" : "Neq")}({x}, {y})";
+                }
+            }
+
+            throw new UnsupportedConstructException("use a contiguous byte comparison for a packed byte filter", expression.GetLocation());
+        }
+
+        return (Test(filter.Condition), Value(filter.Value, Kind.B) ??
+            throw new UnsupportedConstructException("use a pointwise byte value for a packed byte filter", filter.Value.GetLocation()));
     }
 
     private string? Value(ExpressionSyntax e, Kind kind)

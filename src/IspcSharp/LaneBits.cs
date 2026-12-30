@@ -28,6 +28,18 @@ public static class LaneBits
         return bits ^ (bits << 32);
     }
 
+    /// <summary>Compute inclusive bit parity independently in each 64-bit lane.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector<ulong> PrefixXor(Vector<ulong> bits)
+    {
+        bits ^= bits << 1;
+        bits ^= bits << 2;
+        bits ^= bits << 4;
+        bits ^= bits << 8;
+        bits ^= bits << 16;
+        return bits ^ (bits << 32);
+    }
+
     public static int PopCount(int x) => BitOperations.PopCount((uint)x);
     public static int LeadingZeros(int x) => BitOperations.LeadingZeroCount((uint)x);
     public static int TrailingZeros(int x) => BitOperations.TrailingZeroCount((uint)x);

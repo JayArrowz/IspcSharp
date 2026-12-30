@@ -45,7 +45,7 @@ public sealed class SpmdAttribute : Attribute
     public bool Streaming { get; set; } = false;
 
     /// <summary>
-    /// Force the vectorized reduction loop's unroll factor (1-4) instead of letting the generator
+    /// Force the vectorized loop or manual Foreach driver's unroll factor (1-4) instead of letting the generator
     /// choose. 0, the default, means choose automatically.
     ///
     /// Unrolling gives each copy its own accumulator set, which breaks the accumulator dependency

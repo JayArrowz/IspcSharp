@@ -41,8 +41,12 @@ internal sealed partial class SpirvEmitter
         _physical = subgroups ? _m.SubgroupIndex() : local;
         _lane = isolated ? _physical : _m.Result(Op.BitwiseAnd, _m.Int, _physical, Sub(_gangWidth, I(1)));
         _gangStart = Sub(_physical, _lane);
-        _gangBase = isolated ? _m.Result(Op.IMul, _m.Int, _m.Result(Op.SDiv, _m.Int, _m.X, I((int)ir.Plan.Manual.GroupSize)), _gangWidth)
-            : Add(Sub(_m.X, local), _gangStart);
+        if (!ir.Plan.Manual.Ordered)
+        {
+            _gangBase = isolated ? _m.Result(Op.IMul, _m.Int, _m.Result(Op.SDiv, _m.Int, _m.X, I((int)ir.Plan.Manual.GroupSize)), _gangWidth)
+                : Add(Sub(_m.X, local), _gangStart);
+        }
+
         _index = Add(_gangBase, _lane);
         _live = And(Less(_lane, _gangWidth), Less(_gangBase, _count));
         _activeLane = And(_live, Less(_index, _count));
@@ -312,6 +316,8 @@ internal sealed partial class SpirvEmitter
 
         if (owner == "LaneBits")
         {
+            if (name == "PrefixXor")
+                return PrefixXor(a[0], type);
             if (name is "Deposit" or "Extract")
                 return PermuteBits(a[0], a[1], name == "Deposit", type);
             uint bits = name == "LeadingZeros" ? _m.Result(Op.BitReverse, t, a[0]) : a[0];

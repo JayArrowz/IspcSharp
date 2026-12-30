@@ -55,6 +55,14 @@ internal sealed partial class RuntimeExample
         const string floats = "const int n = 32768; var x = Enumerable.Range(0, n).Select(i => (float)((i * 13) % 103 - 51)).ToArray(); ";
         switch (Owner, Name)
         {
+            case ("ByteStreams", _):
+                bool quoted = Name == "FilterQuoted";
+                Bulk($"int K({element}[] x, byte[] y) => ByteStreams.{Name}(x, y, {(quoted ? "34, 92, 32, 9, 10, 13" : "32, 34, 92")})",
+                    $"{element}[] x = [64, 32, 34, 32, 92, 34, 32, 34, 32, 9, 10, 13, 65];",
+                    "int", "var y = new byte[x.Length]; return [HOST_Simd(x,y), .. y.Select(v => (int)v)];",
+                    "using var a = gpu.Upload(x); using var b = gpu.Upload(new byte[x.Length]); " +
+                    "return [KERNEL_Gpu(gpu,a,b), .. b.Download().Select(v => (int)v)];");
+                break;
             case ("DecimalUtf8", "Format"):
                 Bulk($"int K({element}[] x, byte[] y, int[] z) => DecimalUtf8.Format(x,y,z)",
                     $"{element}[] x = [{element}.MinValue, 0, 9, 10, 100000001, {element}.MaxValue];",

@@ -454,7 +454,16 @@ public sealed class SpmdGenerator : IIncrementalGenerator
 
         var emitter = MakeEmitter();
         LoopBody vectorBody;
-        if (halfRange != null)
+        bool byteFilter = filter != null && paramInfos.Any(p => p.Name == filter.Output && p.ElemKind == Kind.B);
+        var (byteMask, byteData) = byteFilter ? new NarrowKernel(loopVar, paramInfos).ByteFilter(filter!) : default;
+        string PackBytes(string cursor)
+            => $"            {cursor} += global::IspcSharp.Memory.PackedStoreActive({filter!.Output}, {cursor}, {byteData}, {byteMask});\n";
+        if (byteFilter)
+        {
+            laneCountExpr = "VByte.LaneCount";
+            vectorBody = new LoopBody(PackBytes(filter!.Cursor));
+        }
+        else if (halfRange != null)
         {
             vectorBody = new LoopBody("", WholeRange: halfRange);
         }
@@ -505,7 +514,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                 vectorBody = new LoopBody(checkedBody, ByteSum: bytes);
             }
         }
-        else if (!compact && !streaming && !paramInfos.Any(p => p.IsUnsigned || p.IsHalf) && ContiguousLoop.TryCreate(body, loopVar, paramInfos, uniformPreLocals) is { } plan &&
+        else if (!byteFilter && !compact && !streaming && !paramInfos.Any(p => p.IsUnsigned || p.IsHalf) && ContiguousLoop.TryCreate(body, loopVar, paramInfos, uniformPreLocals) is { } plan &&
                  SmallEnoughToDuplicate(body, fnMap))
         {
             string fast = MakeEmitter(plan).EmitStatements(body, maskExpr: null, indent: "            ");
@@ -516,14 +525,14 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             bool unrollStores = independent && paired == null && (clamp || body.Count > 5);
             vectorBody = new LoopBody(checkedBody, plan, fast, UnrollStores: unrollStores, Paired: paired);
         }
-        else if (!is2D && !streaming && profile == null && !longMode && !doubleMode && reductions.Count == 0 &&
+        else if (!byteFilter && !is2D && !streaming && profile == null && !longMode && !doubleMode && reductions.Count == 0 &&
                  ContiguousLoop.TryIndexed(body, loopVar, paramInfos, uniformPreLocals) is { } indexed)
         {
             string fast = MakeEmitter(indexed).EmitStatements(body, maskExpr: null, indent: "            ");
             vectorBody = new LoopBody(checkedBody, indexed, fast);
         }
 
-        if (profile == null && filter != null && filter.CanWalkSparse(loopVar))
+        if (!byteFilter && profile == null && filter != null && filter.CanWalkSparse(loopVar))
         {
             var reads = filter.Condition.DescendantNodesAndSelf().Concat(filter.Value.DescendantNodesAndSelf())
                 .OfType<ElementAccessExpressionSyntax>();
@@ -870,7 +879,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                     // Each worker writes a disjoint interval in source order. Count only
                     // the predicate on pass one, without evaluating the filtered value.
                     _ = VectorBodyEmitter.TryUnwrapCoherent(filter.Condition, out var predicate);
-                    string test = MakeEmitter().Mask(predicate);
+                    string test = byteFilter ? byteMask : MakeEmitter().Mask(predicate);
                     _ = src.AppendLine("        int[] __offsets = new int[__numChunks];");
                     _ = src.AppendLine($"        System.Threading.Tasks.Parallel.For(0, __numChunks, {worker}(__c) =>");
                     _ = src.AppendLine("        {");
@@ -890,7 +899,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                     _ = src.AppendLine("        }");
                     vectorBody = vectorBody with
                     {
-                        Checked = MakeEmitter(cursor: "__loc_" + filter.Cursor).EmitStatements(body, null, "            "),
+                        Checked = byteFilter ? PackBytes("__loc_" + filter.Cursor) : MakeEmitter(cursor: "__loc_" + filter.Cursor).EmitStatements(body, null, "            "),
                         Fast = vectorBody.Contiguous == null ? null :
                             MakeEmitter(vectorBody.Contiguous, "__loc_" + filter.Cursor).EmitStatements(body, null, "            ")
                     };

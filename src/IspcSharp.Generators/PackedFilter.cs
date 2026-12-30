@@ -34,7 +34,7 @@ internal sealed record PackedFilter(string Cursor, string Output, ExpressionSynt
         string destination = output.Identifier.Text;
         if (!pre.Any(d => d.Declaration.Type.ToString() == "int" &&
                           d.Declaration.Variables.Any(v => v.Identifier.Text == name)) ||
-            !parameters.Any(p => p.Name == destination && p.IsBuffer && !p.IsHalf && p.ElemKind is Kind.I or Kind.F) ||
+            !parameters.Any(p => p.Name == destination && p.IsBuffer && !p.IsHalf && p.ElemKind is Kind.I or Kind.F or Kind.B) ||
             branch.DescendantNodes().OfType<IdentifierNameSyntax>().Count(id => id.Identifier.Text == name) != 1 ||
             branch.DescendantNodes().OfType<IdentifierNameSyntax>().Count(id => id.Identifier.Text == destination) != 1)
         {
