@@ -92,6 +92,16 @@ public static partial class Memory
         internal static readonly Vector256<int>[] Pack = Build(expand: false);
         internal static readonly Vector256<int>[] Expand = Build(expand: true);
 
+        // Only called on AVX2. Pack indices carry a sign bit for MaskStore,
+        // so we need the native low-three-bit semantics even on newer runtimes.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<int> Apply(Vector256<int> values, Vector256<int> indices)
+#if NET10_0_OR_GREATER
+            => Vector256.ShuffleNative(values, indices);
+#else
+            => Avx2.PermuteVar8x32(values, indices);
+#endif
+
         private static Vector256<int>[] Build(bool expand)
         {
             var table = new Vector256<int>[256];
@@ -142,7 +152,7 @@ public static partial class Memory
         }
         else if (Avx2.IsSupported && VInt.LaneCount == 8)
         {
-            var packed = Avx2.PermuteVar8x32(values.V.AsVector256(), Permutations.Pack[bits]);
+            var packed = Permutations.Apply(values.V.AsVector256(), Permutations.Pack[bits]);
             fixed (int* ptr = prefix)
                 Avx2.MaskStore(ptr, PrefixMask(count), packed);
         }
@@ -203,10 +213,10 @@ public static partial class Memory
         var limit = Vector256.Create(threshold);
         // Eight gangs fit in a single bit walk. Only visit lanes that passed.
         static uint Matches(float* p, Vector256<float> limit)
-            => unchecked((uint)(Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p))) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 8))) << 8) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 16))) << 16) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 24))) << 24)));
+            => Vector256.LessThan(limit, Vector256.Load(p)).ExtractMostSignificantBits() |
+                (Vector256.LessThan(limit, Vector256.Load(p + 8)).ExtractMostSignificantBits() << 8) |
+                (Vector256.LessThan(limit, Vector256.Load(p + 16)).ExtractMostSignificantBits() << 16) |
+                (Vector256.LessThan(limit, Vector256.Load(p + 24)).ExtractMostSignificantBits() << 24);
 
         for (; i <= end - 64; i += 64)
         {
@@ -231,19 +241,19 @@ public static partial class Memory
         ref var pack = ref MemoryMarshal.GetArrayDataReference(Permutations.Pack);
         // For almost-full output, the single-gang loop can use regular stores
         // for each full mask, even when a nearby gang drops a lane.
-        if (i <= end - 32 && BitOperations.PopCount((uint)Avx.MoveMask(
-            Avx.CompareGreaterThan(Avx.LoadVector256(src + i), limit))) < 7)
+        if (i <= end - 32 && BitOperations.PopCount(
+            Vector256.GreaterThan(Vector256.Load(src + i), limit).ExtractMostSignificantBits()) < 7)
         {
             for (; i <= end - 32; i += 32)
             {
-                var a = Avx.LoadVector256(src + i);
-                var b = Avx.LoadVector256(src + i + 8);
-                var c = Avx.LoadVector256(src + i + 16);
-                var d = Avx.LoadVector256(src + i + 24);
-                int ma = Avx.MoveMask(Avx.CompareGreaterThan(a, limit));
-                int mb = Avx.MoveMask(Avx.CompareGreaterThan(b, limit));
-                int mc = Avx.MoveMask(Avx.CompareGreaterThan(c, limit));
-                int md = Avx.MoveMask(Avx.CompareGreaterThan(d, limit));
+                var a = Vector256.Load(src + i);
+                var b = Vector256.Load(src + i + 8);
+                var c = Vector256.Load(src + i + 16);
+                var d = Vector256.Load(src + i + 24);
+                int ma = (int)Vector256.GreaterThan(a, limit).ExtractMostSignificantBits();
+                int mb = (int)Vector256.GreaterThan(b, limit).ExtractMostSignificantBits();
+                int mc = (int)Vector256.GreaterThan(c, limit).ExtractMostSignificantBits();
+                int md = (int)Vector256.GreaterThan(d, limit).ExtractMostSignificantBits();
                 dst += StoreMatches(target + dst, a, ma, ref pack);
                 dst += StoreMatches(target + dst, b, mb, ref pack);
                 dst += StoreMatches(target + dst, c, mc, ref pack);
@@ -253,11 +263,11 @@ public static partial class Memory
 
         for (; i <= end - 8; i += 8)
         {
-            var values = Avx.LoadVector256(src + i);
-            int bits = Avx.MoveMask(Avx.CompareGreaterThan(values, limit));
+            var values = Vector256.Load(src + i);
+            int bits = (int)Vector256.GreaterThan(values, limit).ExtractMostSignificantBits();
             if (bits == 255)
             {
-                Avx.Store(target + dst, values);
+                values.Store(target + dst);
                 dst += 8;
                 continue;
             }
@@ -271,9 +281,9 @@ public static partial class Memory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static unsafe int StoreMatches(float* dest, Vector256<float> values, int bits, ref Vector256<int> pack)
     {
-        // MoveMask returns exactly eight bits and the table has 256 entries.
+        // ExtractMostSignificantBits returns exactly eight bits and the table has 256 entries.
         var lanes = Unsafe.Add(ref pack, bits);
-        Avx.MaskStore(dest, lanes.AsSingle(), Avx2.PermuteVar8x32(values, lanes));
+        Avx.MaskStore(dest, lanes.AsSingle(), Permutations.Apply(values.AsInt32(), lanes).AsSingle());
         return BitOperations.PopCount((uint)bits);
     }
 
@@ -297,7 +307,7 @@ public static partial class Memory
             fixed (int* ptr = prefix)
             {
                 var packed = Avx2.MaskLoad(ptr, PrefixMask(count));
-                return new VInt(Avx2.PermuteVar8x32(packed, Permutations.Expand[bits]).AsVector() & mask.Bits);
+                return new VInt(Permutations.Apply(packed, Permutations.Expand[bits]).AsVector() & mask.Bits);
             }
         }
 

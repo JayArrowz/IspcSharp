@@ -18,7 +18,8 @@ public static partial class Reduce
     {
         shared = value.V[0];
         // Broadcast lane zero directly. The equality check and the scalar
-        // table index can then be computed independently.
+        // table index can then be computed independently. Vector256.Shuffle
+        // with zero indices uses VPERMD and slows mostly shared lookups.
         if (Avx2.IsSupported && VInt.LaneCount == 8)
         {
             var keys = value.V.AsVector256();
@@ -356,7 +357,12 @@ public static partial class Lanes
             var sums = x + Avx2.ShiftLeftLogical128BitLane(x.AsByte(), 4).AsInt32();
             sums += Avx2.ShiftLeftLogical128BitLane(sums.AsByte(), 8).AsInt32();
             var carry = Avx2.Permute2x128(sums, sums, 0x08);
-            return new VInt((sums - x + Avx2.Shuffle(carry, 0xff)).AsVector());
+#if NET10_0_OR_GREATER
+            var broadcast = Vector256.Shuffle(carry, Vector256.Create(3, 3, 3, 3, 7, 7, 7, 7));
+#else
+            var broadcast = Avx2.Shuffle(carry, 0xff);
+#endif
+            return new VInt((sums - x + broadcast).AsVector());
         }
 
         if (Avx512F.IsSupported && VInt.LaneCount == 16)

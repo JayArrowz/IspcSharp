@@ -1,9 +1,6 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-#if NET8_0_OR_GREATER
-using System.Runtime.Intrinsics;
-#endif
 
 namespace IspcSharp;
 
@@ -102,40 +99,7 @@ public readonly struct VMaskS(Vector<short> bits) : IEquatable<VMaskS>
     /// you need lane <i>positions</i>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ulong ToBitmask()
-    {
-#if NET8_0_OR_GREATER
-        if (LaneCount == 32)
-            return Vector512.AsVector512(Bits).ExtractMostSignificantBits();
-        if (LaneCount == 16)
-            return Vector256.AsVector256(Bits).ExtractMostSignificantBits();
-        if (LaneCount == 8)
-            return Vector128.AsVector128(Bits).ExtractMostSignificantBits();
-#endif
-        return ToBitmaskPortable();
-    }
-
-    /// <summary>
-    /// Any gang width without a movemask instruction, including one wider than this build knows
-    /// about. <c>ulong</c> is the widest bitmask there is, so past 64 lanes this throws rather
-    /// than silently wrapping the shift — C# masks a shift count to 63, which would fold lane 64
-    /// onto bit 0 and return a plausible-looking wrong answer.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private ulong ToBitmaskPortable()
-    {
-        if (LaneCount > 64)
-            throw new NotSupportedException($"ToBitmask needs <= 64 lanes, gang is {LaneCount}");
-
-        ulong m = 0;
-        for (int l = 0; l < LaneCount; l++)
-        {
-            if (Bits[l] != 0)
-                m |= 1UL << l;
-        }
-
-        return m;
-    }
+    public ulong ToBitmask() => LaneBits.ToBitmask(Bits);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int CountActive() => System.Numerics.BitOperations.PopCount(ToBitmask());

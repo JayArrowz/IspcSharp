@@ -30,6 +30,25 @@ internal static class LaneIO
     public static bool Fits(int length, int offset, int count)
         => (ulong)(uint)offset + (uint)count <= (uint)length;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe void StoreNonTemporal<T>(Vector<T> value, Span<T> destination, int offset)
+        where T : unmanaged
+    {
+        if (!Fits<T>(destination.Length, offset))
+            ThrowGangOutOfRange();
+
+        // Check the actual address while pinned. A GC can move an aligned
+        // buffer between the loop prologue and a later store.
+        fixed (T* start = destination)
+        {
+            var address = start + offset;
+            if (((nuint)address & (nuint)(Vector<byte>.Count - 1)) == 0)
+                value.StoreAlignedNonTemporal(address);
+            else
+                value.Store(address);
+        }
+    }
+
     /// <summary>
     /// Array flavour of <see cref="Load{T}(ReadOnlySpan{T}, int)"/>: a kernel that was handed an
     /// array reads its length and data directly, instead of building a span (null test, pointer,

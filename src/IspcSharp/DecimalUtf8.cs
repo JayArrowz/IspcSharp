@@ -140,7 +140,11 @@ public static class DecimalUtf8
         {
             var groups = Vector128.CreateScalar(a | (b << 16)).AsUInt16();
             var hundreds = Sse2.MultiplyHigh(groups, Vector128.Create((ushort)5243)) >> 3;
+#if NET11_0_OR_GREATER
+            var pairs = Vector128.ZipLower(hundreds, groups - (hundreds * 100));
+#else
             var pairs = Sse2.UnpackLow(hundreds, groups - (hundreds * 100));
+#endif
             var tens = (pairs * 205) >> 11;
             var digits = (pairs << 8) + (tens * unchecked((ushort)(1 - 2560))) + Vector128.Create((ushort)0x3030);
             digits.AsByte().GetLower().CopyTo(output);

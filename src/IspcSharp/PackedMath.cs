@@ -9,6 +9,22 @@ namespace IspcSharp;
 /// <summary>Exact integer products with wrapping 32-bit accumulation.</summary>
 public static class PackedMath
 {
+    // .NET 11 folds these half-vector loads into VPMOVSXBW/VPMOVZXBW.
+    // Earlier JITs issue extra loads in the hot loop for WidenLower.
+    private static Vector256<short> Widen(ref sbyte source, int i)
+#if NET11_0_OR_GREATER
+        => Vector256.WidenLower(Vector128.LoadUnsafe(ref source, (nuint)i).ToVector256Unsafe());
+#else
+        => Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref source, (nuint)i));
+#endif
+
+    private static Vector256<short> Widen(ref byte source, int i)
+#if NET11_0_OR_GREATER
+        => Vector256.WidenLower(Vector128.LoadUnsafe(ref source, (nuint)i).ToVector256Unsafe()).AsInt16();
+#else
+        => Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref source, (nuint)i));
+#endif
+
     public static int Dot(ReadOnlySpan<sbyte> x, ReadOnlySpan<sbyte> y)
     {
         if (x.Length != y.Length)
@@ -29,8 +45,8 @@ public static class PackedMath
             var acc = Vector256<int>.Zero;
             for (; i <= x.Length - 16; i += 16)
             {
-                var left = Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref a, (nuint)i));
-                var right = Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref b, (nuint)i));
+                var left = Widen(ref a, i);
+                var right = Widen(ref b, i);
                 acc += Avx2.MultiplyAddAdjacent(left, right);
             }
 
@@ -65,8 +81,8 @@ public static class PackedMath
             var acc = Vector256<int>.Zero;
             for (; i <= x.Length - 16; i += 16)
             {
-                var left = Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref a, (nuint)i));
-                var right = Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref b, (nuint)i));
+                var left = Widen(ref a, i);
+                var right = Widen(ref b, i);
                 acc += Avx2.MultiplyAddAdjacent(left, right);
             }
 

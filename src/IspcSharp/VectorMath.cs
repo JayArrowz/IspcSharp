@@ -1,7 +1,9 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+#if !NET9_0_OR_GREATER
 using System.Runtime.Intrinsics;
+#endif
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -55,8 +57,12 @@ public static class VectorMath
         // MAXPS and MINPS return the second operand for NaNs and signed-zero ties.
         if (Avx.IsSupported && VFloat.LaneCount == 8)
         {
+#if NET9_0_OR_GREATER
+            return new(Vector.MinNative(hi.V, Vector.MaxNative(lo.V, x.V)));
+#else
             var lower = Avx.Max(lo.V.AsVector256(), x.V.AsVector256());
             return new(Avx.Min(hi.V.AsVector256(), lower).AsVector());
+#endif
         }
 
         return VFloat.Select(x < lo, lo, VFloat.Select(x > hi, hi, x));

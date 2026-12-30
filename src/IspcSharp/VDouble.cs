@@ -1,8 +1,10 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-#if NET8_0_OR_GREATER
+#if !NET9_0_OR_GREATER
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 #endif
 
 namespace IspcSharp;
@@ -63,40 +65,8 @@ public readonly struct VMaskD(Vector<long> bits) : IEquatable<VMaskD>
     public int CountActive() => System.Numerics.BitOperations.PopCount(ToBitmask());
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ulong ToBitmask()
-    {
-#if NET8_0_OR_GREATER
-        if (LaneCount == 8)
-            return Vector512.AsVector512(Bits).ExtractMostSignificantBits();
-        if (LaneCount == 4)
-            return Vector256.AsVector256(Bits).ExtractMostSignificantBits();
-        if (LaneCount == 2)
-            return Vector128.AsVector128(Bits).ExtractMostSignificantBits();
-#endif
-        return ToBitmaskPortable();
-    }
+    public ulong ToBitmask() => LaneBits.ToBitmask(Bits);
 
-    /// <summary>
-    /// Any gang width without a movemask instruction, including one wider than this build knows
-    /// about. <c>ulong</c> is the widest bitmask there is, so past 64 lanes this throws rather
-    /// than silently wrapping the shift — C# masks a shift count to 63, which would fold lane 64
-    /// onto bit 0 and return a plausible-looking wrong answer.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private ulong ToBitmaskPortable()
-    {
-        if (LaneCount > 64)
-            throw new NotSupportedException($"ToBitmask needs <= 64 lanes, gang is {LaneCount}");
-
-        ulong m = 0;
-        for (int l = 0; l < LaneCount; l++)
-        {
-            if (Bits[l] != 0)
-                m |= 1UL << l;
-        }
-
-        return m;
-    }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsLaneActive(int lane) => Bits[lane] != 0;
 
@@ -180,44 +150,8 @@ public readonly struct VDouble : IEquatable<VDouble>
     /// Non-temporal (streaming) store when the target is aligned, else an ordinary store.
     /// Weakly ordered, pair with <see cref="Memory.StoreFence"/>. See <see cref="SpmdAttribute.Streaming"/>.
     /// </summary>
-    public unsafe void StoreNonTemporal(Span<double> destination, int offset = 0)
-    {
-        // The streaming instructions write through a raw pointer, so the whole gang has to be
-        // inside the buffer before anything else happens.
-        if (!LaneIO.Fits<double>(destination.Length, offset))
-            LaneIO.ThrowGangOutOfRange();
-#if NET8_0_OR_GREATER
-        fixed (double* start = destination)
-        {
-            double* p = start + offset;
-            if (System.Runtime.Intrinsics.X86.Avx.IsSupported && LaneCount == 4)
-            {
-                if (((nuint)p & 31u) == 0)
-                {
-                    System.Runtime.Intrinsics.X86.Avx.StoreAlignedNonTemporal(p, System.Runtime.Intrinsics.Vector256.AsVector256(V));
-                    return;
-                }
-            }
-            else if (System.Runtime.Intrinsics.X86.Avx512F.IsSupported && LaneCount == 8)
-            {
-                if (((nuint)p & 63u) == 0)
-                {
-                    System.Runtime.Intrinsics.X86.Avx512F.StoreAlignedNonTemporal(p, System.Runtime.Intrinsics.Vector512.AsVector512(V));
-                    return;
-                }
-            }
-            else if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && LaneCount == 2)
-            {
-                if (((nuint)p & 15u) == 0)
-                {
-                    System.Runtime.Intrinsics.X86.Sse2.StoreAlignedNonTemporal(p, System.Runtime.Intrinsics.Vector128.AsVector128(V));
-                    return;
-                }
-            }
-        }
-#endif
-        LaneIO.StoreUnchecked(V, destination, offset);
-    }
+    public void StoreNonTemporal(Span<double> destination, int offset = 0)
+        => LaneIO.StoreNonTemporal(V, destination, offset);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void StoreMasked(Span<double> destination, int offset, VMaskD mask)
@@ -264,47 +198,21 @@ public readonly struct VDouble : IEquatable<VDouble>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VDouble MulAdd(VDouble a, VDouble b, VDouble c)
+#if NET9_0_OR_GREATER
+        => new(Vector.MultiplyAddEstimate(a.V, b.V, c.V));
+#else
     {
-#if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx512F.IsSupported && Vector<double>.Count == 8)
-        {
-            var r = System.Runtime.Intrinsics.X86.Avx512F.FusedMultiplyAdd(
-                System.Runtime.Intrinsics.Vector512.AsVector512(a.V),
-                System.Runtime.Intrinsics.Vector512.AsVector512(b.V),
-                System.Runtime.Intrinsics.Vector512.AsVector512(c.V));
-            return new VDouble(System.Runtime.Intrinsics.Vector512.AsVector(r));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Fma.IsSupported && Vector<double>.Count == 4)
-        {
-            var r = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(
-                System.Runtime.Intrinsics.Vector256.AsVector256(a.V),
-                System.Runtime.Intrinsics.Vector256.AsVector256(b.V),
-                System.Runtime.Intrinsics.Vector256.AsVector256(c.V));
-            return new VDouble(System.Runtime.Intrinsics.Vector256.AsVector(r));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Fma.IsSupported && Vector<double>.Count == 2)
-        {
-            var r = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(
-                System.Runtime.Intrinsics.Vector128.AsVector128(a.V),
-                System.Runtime.Intrinsics.Vector128.AsVector128(b.V),
-                System.Runtime.Intrinsics.Vector128.AsVector128(c.V));
-            return new VDouble(System.Runtime.Intrinsics.Vector128.AsVector(r));
-        }
-
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && Vector<double>.Count == 2)
-        {
-            // ARM fmla computes addend + left*right.
-            var r = System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.FusedMultiplyAdd(
-                System.Runtime.Intrinsics.Vector128.AsVector128(c.V),
-                System.Runtime.Intrinsics.Vector128.AsVector128(a.V),
-                System.Runtime.Intrinsics.Vector128.AsVector128(b.V));
-            return new VDouble(System.Runtime.Intrinsics.Vector128.AsVector(r));
-        }
-#endif
+        if (Avx512F.IsSupported && LaneCount == Vector512<double>.Count)
+            return new(Avx512F.FusedMultiplyAdd(a.V.AsVector512(), b.V.AsVector512(), c.V.AsVector512()).AsVector());
+        if (Fma.IsSupported && LaneCount == Vector256<double>.Count)
+            return new(Fma.MultiplyAdd(a.V.AsVector256(), b.V.AsVector256(), c.V.AsVector256()).AsVector());
+        if (Fma.IsSupported && LaneCount == Vector128<double>.Count)
+            return new(Fma.MultiplyAdd(a.V.AsVector128(), b.V.AsVector128(), c.V.AsVector128()).AsVector());
+        if (AdvSimd.Arm64.IsSupported && LaneCount == Vector128<double>.Count)
+            return new(AdvSimd.Arm64.FusedMultiplyAdd(c.V.AsVector128(), a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return (a * b) + c;
     }
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VDouble Sqrt(VDouble x) => new(Vector.SquareRoot(x.V));

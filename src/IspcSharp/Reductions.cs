@@ -92,12 +92,12 @@ public static partial class Reduce
     {
         if (AdvSimd.Arm64.IsSupported && VInt.LaneCount == 4)
             return AdvSimd.Arm64.MinAcross(v.V.AsVector128()).ToScalar();
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        if (VInt.LaneCount == 8)
         {
             var lanes = v.V.AsVector256();
             var pairs = Vector128.Min(lanes.GetLower(), lanes.GetUpper());
-            var halves = Vector128.Min(pairs, Sse2.Shuffle(pairs, 0x4E));
-            return Vector128.Min(halves, Sse2.Shuffle(halves, 0xB1)).ToScalar();
+            var halves = Vector128.Min(pairs, Vector128.Shuffle(pairs, Vector128.Create(2, 3, 0, 1)));
+            return Vector128.Min(halves, Vector128.Shuffle(halves, Vector128.Create(1, 0, 3, 2))).ToScalar();
         }
 
         if (VInt.LaneCount == 4)
@@ -127,12 +127,12 @@ public static partial class Reduce
     {
         if (AdvSimd.Arm64.IsSupported && VInt.LaneCount == 4)
             return AdvSimd.Arm64.MaxAcross(v.V.AsVector128()).ToScalar();
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        if (VInt.LaneCount == 8)
         {
             var lanes = v.V.AsVector256();
             var pairs = Vector128.Max(lanes.GetLower(), lanes.GetUpper());
-            var halves = Vector128.Max(pairs, Sse2.Shuffle(pairs, 0x4E));
-            return Vector128.Max(halves, Sse2.Shuffle(halves, 0xB1)).ToScalar();
+            var halves = Vector128.Max(pairs, Vector128.Shuffle(pairs, Vector128.Create(2, 3, 0, 1)));
+            return Vector128.Max(halves, Vector128.Shuffle(halves, Vector128.Create(1, 0, 3, 2))).ToScalar();
         }
 
         if (VInt.LaneCount == 4)
@@ -660,7 +660,7 @@ public static partial class Memory
     private static void CheckFullGather(Vector256<uint> index, int length)
     {
         var bound = Vector256.Create((uint)length);
-        if (Avx2.CompareEqual(Avx2.Max(index, bound), index) != Vector256<uint>.Zero)
+        if (Vector256.GreaterThanOrEqualAny(index, bound))
             ThrowGatherIndexOutOfRange();
     }
 
@@ -704,7 +704,7 @@ public static partial class Memory
 
             // Conversion is exact below 2^24. Setting bit zero maps zero to one
             // without changing the highest set bit of any nonzero input.
-            var bits = Avx.ConvertToVector256Single(indices.V.AsVector256() | Vector256.Create(1)).AsInt32();
+            var bits = Vector256.ConvertToSingle(indices.V.AsVector256() | Vector256.Create(1)).AsInt32();
             return new VInt(((bits >> 23) - Vector256.Create(127)).AsVector());
         }
     }
@@ -718,13 +718,13 @@ public static partial class Memory
             var a = first.V.AsVector256();
             var b = second.V.AsVector256();
             // The larger unsigned index covers both bounds, including negatives.
-            var largest = Avx2.Max(a.AsUInt32(), b.AsUInt32());
+            var largest = Vector256.Max(a.AsUInt32(), b.AsUInt32());
             CheckFullGather(largest, source.Length);
             fixed (int* ptr = &MemoryMarshal.GetReference(source))
             {
                 var x = Avx2.GatherVector256(ptr, a, 4);
                 var y = Avx2.GatherVector256(ptr, b, 4);
-                return new VInt((maximum ? Avx2.Max(x, y) : Avx2.Min(x, y)).AsVector());
+                return new VInt((maximum ? Vector256.Max(x, y) : Vector256.Min(x, y)).AsVector());
             }
         }
 

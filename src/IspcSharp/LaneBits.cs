@@ -9,6 +9,35 @@ namespace IspcSharp;
 /// <summary>Integer bit operations. Counts stay in their original lane width.</summary>
 public static class LaneBits
 {
+    // Vector<T> lacks a generic ExtractMostSignificantBits. Choose by
+    // vector size so all four mask types share the same JIT-folded path.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong ToBitmask<T>(Vector<T> bits) where T : struct
+    {
+        if (Vector<byte>.Count == 64)
+            return bits.AsVector512().ExtractMostSignificantBits();
+        if (Vector<byte>.Count == 32)
+            return bits.AsVector256().ExtractMostSignificantBits();
+        if (Vector<byte>.Count == 16)
+            return bits.AsVector128().ExtractMostSignificantBits();
+        return ToBitmaskPortable(bits);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong ToBitmaskPortable<T>(Vector<T> bits) where T : struct
+    {
+        if (Vector<T>.Count > 64)
+            throw new NotSupportedException($"ToBitmask needs <= 64 lanes, gang is {Vector<T>.Count}");
+        ulong mask = 0;
+        for (int i = 0; i < Vector<T>.Count; i++)
+        {
+            if (!bits[i].Equals(default(T)))
+                mask |= 1UL << i;
+        }
+
+        return mask;
+    }
+
     /// <summary>Bit i is the parity of input bits 0 through i, inclusive.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong PrefixXor(ulong bits)

@@ -282,7 +282,11 @@ internal sealed record Expansion(int Divisor, int Bias, int Prefix, bool Negate,
                                     uint a = r / {{fourth}}u, b = r - a * {{fourth}}u;
                                     var groups = Vector128.CreateScalar(a | (b << 16)).AsUInt16();
                                     var h = {{Quotient("groups", factor, shift)}};
+                #if NET11_0_OR_GREATER
+                                    var pairs = Vector128.ZipLower(h, groups - h * {{square}});
+                #else
                                     var pairs = Sse2.UnpackLow(h, groups - h * {{square}});
+                #endif
                                     var high = {{Quotient("pairs", small, amount)}};
                                     var bytes = (pairs << 8) + high * unchecked((ushort)(1 - 256 * {{Divisor}})) + Vector128.Create((ushort){{Bias * 257}});
                                     size -= 8;

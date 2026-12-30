@@ -47,7 +47,14 @@ public static partial class Memory
         public static Vector<float> Apply(Vector<float> a, Vector<float> gain, Vector<float> b)
             => VFloat.MulAdd(new(a), new(gain), new(b)).V;
         public static Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b)
-            => Fma.IsSupported || VFloat.LaneCount == 16 ? Avx512F.FusedMultiplyAdd(a, gain, b) : (a * gain) + b;
+            // Match the rounding of the ordinary gang, even when FMA is disabled.
+            => Fma.IsSupported || VFloat.LaneCount == 16
+#if NET9_0_OR_GREATER
+                ? Vector512.FusedMultiplyAdd(a, gain, b)
+#else
+                ? Avx512F.FusedMultiplyAdd(a, gain, b)
+#endif
+                : (a * gain) + b;
     }
 
     // All three slices start at the same index and have equal byte lengths.
@@ -285,6 +292,15 @@ public static partial class Reduce
         if (!Avx.IsSupported || VFloat.LaneCount != 8 || start < 0 || end <= start || end > source.Length || end - start < 128)
             return start;
 
+        // This kernel tracks NaNs separately and resolves signed zero after
+        // the loop. Keep native min/max semantics for each accumulator.
+#if NET9_0_OR_GREATER
+        static Vector256<float> MinNative(Vector256<float> a, Vector256<float> b) => Vector256.MinNative(a, b);
+        static Vector256<float> MaxNative(Vector256<float> a, Vector256<float> b) => Vector256.MaxNative(a, b);
+#else
+        static Vector256<float> MinNative(Vector256<float> a, Vector256<float> b) => Avx.Min(a, b);
+        static Vector256<float> MaxNative(Vector256<float> a, Vector256<float> b) => Avx.Max(a, b);
+#endif
         var a = Vector256.Create(maximum ? float.NegativeInfinity : float.PositiveInfinity);
         var b = a;
         var c = a;
@@ -301,25 +317,25 @@ public static partial class Reduce
             unordered |= Avx.CompareUnordered(x, y) | Avx.CompareUnordered(z, w);
             if (maximum)
             {
-                a = Avx.Max(a, x);
-                b = Avx.Max(b, y);
-                c = Avx.Max(c, z);
-                d = Avx.Max(d, w);
+                a = MaxNative(a, x);
+                b = MaxNative(b, y);
+                c = MaxNative(c, z);
+                d = MaxNative(d, w);
             }
             else
             {
-                a = Avx.Min(a, x);
-                b = Avx.Min(b, y);
-                c = Avx.Min(c, z);
-                d = Avx.Min(d, w);
+                a = MinNative(a, x);
+                b = MinNative(b, y);
+                c = MinNative(c, z);
+                d = MinNative(d, w);
             }
         }
 
         // Native min/max can drop NaNs. Leave the ordinary reduction in
         // charge of propagation if any pair was unordered.
-        if (Avx.MoveMask(unordered) != 0)
+        if (unordered.ExtractMostSignificantBits() != 0)
             return start;
-        var lanes = maximum ? Avx.Max(Avx.Max(a, b), Avx.Max(c, d)) : Avx.Min(Avx.Min(a, b), Avx.Min(c, d));
+        var lanes = maximum ? MaxNative(MaxNative(a, b), MaxNative(c, d)) : MinNative(MinNative(a, b), MinNative(c, d));
         var values = new VFloat(lanes.AsVector());
         float value = maximum ? Max(values) : Min(values);
         if (value == 0f)

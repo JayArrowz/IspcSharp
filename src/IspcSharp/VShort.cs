@@ -1,9 +1,9 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-#if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
-#endif
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
 
@@ -184,37 +184,21 @@ public readonly struct VShort : IEquatable<VShort>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VShort AddSaturate(VShort a, VShort b)
+#if NET10_0_OR_GREATER
+        => new(Vector.AddSaturate(a.V, b.V));
+#else
     {
-#if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && LaneCount == 32)
-        {
-            return new VShort(Vector512.AsVector(System.Runtime.Intrinsics.X86.Avx512BW.AddSaturate(
-                Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && LaneCount == 16)
-        {
-            return new VShort(Vector256.AsVector(System.Runtime.Intrinsics.X86.Avx2.AddSaturate(
-                Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && LaneCount == 8)
-        {
-            return new VShort(Vector128.AsVector(System.Runtime.Intrinsics.X86.Sse2.AddSaturate(
-                Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported && LaneCount == 8)
-        {
-            return new VShort(Vector128.AsVector(System.Runtime.Intrinsics.Arm.AdvSimd.AddSaturate(
-                Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
-        }
-#endif
+        if (Avx512BW.IsSupported && LaneCount == Vector512<short>.Count)
+            return new(Avx512BW.AddSaturate(a.V.AsVector512(), b.V.AsVector512()).AsVector());
+        if (Avx2.IsSupported && LaneCount == Vector256<short>.Count)
+            return new(Avx2.AddSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
+        if (Sse2.IsSupported && LaneCount == Vector128<short>.Count)
+            return new(Sse2.AddSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
+        if (AdvSimd.IsSupported && LaneCount == Vector128<short>.Count)
+            return new(AdvSimd.AddSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return AddSaturatePortable(a, b);
     }
 
-    /// <summary>Portable fallback, kept out of line: <c>stackalloc</c> emits <c>localloc</c>,
-    /// which makes the enclosing method un-inlinable no matter what path actually runs.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static VShort AddSaturatePortable(VShort a, VShort b)
     {
@@ -223,6 +207,7 @@ public readonly struct VShort : IEquatable<VShort>
             tmp[l] = (short)Math.Clamp(a.V[l] + b.V[l], short.MinValue, short.MaxValue);
         return new VShort(new Vector<short>(tmp));
     }
+#endif
 
     /// <summary>
     /// Saturating subtract: lanes clamp to [-32768, 32767] instead of wrapping.
@@ -230,37 +215,21 @@ public readonly struct VShort : IEquatable<VShort>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VShort SubtractSaturate(VShort a, VShort b)
+#if NET10_0_OR_GREATER
+        => new(Vector.SubtractSaturate(a.V, b.V));
+#else
     {
-#if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && LaneCount == 32)
-        {
-            return new VShort(Vector512.AsVector(System.Runtime.Intrinsics.X86.Avx512BW.SubtractSaturate(
-                Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && LaneCount == 16)
-        {
-            return new VShort(Vector256.AsVector(System.Runtime.Intrinsics.X86.Avx2.SubtractSaturate(
-                Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && LaneCount == 8)
-        {
-            return new VShort(Vector128.AsVector(System.Runtime.Intrinsics.X86.Sse2.SubtractSaturate(
-                Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported && LaneCount == 8)
-        {
-            return new VShort(Vector128.AsVector(System.Runtime.Intrinsics.Arm.AdvSimd.SubtractSaturate(
-                Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
-        }
-#endif
+        if (Avx512BW.IsSupported && LaneCount == Vector512<short>.Count)
+            return new(Avx512BW.SubtractSaturate(a.V.AsVector512(), b.V.AsVector512()).AsVector());
+        if (Avx2.IsSupported && LaneCount == Vector256<short>.Count)
+            return new(Avx2.SubtractSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
+        if (Sse2.IsSupported && LaneCount == Vector128<short>.Count)
+            return new(Sse2.SubtractSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
+        if (AdvSimd.IsSupported && LaneCount == Vector128<short>.Count)
+            return new(AdvSimd.SubtractSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return SubtractSaturatePortable(a, b);
     }
 
-    /// <summary>Portable fallback, kept out of line: <c>stackalloc</c> emits <c>localloc</c>,
-    /// which makes the enclosing method un-inlinable no matter what path actually runs.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static VShort SubtractSaturatePortable(VShort a, VShort b)
     {
@@ -269,6 +238,7 @@ public readonly struct VShort : IEquatable<VShort>
             tmp[l] = (short)Math.Clamp(a.V[l] - b.V[l], short.MinValue, short.MaxValue);
         return new VShort(new Vector<short>(tmp));
     }
+#endif
 
     /// <summary>
     /// Per-lane high half of the 32-bit product: result[l] = (short)((a[l] * b[l]) &gt;&gt; 16).
@@ -279,34 +249,34 @@ public readonly struct VShort : IEquatable<VShort>
     public static VShort MultiplyHigh(VShort a, VShort b)
     {
 #if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && LaneCount == 32)
+        if (Avx512BW.IsSupported && LaneCount == 32)
         {
-            return new VShort(Vector512.AsVector(System.Runtime.Intrinsics.X86.Avx512BW.MultiplyHigh(
+            return new VShort(Vector512.AsVector(Avx512BW.MultiplyHigh(
                 Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
         }
 
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && LaneCount == 16)
+        if (Avx2.IsSupported && LaneCount == 16)
         {
-            return new VShort(Vector256.AsVector(System.Runtime.Intrinsics.X86.Avx2.MultiplyHigh(
+            return new VShort(Vector256.AsVector(Avx2.MultiplyHigh(
                 Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));
         }
 
-        if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && LaneCount == 8)
+        if (Sse2.IsSupported && LaneCount == 8)
         {
-            return new VShort(Vector128.AsVector(System.Runtime.Intrinsics.X86.Sse2.MultiplyHigh(
+            return new VShort(Vector128.AsVector(Sse2.MultiplyHigh(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
         }
 
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported && LaneCount == 8)
+        if (AdvSimd.IsSupported && LaneCount == 8)
         {
             // NEON has no pmulhw: widen each half to the full 32-bit products (smull / smull2),
             // then shift-and-narrow keeps bits 16..31 of each (shrn / shrn2).
             var x = Vector128.AsVector128(a.V);
             var y = Vector128.AsVector128(b.V);
-            var lo = System.Runtime.Intrinsics.Arm.AdvSimd.MultiplyWideningLower(x.GetLower(), y.GetLower());
-            var hi = System.Runtime.Intrinsics.Arm.AdvSimd.MultiplyWideningUpper(x, y);
-            return new VShort(Vector128.AsVector(System.Runtime.Intrinsics.Arm.AdvSimd.ShiftRightLogicalNarrowingUpper(
-                System.Runtime.Intrinsics.Arm.AdvSimd.ShiftRightLogicalNarrowingLower(lo, 16), hi, 16)));
+            var lo = AdvSimd.MultiplyWideningLower(x.GetLower(), y.GetLower());
+            var hi = AdvSimd.MultiplyWideningUpper(x, y);
+            return new VShort(Vector128.AsVector(AdvSimd.ShiftRightLogicalNarrowingUpper(
+                AdvSimd.ShiftRightLogicalNarrowingLower(lo, 16), hi, 16)));
         }
 #endif
         return MultiplyHighPortable(a, b);
