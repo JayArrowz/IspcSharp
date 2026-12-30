@@ -101,7 +101,7 @@ public class GpuApiAuditTests
             bool host = s.ContainingType.Name is "SpmdProfile" or "SpmdMetrics" or "TaskIndex" or "SpmdTaskGroup"
                 or "SpmdFunctionAttribute" or "SpmdAttribute" or "SpmdStructAttribute" or "SpmdArrayAttribute" or "KernelVerifier" or "Mismatch"
                 or "PrefetchHint" or "SoaFloat2" || (s.ContainingType.Name == "SoaFloat3" && s.Name != "Dot")
-                || (s.ContainingType.Name is "HalfMath" or "MatrixTile" && s is IPropertySymbol)
+                || (s.ContainingType.Name is "HalfMath" or "MatrixTile" or "DecimalUtf8" && s is IPropertySymbol)
                 || s.ContainingType.Name == "BlockedSoa" || s.ContainingType.TypeKind == TypeKind.Delegate
                 || s is IMethodSymbol { Name: "Equals", Parameters: [{ Type.SpecialType: SpecialType.System_Object }] }
                 || s.Name is "GetHashCode" or "ToString";

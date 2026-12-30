@@ -9,6 +9,12 @@ public static class Program
     public static void Main(string[] args)
     {
         PrintEnvironmentBanner();
+        if (args is ["--decimal"] or ["--gpu-decimal"])
+        {
+            DecimalBenchmarks.Run(args[0] == "--gpu-decimal");
+            return;
+        }
+
         if (args is ["--foreach"])
         {
             ForeachBenchmarks.Run();

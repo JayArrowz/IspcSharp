@@ -51,6 +51,10 @@ host	M:IspcSharp.BlockedSoa`1.#ctor(System.Int32,System.Int32,System.Int32)
 host	M:IspcSharp.BlockedSoa`1.Field(System.Int32,System.Int32)
 host	M:IspcSharp.BlockedSoa`1.FromInterleaved(System.ReadOnlySpan{`0},System.Int32,System.Int32)
 host	M:IspcSharp.BlockedSoa`1.ToInterleaved(System.Span{`0})
+kernel	M:IspcSharp.DecimalUtf8.Format(System.ReadOnlySpan{System.Int32},System.Span{System.Byte},System.Span{System.Int32})
+kernel	M:IspcSharp.DecimalUtf8.Format(System.ReadOnlySpan{System.Int64},System.Span{System.Byte},System.Span{System.Int32})
+kernel	M:IspcSharp.DecimalUtf8.Format(System.ReadOnlySpan{System.UInt32},System.Span{System.Byte},System.Span{System.Int32})
+kernel	M:IspcSharp.DecimalUtf8.Format(System.ReadOnlySpan{System.UInt64},System.Span{System.Byte},System.Span{System.Int32})
 kernel	M:IspcSharp.HalfIO.Gather(System.ReadOnlySpan{System.Half},IspcSharp.VInt,IspcSharp.VMask)
 probe	M:IspcSharp.HalfIO.Load(System.ReadOnlySpan{System.Half},System.Int32)
 probe	M:IspcSharp.HalfIO.Scatter(System.Span{System.Half},IspcSharp.VInt,IspcSharp.VFloat,IspcSharp.VMask)
@@ -152,6 +156,7 @@ kernel	M:IspcSharp.Memory.MultiplyHigh(System.ReadOnlySpan{System.Int16},System.
 kernel	M:IspcSharp.Memory.PackGreaterThan(System.ReadOnlySpan{System.Single},System.Span{System.Single},System.Single,System.Int32,System.Int32,System.Int32)
 probe	M:IspcSharp.Memory.PackedLoadActive(System.ReadOnlySpan{System.Int32},System.Int32,IspcSharp.VMask)
 probe	M:IspcSharp.Memory.PackedLoadActive(System.ReadOnlySpan{System.Single},System.Int32,IspcSharp.VMask)
+kernel	M:IspcSharp.Memory.PackedStoreActive(System.Span{System.Byte},System.Int32,IspcSharp.VByte,IspcSharp.VMaskB)
 kernel	M:IspcSharp.Memory.PackedStoreActive(System.Span{System.Int32},System.Int32,IspcSharp.VInt,IspcSharp.VMask)
 probe	M:IspcSharp.Memory.PackedStoreActive(System.Span{System.Single},System.Int32,IspcSharp.VFloat,IspcSharp.VMask)
 cpu	M:IspcSharp.Memory.Prefetch``1(System.ReadOnlySpan{``0},IspcSharp.VInt,IspcSharp.VMask,IspcSharp.PrefetchHint)
@@ -586,11 +591,13 @@ host	M:IspcSharp.VLong.Equals(System.Object)
 probe	M:IspcSharp.VLong.FromDoubleTruncate(IspcSharp.VDouble)
 host	M:IspcSharp.VLong.GetHashCode
 kernel	M:IspcSharp.VLong.GetLane(System.Int32)
-probe	M:IspcSharp.VLong.Load(System.Int64[],System.Int32)
+kernel	M:IspcSharp.VLong.Load(System.Int64[],System.Int32)
 probe	M:IspcSharp.VLong.Load(System.ReadOnlySpan{System.Int64},System.Int32)
 probe	M:IspcSharp.VLong.LoadMasked(System.ReadOnlySpan{System.Int64},System.Int32,IspcSharp.VMaskD,System.Int64)
 probe	M:IspcSharp.VLong.Max(IspcSharp.VLong,IspcSharp.VLong)
 probe	M:IspcSharp.VLong.Min(IspcSharp.VLong,IspcSharp.VLong)
+kernel	M:IspcSharp.VLong.MultiplyAdd52High(IspcSharp.VLong,IspcSharp.VLong,IspcSharp.VLong)
+kernel	M:IspcSharp.VLong.MultiplyAdd52Low(IspcSharp.VLong,IspcSharp.VLong,IspcSharp.VLong)
 probe	M:IspcSharp.VLong.Neq(IspcSharp.VLong,IspcSharp.VLong)
 probe	M:IspcSharp.VLong.Remainder(IspcSharp.VLong,IspcSharp.VLong)
 probe	M:IspcSharp.VLong.Select(IspcSharp.VMaskD,IspcSharp.VLong,IspcSharp.VLong)
@@ -598,7 +605,7 @@ probe	M:IspcSharp.VLong.ShiftLeftVariable(IspcSharp.VLong,IspcSharp.VLong)
 probe	M:IspcSharp.VLong.ShiftRightArithmeticVariable(IspcSharp.VLong,IspcSharp.VLong)
 probe	M:IspcSharp.VLong.ShiftRightLogical(IspcSharp.VLong,System.Int32)
 probe	M:IspcSharp.VLong.ShiftRightLogicalVariable(IspcSharp.VLong,IspcSharp.VLong)
-probe	M:IspcSharp.VLong.Store(System.Int64[],System.Int32)
+kernel	M:IspcSharp.VLong.Store(System.Int64[],System.Int32)
 probe	M:IspcSharp.VLong.Store(System.Span{System.Int64},System.Int32)
 probe	M:IspcSharp.VLong.StoreMasked(System.Span{System.Int64},System.Int32,IspcSharp.VMaskD)
 probe	M:IspcSharp.VLong.ToDouble
@@ -908,6 +915,7 @@ host	P:IspcSharp.BlockedSoa`1.BlockSize
 host	P:IspcSharp.BlockedSoa`1.Blocks
 host	P:IspcSharp.BlockedSoa`1.Fields
 host	P:IspcSharp.BlockedSoa`1.Length
+host	P:IspcSharp.DecimalUtf8.IsIfmaSupported
 host	P:IspcSharp.HalfMath.IsAccelerated
 kernel	P:IspcSharp.LoopState.Active
 kernel	P:IspcSharp.LoopState.Exited

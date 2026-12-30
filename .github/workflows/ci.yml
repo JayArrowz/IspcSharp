@@ -123,6 +123,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan1
+      - name: Benchmark decimal formatting, byte packing and MADD52 on Vulkan
+        shell: bash
+        env:
+          DOTNET_TieredCompilation: '0'
+        run: |
+          dotnet run -c Release --project benchmarks/IspcSharp.Benchmarks -- --gpu-decimal | tee decimal.txt
+          sed -n '/^N=/,$p' decimal.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Compare SIMD, parallel SIMD and Vulkan on the same machine
         run: bash .github/scripts/run_gpu_benchmarks.sh
       - uses: actions/upload-artifact@v7
@@ -202,6 +209,20 @@ jobs:
           $has = [System.Runtime.Intrinsics.X86.Avx512F]::IsSupported
           "avx512=$($has.ToString().ToLower())" >> $env:GITHUB_OUTPUT
           Write-Host "AVX-512 available: $has"
+
+      - name: Benchmark decimal formatting, byte packing and MADD52
+        shell: bash
+        env:
+          DOTNET_TieredCompilation: '0'
+        run: |
+          dotnet run -c Release --project benchmarks/IspcSharp.Benchmarks -- --decimal | tee decimal.txt
+          sed -n '/^N=/,$p' decimal.txt >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${{ steps.isa.outputs.avx512 }}" == true ]]; then
+            echo >> "$GITHUB_STEP_SUMMARY"
+            echo "AVX-512 disabled" >> "$GITHUB_STEP_SUMMARY"
+            DOTNET_EnableAVX512=0 DOTNET_EnableAVX10v1=0 dotnet run -c Release --no-build --project benchmarks/IspcSharp.Benchmarks -- --decimal | tee decimal-off.txt
+            sed -n '/^N=/,$p' decimal-off.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Run benchmarks (AVX-512 disabled)
         if: steps.isa.outputs.avx512 == 'true'

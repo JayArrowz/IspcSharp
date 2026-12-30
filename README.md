@@ -59,6 +59,20 @@ In this source build, `Ramp_Simd` and `Ramp_ParallelSimd` call the body directly
 
 Run `dotnet run -c Release --project benchmarks/IspcSharp.Benchmarks -- --foreach` to compare the original and generated paths. The [paired benchmark](benchmarks/IspcSharp.Benchmarks/ForeachBenchmarks.cs) checks equal output, then alternates execution order for 31 measured rounds after warmup. The 1D cases scan 1 MiB for JSON escapes. The 2D cases write a 1024 × 256 index grid. Set `DOTNET_TieredCompilation=0` to match the CI benchmark settings.
 
+## Integer formatting and byte packing
+
+In this source build, `DecimalUtf8.Format` writes signed or unsigned 32-bit and 64-bit integers into caller-owned UTF-8 storage. It returns the total byte count and records where each value ends. For example, the second value below occupies `bytes[ends[0]..ends[1]]`.
+
+```csharp
+long[] values = [-42, 0, 123];
+Span<byte> bytes = stackalloc byte[20 * values.Length];
+Span<int> ends = stackalloc int[values.Length];
+int written = DecimalUtf8.Format(values, bytes, ends);
+// bytes[..written] contains "-420123" and ends contains [3, 4, 7].
+```
+
+The formatter adds no separators. Use the offsets to place numbers in your own output format. [CPU and Vulkan examples, hardware requirements and timings](benchmarks/DecimalResults.md) also cover `Memory.PackedStoreActive` for bytes and the two `VLong.MultiplyAdd52` operations.
+
 ## GPU compute
 
 [Transfer buffers, command replay and automatic CPU/GPU selection](benchmarks/SubmissionResults.md) describes the current source build, with an RTX 3080 comparison against 2.0.0.

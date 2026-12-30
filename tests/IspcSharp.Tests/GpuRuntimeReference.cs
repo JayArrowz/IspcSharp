@@ -34,7 +34,7 @@ internal sealed partial class RuntimeExample
         if (Owner == "UnsignedLanes" && Name == "Sum")
             return unchecked((uint)value * (uint)(width / Spmd.LaneCount));
         if (Name == "PackedStoreActive")
-            return width / 2;
+            return Lanes(((IMethodSymbol)member).Parameters[2].Type.Name, width) / 2;
         if (Name is "CountActive" or "ReduceAdd" || (Owner == "Reduce" && Name == "Add"))
             return Convert.ToDouble(value) * (width / Spmd.LaneCount);
         return value;

@@ -106,6 +106,41 @@ public readonly struct VLong : IEquatable<VLong>
     public static VLong operator /(VLong a, VLong b) => Divide(a, b);
     public static VLong operator %(VLong a, VLong b) => Remainder(a, b);
 
+    /// <summary>Add the low 52 product bits of unsigned 52-bit operands to each 64-bit accumulator, wrapping.</summary>
+    public static VLong MultiplyAdd52Low(VLong accumulator, VLong left, VLong right)
+        => MultiplyAdd52(accumulator, left, right, false);
+
+    /// <summary>Like MultiplyAdd52Low, adding product bits 52 through 103. Operand bits above 51 are ignored.</summary>
+    public static VLong MultiplyAdd52High(VLong accumulator, VLong left, VLong right)
+        => MultiplyAdd52(accumulator, left, right, true);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe VLong MultiplyAdd52(VLong accumulator, VLong left, VLong right, bool high)
+    {
+        if (Avx512F.IsSupported && NativeKernels.Decimal.Madd52 != null)
+        {
+            NativeKernels.Decimal.Madd52((long*)&accumulator, (long*)&left, (long*)&right, LaneCount, high ? 1 : 0);
+            return accumulator;
+        }
+
+        if (!high)
+            return accumulator + ((left * right) & ((1L << 52) - 1));
+
+        // Four 26-bit limb products fit in 64 bits, including the cross-term carry.
+        const long LimbMask = (1L << 26) - 1;
+        VLong a = left & LimbMask, b = (left >> 26) & LimbMask;
+        VLong c = right & LimbMask, d = (right >> 26) & LimbMask;
+        var middle = Product(a, d) + Product(b, c) + (Product(a, c) >> 26);
+        return accumulator + Product(b, d) + (middle >> 26);
+
+        static VLong Product(VLong x, VLong y)
+        {
+            if (Avx2.IsSupported && LaneCount == 4)
+                return new VLong(Avx2.Multiply(x.V.AsVector256().AsInt32(), y.V.AsVector256().AsInt32()).AsVector());
+            return x * y;
+        }
+    }
+
     public static VLong Divide(VLong a, VLong b)
     {
         Span<long> tmp = stackalloc long[LaneCount];

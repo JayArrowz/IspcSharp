@@ -9,6 +9,82 @@ namespace IspcSharp;
 
 public static partial class Memory
 {
+    /// <summary>Compress active bytes in ascending lane order. Only the returned prefix is written.</summary>
+    public static int PackedStoreActive(Span<byte> destination, int offset, VByte values, VMaskB mask)
+    {
+        ulong bits = mask.ToBitmask();
+        if (bits == 0)
+            return 0;
+        int count = BitOperations.PopCount(bits);
+        var prefix = destination.Slice(offset, count);
+        if (count == VByte.LaneCount)
+        {
+            values.V.CopyTo(prefix);
+            return count;
+        }
+
+#if NET10_0_OR_GREATER
+        unsafe
+        {
+            fixed (byte* ptr = prefix)
+            {
+                if (Avx512Vbmi2.VL.IsSupported && VByte.LaneCount == 32)
+                    Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                else if (Avx512Vbmi2.IsSupported && VByte.LaneCount == 64)
+                    Avx512Vbmi2.CompressStore(ptr, mask.Bits.AsVector512(), values.V.AsVector512());
+                else if (Avx512Vbmi2.VL.IsSupported && VByte.LaneCount == 16)
+                    Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
+                else
+                    PackBytes(prefix, values, mask, bits);
+            }
+        }
+#else
+        PackBytes(prefix, values, mask, bits);
+#endif
+        return count;
+    }
+
+    private static void PackBytes(Span<byte> prefix, VByte values, VMaskB mask, ulong bits)
+    {
+        int at = 0;
+        if (Bmi2.X64.IsSupported && prefix.Length >= 4)
+        {
+            // Each true lane selects all eight bits. Overlap the partial words in
+            // scratch so even a tightly sized destination is safe.
+            Span<byte> temp = stackalloc byte[VByte.LaneCount];
+            var words = Vector.AsVectorUInt64(values.V);
+            var selectors = Vector.AsVectorUInt64(Vector.LessThan(Vector.AsVectorSByte(mask.Bits), Vector<sbyte>.Zero));
+            if (Vector<ulong>.Count == 4)
+            {
+                // Offsets come directly from the movemask, independent of each PEXT.
+                WriteWord(temp, words[0], selectors[0]);
+                WriteWord(temp[BitOperations.PopCount(bits & 0xff)..], words[1], selectors[1]);
+                WriteWord(temp[BitOperations.PopCount(bits & 0xffff)..], words[2], selectors[2]);
+                WriteWord(temp[BitOperations.PopCount(bits & 0xffffff)..], words[3], selectors[3]);
+            }
+            else
+            {
+                for (int i = 0; i < Vector<ulong>.Count; i++)
+                {
+                    WriteWord(temp[at..], words[i], selectors[i]);
+                    at += BitOperations.PopCount(selectors[i]) / 8;
+                }
+            }
+
+            static void WriteWord(Span<byte> dest, ulong word, ulong selector)
+            {
+                ulong packed = Bmi2.X64.ParallelBitExtract(word, selector);
+                MemoryMarshal.Write(dest, in packed);
+            }
+
+            temp[..prefix.Length].CopyTo(prefix);
+            return;
+        }
+
+        foreach (int lane in new ActiveLanes(bits))
+            prefix[at++] = values.V[lane];
+    }
+
     // Build only on the eight-lane path. Pack permutes active values to the front,
     // expand maps each active lane back to its rank in that dense prefix.
     private static class Permutations

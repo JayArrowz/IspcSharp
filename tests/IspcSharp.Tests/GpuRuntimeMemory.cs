@@ -18,7 +18,7 @@ internal sealed partial class RuntimeExample
         var first = method.Parameters[0].Type;
         var element = first is IArrayTypeSymbol array ? array.ElementType : ((INamedTypeSymbol)first).TypeArguments[0];
         string vector = !writes ? method.ReturnType.Name : !method.IsStatic ? Owner :
-            method.Parameters.Last(p => p.Type.Name is "VFloat" or "VInt" or "VDouble" or "VLong").Type.Name;
+            method.Parameters.Last(p => p.Type.Name is "VFloat" or "VInt" or "VDouble" or "VLong" or "VByte").Type.Name;
         string target = method.IsStatic ? Owner : Input(Owner, 0);
         string shape = Name == "StoreStrided" ? "Strided" + vector : vector;
         string data = Bind(element.ToDisplayString(), writes ? shape : "Input", 11, 2);

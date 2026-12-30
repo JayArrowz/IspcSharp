@@ -31,6 +31,16 @@ internal static unsafe class NativeKernels
         return ((delegate* unmanaged[Cdecl]<int>)probe)() != 0 ? function : 0;
     }
 
+    internal static class Decimal
+    {
+        internal static readonly delegate* unmanaged[Cdecl]<void*, int, int, int, byte*, int*, int> Run =
+            (delegate* unmanaged[Cdecl]<void*, int, int, int, byte*, int*, int>)
+                (Avx512F.IsSupported ? Resolve("ispcsharp_decimal") : 0);
+        internal static readonly delegate* unmanaged[Cdecl]<long*, long*, long*, int, int, void> Madd52 =
+            (delegate* unmanaged[Cdecl]<long*, long*, long*, int, int, void>)
+                (Avx512F.IsSupported ? Resolve("ispcsharp_madd52") : 0);
+    }
+
     internal static class HalfOps
     {
         internal static readonly delegate* unmanaged[Cdecl]<Half*, Half*, Half*, int, int, void> Run =

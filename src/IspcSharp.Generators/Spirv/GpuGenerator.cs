@@ -93,19 +93,19 @@ internal static partial class GpuGenerator
             if (manual?.Bulk is { } operation)
             {
                 var actual = range.Arguments.OrderBy(a => a.Parameter!.Ordinal).ToArray();
-                if (operation is not ("PackBits" or "PackedDot"))
+                if (operation is not ("PackBits" or "PackedDot" or "FormatDecimal"))
                     return BulkWrapper(code, hint, access, symbol, range, model, operation, device, parameters);
-                int count = operation == "PackBits" ? 3 : 2;
+                int count = operation == "PackedDot" ? 2 : 3;
                 if (symbol.ReturnType.SpecialType != SpecialType.System_Int32 || symbol.Parameters.Length != count ||
                     actual.Take(count).Where((a, i) => ManualPlan.Buffer(a.Value)?.Ordinal != i).Any() ||
                     actual.Skip(count).Any(a => !a.Value.ConstantValue.HasValue) || symbol.Parameters.Any(p => p.RefKind != RefKind.None))
                 {
-                    throw new GpuProblem(GpuRules.Shape, "Pass the buffers in declaration order and use a constant bit order.");
+                    throw new GpuProblem(GpuRules.Shape, "Pass the buffers in declaration order and use constants for optional settings.");
                 }
 
                 if (model.Compilation.GetTypeByMetadataName("IspcSharp.Vulkan.GpuAlgorithms")?.GetMembers(operation).Length is not > 0)
                     throw new GpuProblem(GpuRules.Runtime, "Reference the matching IspcSharp.Vulkan runtime.");
-                string extraArgs = count == 3 ? ", " + actual[3].Value.ConstantValue.Value : "";
+                string extraArgs = operation == "PackBits" ? ", " + actual[3].Value.ConstantValue.Value : "";
                 string buffersList = string.Concat(symbol.Parameters.Select(p => ", @" + p.Name));
                 string answer = device + "Written";
                 while (symbol.Parameters.Any(p => p.Name == answer))

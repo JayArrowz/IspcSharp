@@ -42,6 +42,7 @@ internal sealed record ManualPlan(string CpuSource, int Width, bool Isolated, in
             ("IspcSharp.Reduce", "SumBytes" or "TopK" or "Extremum") => call.TargetMethod.Name,
             ("IspcSharp.HalfMath", "Apply" or "ApplyRange") => "HalfApply",
             ("IspcSharp.MatrixTile", "MultiplyTransposed") => "MultiplyTile",
+            ("IspcSharp.DecimalUtf8", "Format") => "FormatDecimal",
             ("IspcSharp.BitPacking", "Pack") => "PackBits",
             ("IspcSharp.PackedMath", "Dot") => "PackedDot",
             _ => null

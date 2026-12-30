@@ -55,6 +55,13 @@ internal sealed partial class RuntimeExample
         const string floats = "const int n = 32768; var x = Enumerable.Range(0, n).Select(i => (float)((i * 13) % 103 - 51)).ToArray(); ";
         switch (Owner, Name)
         {
+            case ("DecimalUtf8", "Format"):
+                Bulk($"int K({element}[] x, byte[] y, int[] z) => DecimalUtf8.Format(x,y,z)",
+                    $"{element}[] x = [{element}.MinValue, 0, 9, 10, 100000001, {element}.MaxValue];",
+                    "int", "var y = new byte[x.Length * 20]; var z = new int[x.Length]; return [HOST_Simd(x,y,z), .. z, .. y.Select(v => (int)v)];",
+                    "using var a = gpu.Upload(x); using var b = gpu.Upload(new byte[x.Length * 20]); using var z = gpu.Allocate<int>(x.Length); " +
+                    "return [KERNEL_Gpu(gpu,a,b,z), .. z.Download(), .. b.Download().Select(v => (int)v)];");
+                break;
             case ("BitOrder", _) or ("BitPacking", "Pack"):
                 string order = Owner == "BitOrder" ? Name : "MostSignificantFirst";
                 bool wide = element == "ulong";

@@ -331,6 +331,8 @@ internal sealed partial class SpirvEmitter
             case "Average":
                 return _m.Result(Op.ShiftRightLogical, t, _m.Result(Op.IAdd, t,
                     _m.Result(Op.IAdd, t, a[0], a[1]), _m.Constant(t, 1)), I(1));
+            case "MultiplyAdd52Low" or "MultiplyAdd52High":
+                return MultiplyAdd52(a[0], a[1], a[2], name == "MultiplyAdd52High");
             case "MultiplyHigh":
                 return _m.Result(Op.ShiftRightArithmetic, t, _m.Result(Op.IMul, t, a[0], a[1]), I(16));
             case "CombineBits":
@@ -528,5 +530,21 @@ internal sealed partial class SpirvEmitter
             "Cbrt" => F(Op.FMul, Ext(6, a), _m.Result(Op.ExtInst, type, _m.Math, 26, Ext(4, a), Literal(type, 1f / 3))),
             _ => throw Unsupported(call)
         };
+    }
+
+    private uint MultiplyAdd52(uint acc, uint x, uint y, bool high)
+    {
+        uint t = _m.Long;
+        uint Plus(uint a, uint b) => _m.Result(Op.IAdd, t, a, b);
+        uint Times(uint a, uint b) => _m.Result(Op.IMul, t, a, b);
+        uint Limb(uint a, int bits) => _m.Result(Op.BitwiseAnd, t, a, _m.Constant(t, (1UL << bits) - 1));
+        uint Upper(uint a) => _m.Result(Op.ShiftRightLogical, t, a, I(26));
+        if (!high)
+            return Plus(acc, Limb(Times(x, y), 52));
+
+        uint loX = Limb(x, 26), hiX = Limb(Upper(x), 26);
+        uint loY = Limb(y, 26), hiY = Limb(Upper(y), 26);
+        uint mid = Plus(Plus(Times(loX, hiY), Times(hiX, loY)), Upper(Times(loX, loY)));
+        return Plus(acc, Plus(Times(hiX, hiY), Upper(mid)));
     }
 }

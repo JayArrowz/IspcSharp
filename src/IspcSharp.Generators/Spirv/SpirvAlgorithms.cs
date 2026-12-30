@@ -39,6 +39,10 @@ internal sealed partial class SpirvModule
         Add("CheckWidths", 2, 2, m => m.CheckWidthsPass());
         Add("PrepareBytes", 3, 2, m => m.PrepareBytesPass());
         Add("ClearPacked", 2, 1, m => m.ClearPackedPass());
+        Add("DecimalLength32", 2, 3, m => m.DecimalPass(m.UInt, false));
+        Add("DecimalLength64", 2, 3, m => m.DecimalPass(m.ULong, false));
+        Add("DecimalWrite32", 5, 3, m => m.DecimalPass(m.UInt, true));
+        Add("DecimalWrite64", 5, 3, m => m.DecimalPass(m.ULong, true));
         Add("Pack32", 5, 2, m => m.PackFields(m.UInt));
         Add("Pack64", 5, 2, m => m.PackFields(m.ULong));
         Add("ScanBlocks", 3, 2, m => m.Scan());

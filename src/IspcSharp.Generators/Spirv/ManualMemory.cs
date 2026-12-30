@@ -77,6 +77,11 @@ internal sealed partial class SpirvEmitter
             SingleGang = true;
         }
 
+        // A VLong occupies half a gang. Base / 2 therefore gives consecutive,
+        // non-overlapping blocks. Keep this output isolated from Base stores.
+        bool denseLong = store && !ir.Is2D && !indexed && !strided && !packed && vector?.Name == "VLong" &&
+            args[1] is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide } div &&
+            BaseOffset(div.LeftOperand) && div.RightOperand.ConstantValue.Value is 2;
         bool linear = span ? store : scale == 1 ? GangOffset(args[1]) : !ir.Is2D &&
             args[1] is IBinaryOperation { OperatorKind: BinaryOperatorKind.Multiply } mul &&
             BaseOffset(mul.LeftOperand) && mul.RightOperand.ConstantValue.Value is int factor && factor == scale;
@@ -94,9 +99,32 @@ internal sealed partial class SpirvEmitter
         int maskAt = method.Parameters.FirstOrDefault(x => x.Name == "mask")?.Ordinal ?? -1;
         if (maskAt >= 0)
             enabled = And(enabled, Value(args[maskAt]));
-        uint bits = packed ? Ballot(enabled, _gangWidth) : 0;
+        uint count = 0, offset = _lane;
+        if (packed && scale == 4)
+        {
+            // A narrow gang occupies an isolated workgroup with up to 128
+            // byte lanes. A single 32-bit ballot would lose the upper lanes.
+            uint flag = Select(_m.Int, enabled, I(1), I(0));
+            uint sum = flag;
+            int size = (int)ir.Plan.Manual.GroupSize;
+            for (int step = 1; step < size; step *= 2)
+            {
+                uint previous = Sub(_lane, I(step));
+                sum = Add(sum, Shuffle(_m.Int, sum, previous, I(size)));
+            }
+
+            offset = Sub(sum, flag);
+            count = Publish(_m.Int, sum)(I(size - 1));
+        }
+        else if (packed)
+        {
+            uint bits = Ballot(enabled, _gangWidth);
+            offset = Rank(bits);
+            count = _m.Result(Op.BitCount, _m.Int, bits);
+        }
+
         if (!indexed)
-            index = Add(index, packed ? Rank(bits) : _lane);
+            index = Add(index, offset);
         if (strided)
         {
             if (store && (args[2].ConstantValue.Value is not int stride || stride <= 0 ||
@@ -124,8 +152,12 @@ internal sealed partial class SpirvEmitter
             return Choose(laneType, valid, () => ConvertValue(_m.LoadElement(storage, buffer, index), storage, laneType), () => fallback);
         }
 
-        if ((Atomics & bit) != 0 || (((Writes | Linear) & bit) != 0 && (packed || indexed || strided)))
-            throw new GpuProblem(GpuRules.Race, "Use a dedicated destination for packed and indexed stores.");
+        if ((Atomics & bit) != 0 || (denseLong && (Gathers & bit) != 0) ||
+            (((Writes | Linear) & bit) != 0 && (packed || indexed || strided || denseLong)))
+        {
+            throw new GpuProblem(GpuRules.Race, "Use a dedicated destination for packed, indexed or dense 64-bit stores.");
+        }
+
         uint data = Narrow(ConvertValue(payload, laneType, storage), element);
         Writes |= bit;
         if (indexed)
@@ -137,9 +169,9 @@ internal sealed partial class SpirvEmitter
         }
         else
         {
-            if (!linear)
+            if (!linear && !denseLong)
                 throw new GpuProblem(GpuRules.Race, "Store at ctx.Base or row * width + ctx.Base.", args[1].Syntax.GetLocation());
-            if (packed || strided)
+            if (packed || strided || denseLong)
             {
                 Atomics |= bit; // dedicated output, no aliasing
                 _packed |= bit;
@@ -148,7 +180,7 @@ internal sealed partial class SpirvEmitter
             Branch(valid, () => _m.Emit(Op.Store, _m.Element(storage, buffer, index), data), () => { });
         }
 
-        return packed ? _m.Result(Op.BitCount, _m.Int, bits) : 0;
+        return count;
     }
 
     private uint ManualAtomic(IInvocationOperation call, bool returnValue)
