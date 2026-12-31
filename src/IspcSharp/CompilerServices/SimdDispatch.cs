@@ -20,10 +20,15 @@ public static partial class SimdDispatch
     public static bool CanWiden512<T>(int lanes) where T : unmanaged
         => Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported && lanes < Vector512<T>.Count;
 
+    /// <summary>Apply the stream cost model to generated pointwise loops.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanWidenStream512<T>(int lanes) where T : unmanaged
+        => CanWiden512<T>(lanes) && (Unsafe.SizeOf<T>() > 4 || !ProcessorPolicy.Settings.Prefer256BitStreams);
+
     /// <summary>Keep dependent 32-bit integer products at gang width on Intel AVX-512.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanWidenProducts512<T>(int lanes) where T : unmanaged
-        => CanWiden512<T>(lanes) && !ProcessorPolicy.Settings.Prefer256BitProducts;
+        => CanWidenStream512<T>(lanes) && !ProcessorPolicy.Settings.Prefer256BitProducts;
 
     /// <summary>Can the loop combine complete gangs into a 256-bit block?</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -347,6 +352,10 @@ public static partial class SimdDispatch
 #endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool UseCompressStore512() => CanUseAvx512F() &&
+        (!CanUseAvx2() || !ProcessorPolicy.Settings.Prefer256BitStreams);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool WalkSparseBeforeCompress() => CanUseAvx2() && ProcessorPolicy.Settings.SparseWalk;
 
     internal static class ProcessorPolicy
@@ -387,14 +396,13 @@ public static partial class SimdDispatch
                 // Dense batches still benefit from 512-bit compress stores.
                 if (family == 0x1a && Avx512F.IsSupported)
                     return new(64, 10, SparseWalk: true);
-                if (family == 0x19 && model is <= 0x0f or (>= 0x20 and <= 0x5f))
-                    return new(16, 6);
-
-                // On AVX-512 family 19h (Zen 4), use 256-bit operations
-                // for the two bandwidth-bound streams. Keep the wider
-                // arithmetic path on family 1Ah and the other targets.
+                // The EPYC 9V74 is faster with the AVX2 sparse walk and
+                // dense pack, and with native gangs for narrow element streams.
+                // Check the ISA before model ranges that overlap on VMs.
                 if (family == 0x19 && Avx512F.IsSupported)
                     return new(64, 10, Prefer256BitStreams: true);
+                if (family == 0x19 && model is <= 0x0f or (>= 0x20 and <= 0x5f))
+                    return new(16, 6);
             }
 
             return new(Avx512F.IsSupported ? 64 : 16, 10);

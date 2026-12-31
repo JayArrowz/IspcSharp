@@ -50,6 +50,28 @@ public class WideDispatchTests
     }
 
     [Fact]
+    public void StreamCostModelDoesNotDisableUnrelatedWideOperations()
+    {
+        bool prefer256 = false;
+        if (Avx512F.IsSupported)
+        {
+            var (_, ebx, ecx, edx) = X86Base.CpuId(0, 0);
+            int signature = X86Base.CpuId(1, 0).Eax;
+            int family = ((signature >> 8) & 15) + ((signature >> 20) & 255);
+            prefer256 = ebx == 0x68747541 && edx == 0x69746e65 && ecx == 0x444d4163 && family == 0x19;
+        }
+
+        bool wide = Vector512.IsHardwareAccelerated;
+        Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<float>(8));
+        Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<byte>(32));
+        Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<short>(16));
+        Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<uint>(8));
+        Assert.Equal(wide, SimdDispatch.CanWidenStream512<long>(4));
+        Assert.Equal(wide, SimdDispatch.CanWiden512<short>(16));
+        Assert.False(SimdDispatch.CanWidenStream512<int>(16));
+    }
+
+    [Fact]
     public void GeneratorWidensOnlyIndependentGangs()
     {
         var compilation = GeneratorCachingTests.CreateCompilationFor("""
@@ -98,8 +120,8 @@ public class WideDispatchTests
             s.HintName.EndsWith("." + name + "_Spmd.g.cs", StringComparison.Ordinal)).SourceText.ToString();
 
         string map = Kernel("Map");
-        int wide = map.IndexOf("SimdDispatch.CanWiden512<float>(__w)", StringComparison.Ordinal);
-        int mid = map.IndexOf("SimdDispatch.CanWiden256<float>(__w)", StringComparison.Ordinal);
+        int wide = map.IndexOf("Vector512.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.CanWidenStream512<float>(__w)", StringComparison.Ordinal);
+        int mid = map.IndexOf("Vector256.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.CanWiden256<float>(__w)", StringComparison.Ordinal);
         int gang = map.IndexOf("Numerics.Vector.LoadUnsafe", StringComparison.Ordinal);
         Assert.True(wide >= 0 && mid > wide && gang > mid);
         Assert.Contains("Vector512.LoadUnsafe", map);
@@ -108,8 +130,8 @@ public class WideDispatchTests
         Assert.Contains("Memory.AddBlocks", Kernel("Sum"));
         Assert.DoesNotContain("CanWiden", Kernel("Sum"));
         Assert.DoesNotContain("CanWiden", Kernel("Fold"));
-        Assert.Contains("SimdDispatch.CanWidenProducts512<int>(__w)", Kernel("Products"));
-        Assert.Contains("SimdDispatch.CanWiden256<int>(__w)", Kernel("Products"));
+        Assert.Contains("Vector512.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.CanWidenProducts512<int>(__w)", Kernel("Products"));
+        Assert.Contains("Vector256.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.CanWiden256<int>(__w)", Kernel("Products"));
         Assert.DoesNotContain("CanWidenProducts", map);
     }
 
@@ -164,7 +186,7 @@ public class WideDispatchTests
             (uint)(i - burst) < 64 || i % 67 == 0 ? i + 1f : -1f)];
         float[] inplace = [.. input];
         var (next, written) = Memory.PackGreaterThan(inplace, inplace, 0f, 0, input.Length, 0);
-        int block = Vector512.IsHardwareAccelerated && Avx512F.IsSupported ? 16 :
+        int block = SimdDispatch.CanWidenStream512<float>(8) && Avx512F.IsSupported ? 16 :
             Vector256.IsHardwareAccelerated && Avx2.IsSupported ? 8 : 0;
         Assert.Equal(block == 0 ? 0 : input.Length - (input.Length % block), next);
         Assert.Equal(input[..next].Where(v => v > 0f), inplace[..written]);
@@ -177,7 +199,7 @@ public class WideDispatchTests
         float[] input = [.. Enumerable.Range(0, 155).Select(i => (float)(i - 70))];
         float[] output = new float[input.Length];
         var (next, written) = Memory.PackGreaterThan(input, output, 0, 2, 154, 1);
-        int block = Vector512.IsHardwareAccelerated && Avx512F.IsSupported ? 16 :
+        int block = SimdDispatch.CanWidenStream512<float>(8) && Avx512F.IsSupported ? 16 :
             Vector256.IsHardwareAccelerated && Avx2.IsSupported ? 8 : 0;
         Assert.Equal(block == 0 ? 2 : 154 - (152 % block), next);
         Assert.Equal(input[2..next].Where(x => x > 0), output[1..written]);

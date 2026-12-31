@@ -206,7 +206,7 @@ public static partial class Memory
         // The caller retains its ordinary exact-store path for short destinations,
         // other widths and the tail. Even an all-match batch must fit.
 #if NET10_0_OR_GREATER
-        bool wide = SimdDispatch.CanUseAvx512F();
+        bool wide = SimdDispatch.UseCompressStore512();
 #else
         bool wide = false;
 #endif

@@ -106,8 +106,11 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         {
             string vector = Fixed + bits;
             string count = $"{vector}<{element}>.Count";
-            string probe = bits == 512 && _intProducts >= 2 ? "CanWidenProducts512" : $"CanWiden{bits}";
-            _ = result.AppendLine($"if (global::IspcSharp.CompilerServices.SimdDispatch.{probe}<{element}>(__w){guard})");
+            string probe = bits == 256 ? "CanWiden256" : _intProducts >= 2 ? "CanWidenProducts512" : "CanWidenStream512";
+            // The JIT must see the width constant before importing the body.
+            // A probe hidden behind a helper can spend the ARM64 inlining budget
+            // on unreachable 512/256-bit operations before it folds to false.
+            _ = result.AppendLine($"if ({vector}.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.{probe}<{element}>(__w){guard})");
             _ = result.AppendLine("{");
             string code = body.ToString().Replace(Fixed + "WIDTH", vector);
             // The regular gang loop overlaps independent integer multiply chains.

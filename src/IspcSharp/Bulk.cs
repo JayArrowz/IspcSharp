@@ -94,45 +94,7 @@ public static partial class Memory
         if (stream || SimdDispatch.UseWideStreams() || (SimdDispatch.AcceleratesVector256() && w != 8))
             return AlignedBlocks<TOp>(a, b, output, start, end, gain, stream);
 
-        if (SimdDispatch.AdvSimdArm64Gang())
-            return CachedPairs<TOp>(a, b, output, start, end, gain);
         return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
-    }
-
-    // The caller has checked all three ranges and excluded shifted aliases.
-    // LDP/STP move two NEON registers per address. Leave partial blocks for
-    // the generated loop, which owns the separately rounded scalar tail.
-    private static unsafe int CachedPairs<TOp>(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
-        Span<float> output, int start, int end, float gain) where TOp : struct, IFloatOperation
-    {
-        int i = start;
-        var scale = new Vector<float>(gain);
-        fixed (float* x = a, y = b, dst = output)
-        {
-            for (; i <= end - 32; i += 32)
-            {
-                StorePairs<TOp>(x + i, y + i, dst + i, scale);
-                StorePairs<TOp>(x + i + 16, y + i + 16, dst + i + 16, scale);
-            }
-        }
-
-        return i;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void StorePairs<TOp>(float* x, float* y, float* dst, Vector<float> scale)
-        where TOp : struct, IFloatOperation
-    {
-        var (a0, a1) = AdvSimd.Arm64.LoadPairVector128(x);
-        var (a2, a3) = AdvSimd.Arm64.LoadPairVector128(x + 8);
-        var (b0, b1) = AdvSimd.Arm64.LoadPairVector128(y);
-        var (b2, b3) = AdvSimd.Arm64.LoadPairVector128(y + 8);
-        var v0 = TOp.Apply(a0.AsVector(), scale, b0.AsVector());
-        var v1 = TOp.Apply(a1.AsVector(), scale, b1.AsVector());
-        var v2 = TOp.Apply(a2.AsVector(), scale, b2.AsVector());
-        var v3 = TOp.Apply(a3.AsVector(), scale, b3.AsVector());
-        AdvSimd.Arm64.StorePair(dst, v0.AsVector128(), v1.AsVector128());
-        AdvSimd.Arm64.StorePair(dst + 8, v2.AsVector128(), v3.AsVector128());
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
