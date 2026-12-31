@@ -30,6 +30,26 @@ public static partial class SimdDispatch
     public static bool CanWidenOffset512(int lanes)
         => CanWidenStream512<float>(lanes) && (lanes != 8 || !ProcessorPolicy.Settings.Prefer256BitOffsets);
 
+    /// <summary>Choose the width for pointwise float multiply-add and saturating short addition.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanWidenUpdate512<T>(int lanes) where T : unmanaged
+        => CanWidenStream512<T>(lanes) &&
+           (lanes != Vector256<T>.Count || !ProcessorPolicy.Settings.Prefer256BitUpdates);
+
+    // The generated bounds are ordered literals. On x86 the second operand
+    // wins unordered comparisons and equal zeros, just like the scalar branches.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<float> ClampOrdered(Vector512<float> value, Vector512<float> lo, Vector512<float> hi)
+        => Avx512F.IsSupported ? Avx512F.Min(hi, Avx512F.Max(lo, value)) :
+            Vector512.ConditionalSelect(Vector512.LessThan(value, lo), lo,
+                Vector512.ConditionalSelect(Vector512.GreaterThan(value, hi), hi, value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<float> ClampOrdered(Vector256<float> value, Vector256<float> lo, Vector256<float> hi)
+        => Avx.IsSupported ? Avx.Min(hi, Avx.Max(lo, value)) :
+            Vector256.ConditionalSelect(Vector256.LessThan(value, lo), lo,
+                Vector256.ConditionalSelect(Vector256.GreaterThan(value, hi), hi, value));
+
     /// <summary>Keep dependent 32-bit integer products at gang width on Intel AVX-512.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanWidenProducts512<T>(int lanes) where T : unmanaged
@@ -391,7 +411,7 @@ public static partial class SimdDispatch
         // the runtime's ISA support, including when features are disabled.
         internal readonly record struct Hints(int Samples, int MixedPer64, bool Prefer256BitStreams = false,
             bool SparseWalk = false, bool Prefer256BitProducts = false, bool Prefer256BitByteSum = false,
-            bool Prefer256BitOffsets = false);
+            bool Prefer256BitOffsets = false, bool Prefer256BitUpdates = false);
 
         internal static readonly Hints Settings = Select();
 
@@ -423,8 +443,10 @@ public static partial class SimdDispatch
                 int model = ((signature >> 4) & 15) | ((signature >> 12) & 240);
                 // On Zen 5, walking the set bits wins for sparse matches.
                 // Dense batches still benefit from 512-bit compress stores.
+                // EPYC 9V45 also favors YMM for SAXPY and signed saturating
+                // adds. Keep other streams, shifts and byte sums wide.
                 if (family == 0x1a && Avx512F.IsSupported)
-                    return new(64, 10, SparseWalk: true);
+                    return new(64, 10, SparseWalk: true, Prefer256BitUpdates: true);
                 // The EPYC 9V74 is faster with the AVX2 sparse walk and
                 // dense pack, and with native gangs for narrow element streams.
                 // Check the ISA before model ranges that overlap on VMs.

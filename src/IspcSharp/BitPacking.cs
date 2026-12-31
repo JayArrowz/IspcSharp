@@ -20,7 +20,7 @@ public static class BitPacking
     public static int Pack(ReadOnlySpan<uint> values, ReadOnlySpan<byte> widths, Span<byte> destination,
         BitOrder order = BitOrder.MostSignificantFirst, bool useSimd = true)
     {
-        Validate(values, widths, destination, order, 32);
+        Validate(values, widths, destination, order);
         var writer = new Writer(destination, order);
         int i = 0;
         if (useSimd && SimdDispatch.AcceleratesVector() && BitConverter.IsLittleEndian)
@@ -45,7 +45,7 @@ public static class BitPacking
         // over the widths for the copy and byte-swap paths.
         bool full = useSimd && SimdDispatch.AcceleratesVector() && values.Length >= VInt.LaneCount &&
             !widths.ContainsAnyExcept((byte)64);
-        Validate(values, widths, destination, order, 64, full);
+        Validate(values, widths, destination, order, full);
         var writer = new Writer(destination, order);
         int i = 0;
         if (useSimd && SimdDispatch.AcceleratesVector() && values.Length >= VInt.LaneCount)
@@ -80,8 +80,10 @@ public static class BitPacking
     }
 
     private static void Validate<T>(ReadOnlySpan<T> values, ReadOnlySpan<byte> widths,
-        Span<byte> destination, BitOrder order, byte limit, bool widthsValidated = false) where T : unmanaged
+        Span<byte> destination, BitOrder order, bool widthsValidated = false) where T : unmanaged
     {
+        // Derive the field width from T so all arguments fit in ARM64 registers.
+        byte limit = (byte)(Unsafe.SizeOf<T>() * 8);
         if ((uint)order > 1)
             throw new ArgumentOutOfRangeException(nameof(order));
         if (values.Length != widths.Length)

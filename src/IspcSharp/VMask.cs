@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 #if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 #endif
 
 namespace IspcSharp;
@@ -88,7 +89,18 @@ public readonly struct VMask(Vector<int> bits) : IEquatable<VMask>
     /// reach for this when you need the lane <i>positions</i>, not just whether any exist.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ulong ToBitmask() => LaneBits.ToBitmask(Bits);
+    public ulong ToBitmask()
+    {
+        if (SimdDispatch.AdvSimdArm64Gang())
+        {
+            // Each sign contributes exactly one distinct bit. A single
+            // immediate shift avoids the variable shifts of NEON movemask.
+            var signs = AdvSimd.ShiftRightArithmetic(Bits.AsVector128(), 31).AsUInt32();
+            return AdvSimd.Arm64.AddAcross(signs & Vector128.Create(1u, 2u, 4u, 8u)).ToScalar();
+        }
+
+        return LaneBits.ToBitmask(Bits);
+    }
 
     /// <summary>Concatenate four masks in iteration order, first gang in the low bits.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

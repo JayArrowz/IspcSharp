@@ -21,6 +21,8 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
     private int _version = 8;
     private int _intProducts;
     private bool _variableShifts;
+    private bool _orderedClamp;
+    private bool _streamUpdate;
 
     public static string? TryEmit(ContiguousLoop plan, string fast, List<ParamInfo> parameters)
     {
@@ -44,10 +46,10 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         };
         if (SyntaxFactory.ParseStatement("{" + fast + "}") is not BlockSyntax block || block.ContainsDiagnostics)
             return null;
-        return new WideLoop(plan, parameters, element, wrapper).Emit(block, fast);
+        return new WideLoop(plan, parameters, element, wrapper).Emit(block);
     }
 
-    private string? Emit(BlockSyntax block, string fast)
+    private string? Emit(BlockSyntax block)
     {
         var body = new StringBuilder();
         string? output = null;
@@ -109,21 +111,14 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         {
             string vector = Fixed + bits;
             string count = $"{vector}<{element}>.Count";
-            // AVX2 cannot shift signed 64-bit lanes right arithmetically by
-            // individual counts. Leave narrower blocks to the native gang.
+            // Keep the baseline single-gang loop on AVX2. Four copies of
+            // the emulated arithmetic shift regressed on EPYC 7763.
             if (_variableShifts && bits != 512)
-            {
-                // Overlap independent shift chains on AVX2. The original gang
-                // body preserves the ordering of stores even for shifted spans.
-                _ = result.AppendLine($"if ({vector}.IsHardwareAccelerated && !{Fixed}512.IsHardwareAccelerated && __w == {count})");
-                _ = result.AppendLine("{");
-                EmitFour(result, "__w", fast, "");
-                _ = result.AppendLine("}");
                 continue;
-            }
 
             string probe = bits switch
             {
+                512 when _streamUpdate && block.Statements.Count == 1 => $"CanWidenUpdate512<{element}>",
                 512 when offsetOnly => "CanWidenOffset512",
                 512 when _variableShifts => "CanWidenShifts512",
                 512 when _intProducts >= 2 => $"CanWidenProducts512<{element}>",
@@ -160,7 +155,7 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
             else
             {
                 // Widening used to discard the native narrow-store unroll.
-                if (element is "byte" or "short" || _intProducts > 0)
+                if (_orderedClamp || element is "byte" or "short" || _intProducts > 0)
                     EmitFour(result, count, code, "");
                 EmitLoop(result, count, code, "");
             }
@@ -277,8 +272,8 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                     return null;
                 if (owner == "VectorMath" && name == "ClampOrdered" && values.Length == 3 && element == "float")
                 {
-                    string x = values[0]!, lo = values[1]!, hi = values[2]!;
-                    return $"{V}.ConditionalSelect({V}.LessThan({x}, {lo}), {lo}, {V}.ConditionalSelect({V}.GreaterThan({x}, {hi}), {hi}, {x}))";
+                    _orderedClamp = true;
+                    return $"global::IspcSharp.CompilerServices.SimdDispatch.ClampOrdered({string.Join(", ", values)})";
                 }
 
                 if (owner != wrapper && owner != Numerics && owner != "VectorMath")
@@ -294,10 +289,12 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                         string counts = $"{V}.AsUInt64({values[1]}) & {V}.Create(63UL)";
                         return $"global::System.Runtime.Intrinsics.X86.Avx512F.{name}({values[0]}, {counts})";
                     case "MulAdd":
+                        _streamUpdate |= element == "float";
                         _version = System.Math.Max(_version, 9);
                         name = "MultiplyAddEstimate";
                         break;
                     case "AddSaturate" or "SubtractSaturate":
+                        _streamUpdate |= element == "short" && name == "AddSaturate";
                         _version = 10;
                         break;
                     case "Select":

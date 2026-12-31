@@ -94,13 +94,16 @@ public class WideDispatchTests
     {
         bool prefer256 = false;
         bool intel = false;
+        bool zen5 = false;
         if (Avx512F.IsSupported)
         {
             var (_, ebx, ecx, edx) = X86Base.CpuId(0, 0);
             intel = ebx == 0x756e6547 && edx == 0x49656e69 && ecx == 0x6c65746e;
             int signature = X86Base.CpuId(1, 0).Eax;
             int family = ((signature >> 8) & 15) + ((signature >> 20) & 255);
-            prefer256 = ebx == 0x68747541 && edx == 0x69746e65 && ecx == 0x444d4163 && family == 0x19;
+            bool amd = ebx == 0x68747541 && edx == 0x69746e65 && ecx == 0x444d4163;
+            prefer256 = amd && family == 0x19;
+            zen5 = amd && family == 0x1a;
         }
 
         bool wide = Vector512.IsHardwareAccelerated;
@@ -108,12 +111,34 @@ public class WideDispatchTests
         Assert.Equal(wide && !prefer256 && !intel, SimdDispatch.CanWidenOffset512(8));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenOffset512(4));
         Assert.False(SimdDispatch.CanWidenOffset512(16));
+        Assert.Equal(wide && !prefer256 && !zen5, SimdDispatch.CanWidenUpdate512<float>(8));
+        Assert.Equal(wide && !prefer256 && !zen5, SimdDispatch.CanWidenUpdate512<short>(16));
+        Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenUpdate512<float>(4));
+        Assert.False(SimdDispatch.CanWidenUpdate512<float>(16));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<byte>(32));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<short>(16));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<uint>(8));
         Assert.Equal(wide, SimdDispatch.CanWidenStream512<long>(4));
         Assert.Equal(wide, SimdDispatch.CanWiden512<short>(16));
         Assert.False(SimdDispatch.CanWidenStream512<int>(16));
+    }
+
+    [Fact]
+    public void OrderedClampRetainsInputBitsOnTiesAndUnorderedLanes()
+    {
+        float nan = BitConverter.Int32BitsToSingle(unchecked((int)0xffc12345));
+        float[] values = [nan, -0f, 0f, 1f, float.NegativeInfinity, float.PositiveInfinity, -2f, 0.5f];
+        var x = Vector256.Create(values);
+        var mid = SimdDispatch.ClampOrdered(x, Vector256<float>.Zero, Vector256<float>.One);
+        var wide = SimdDispatch.ClampOrdered(Vector512.Create(x, x), Vector512<float>.Zero, Vector512<float>.One);
+        for (int i = 0; i < values.Length; i++)
+        {
+            float v = values[i];
+            int expected = BitConverter.SingleToInt32Bits(v < 0f ? 0f : v > 1f ? 1f : v);
+            Assert.Equal(expected, mid.AsInt32().GetElement(i));
+            Assert.Equal(expected, wide.AsInt32().GetElement(i));
+            Assert.Equal(expected, wide.AsInt32().GetElement(i + values.Length));
+        }
     }
 
     [Fact]
@@ -175,6 +200,32 @@ public class WideDispatchTests
                 }
 
                 [Spmd]
+                public static void Scale(float[] x, float[] y, float scale, int n)
+                {
+                    foreach (int i in Spmd.Range(n))
+                    {
+                        float v = x[i];
+                        if (v < 0f) v = 0f;
+                        else if (v > 1f) v = 1f;
+                        y[i] = v * scale;
+                    }
+                }
+
+                [Spmd]
+                public static void Update(float[] x, float[] y, float scale, int n)
+                {
+                    foreach (int i in Spmd.Range(n))
+                        y[i] = scale * x[i] + y[i];
+                }
+
+                [Spmd]
+                public static void Saturate(short[] x, short[] y, short[] z, int n)
+                {
+                    foreach (int i in Spmd.Range(n))
+                        z[i] = (short)Math.Clamp(x[i] + y[i], short.MinValue, short.MaxValue);
+                }
+
+                [Spmd]
                 public static float Fold(float[] x, int n)
                 {
                     float sum = 0f;
@@ -213,7 +264,11 @@ public class WideDispatchTests
         Assert.DoesNotContain("UseUnsignedProducts256", Kernel("Products"));
         string shifts = Kernel("Shifts");
         Assert.Contains("CanWidenShifts512(__w)", shifts);
-        Assert.Contains("__end - 4 * __w", shifts);
+        Assert.DoesNotContain("__end - 4 * __w", shifts);
+        Assert.Contains("SimdDispatch.ClampOrdered(v, global::System.Runtime.Intrinsics.Vector512.Create", Kernel("Scale"));
+        Assert.DoesNotContain("Vector512.ConditionalSelect", Kernel("Scale"));
+        Assert.Contains("CanWidenUpdate512<float>(__w)", Kernel("Update"));
+        Assert.Contains("CanWidenUpdate512<short>(__w)", Kernel("Saturate"));
         Assert.Contains("!global::System.MemoryExtensions.Overlaps<long>", shifts);
         Assert.Contains("Avx512F.ShiftLeftLogicalVariable", shifts);
         Assert.Contains("Avx512F.ShiftRightArithmeticVariable", shifts);

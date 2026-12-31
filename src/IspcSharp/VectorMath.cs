@@ -1,10 +1,7 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-#if !NET9_0_OR_GREATER
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
-#endif
 
 namespace IspcSharp;
 
@@ -71,16 +68,10 @@ public static class VectorMath
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat ClampOrdered(VFloat x, VFloat lo, VFloat hi)
     {
-        // MAXPS and MINPS return the second operand for NaNs and signed-zero ties.
+        if (SimdDispatch.Avx512FGang())
+            return new(SimdDispatch.ClampOrdered(x.V.AsVector512(), lo.V.AsVector512(), hi.V.AsVector512()).AsVector());
         if (SimdDispatch.AvxGang())
-        {
-#if NET9_0_OR_GREATER
-            return new(Vector.MinNative(hi.V, Vector.MaxNative(lo.V, x.V)));
-#else
-            var lower = Avx.Max(lo.V.AsVector256(), x.V.AsVector256());
-            return new(Avx.Min(hi.V.AsVector256(), lower).AsVector());
-#endif
-        }
+            return new(SimdDispatch.ClampOrdered(x.V.AsVector256(), lo.V.AsVector256(), hi.V.AsVector256()).AsVector());
 
         return VFloat.Select(x < lo, lo, VFloat.Select(x > hi, hi, x));
     }

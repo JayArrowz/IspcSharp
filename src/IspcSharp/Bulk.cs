@@ -113,6 +113,14 @@ public static partial class Memory
             return i;
         }
 
+        // Cached scaled sums on Zen 5 benefit from the same independent
+        // YMM chains as SAXPY. Streaming output still uses full cache lines.
+        if (Vector512.IsHardwareAccelerated && !stream && typeof(TOp) == typeof(ScaledSum) &&
+            w == 8 && !SimdDispatch.CanWidenUpdate512<float>(w))
+        {
+            return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
+        }
+
         if (stream || (Vector512.IsHardwareAccelerated && SimdDispatch.UseWideStreams()) ||
             (w != 8 && Vector256.IsHardwareAccelerated))
         {
@@ -137,24 +145,22 @@ public static partial class Memory
         nuint width = (uint)w;
         do
         {
-            // Read the entire disjoint block before storing. Small arrays can
-            // have nearly identical page offsets and trigger false dependencies.
+            // NEON benefits from two groups of four paired loads and stores.
+            // On x86 read all eight vectors first to avoid false dependencies
+            // when small arrays have nearly identical page offsets.
             var v0 = TOp.Apply(Vector.LoadUnsafe(ref x), scale, Vector.LoadUnsafe(ref y));
             var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, width), scale, Vector.LoadUnsafe(ref y, width));
             var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, 2 * width), scale, Vector.LoadUnsafe(ref y, 2 * width));
             var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, 3 * width), scale, Vector.LoadUnsafe(ref y, 3 * width));
+            if (SimdDispatch.AdvSimdArm64Gang())
+                StoreFour(ref dst, v0, v1, v2, v3);
             var v4 = TOp.Apply(Vector.LoadUnsafe(ref x, 4 * width), scale, Vector.LoadUnsafe(ref y, 4 * width));
             var v5 = TOp.Apply(Vector.LoadUnsafe(ref x, 5 * width), scale, Vector.LoadUnsafe(ref y, 5 * width));
             var v6 = TOp.Apply(Vector.LoadUnsafe(ref x, 6 * width), scale, Vector.LoadUnsafe(ref y, 6 * width));
             var v7 = TOp.Apply(Vector.LoadUnsafe(ref x, 7 * width), scale, Vector.LoadUnsafe(ref y, 7 * width));
-            v0.StoreUnsafe(ref dst);
-            v1.StoreUnsafe(ref dst, width);
-            v2.StoreUnsafe(ref dst, 2 * width);
-            v3.StoreUnsafe(ref dst, 3 * width);
-            v4.StoreUnsafe(ref dst, 4 * width);
-            v5.StoreUnsafe(ref dst, 5 * width);
-            v6.StoreUnsafe(ref dst, 6 * width);
-            v7.StoreUnsafe(ref dst, 7 * width);
+            if (!SimdDispatch.AdvSimdArm64Gang())
+                StoreFour(ref dst, v0, v1, v2, v3);
+            StoreFour(ref Unsafe.Add(ref dst, 4 * width), v4, v5, v6, v7);
             x = ref Unsafe.Add(ref x, 8 * width);
             y = ref Unsafe.Add(ref y, 8 * width);
             dst = ref Unsafe.Add(ref dst, 8 * width);
@@ -162,6 +168,16 @@ public static partial class Memory
         } while (remaining >= 8 * w);
 
         return end - remaining;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StoreFour(ref float dst, Vector<float> a, Vector<float> b, Vector<float> c, Vector<float> d)
+    {
+        nuint width = (uint)Vector<float>.Count;
+        a.StoreUnsafe(ref dst);
+        b.StoreUnsafe(ref dst, width);
+        c.StoreUnsafe(ref dst, 2 * width);
+        d.StoreUnsafe(ref dst, 3 * width);
     }
 
     /// <summary>Add large disjoint float streams and return the first unprocessed index.</summary>

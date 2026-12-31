@@ -330,12 +330,14 @@ public static partial class Reduce
             }
 
             sum = (long)Vector512.Sum(acc);
+            // Only a wide prefix can consume the whole range here. Keep
+            // its exit test out of the native AVX2 SAD loop's prologue.
+            if (i == source.Length)
+                return sum;
         }
 
         if (SimdDispatch.CanUseAvx2())
         {
-            if (i == source.Length)
-                return sum;
             var acc = Vector256<ulong>.Zero;
             // Keep the tight single-accumulator VPSADBW loop on Xeon.
             for (; i <= source.Length - 32; i += 32)
