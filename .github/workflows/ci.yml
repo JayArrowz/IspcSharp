@@ -241,6 +241,12 @@ jobs:
           path: BenchmarkDotNet.Artifacts.NoAvx512/results/**
           if-no-files-found: error
 
+      # The separate test job can land on an AVX2-only host. Check the
+      # generated wide paths on the actual AVX-512 machine after timing.
+      - name: Test wide dispatch on the benchmark host
+        if: steps.isa.outputs.avx512 == 'true'
+        run: dotnet test tests/IspcSharp.Tests/IspcSharp.Tests.csproj -c Release --nologo --filter FullyQualifiedName~WideDispatchTests
+
   combine-benchmarks:
     name: Combine benchmark results
     needs: [benchmarks, gpu-benchmarks]

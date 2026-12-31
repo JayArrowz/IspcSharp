@@ -20,6 +20,7 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
     private readonly HashSet<string> _locals = [];
     private int _version = 8;
     private int _intProducts;
+    private bool _variableShifts;
 
     public static string? TryEmit(ContiguousLoop plan, string fast, List<ParamInfo> parameters)
     {
@@ -106,11 +107,28 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         {
             string vector = Fixed + bits;
             string count = $"{vector}<{element}>.Count";
-            string probe = bits == 256 ? "CanWiden256" : _intProducts >= 2 ? "CanWidenProducts512" : "CanWidenStream512";
+            // AVX2 cannot shift signed 64-bit lanes right arithmetically by
+            // individual counts. Leave narrower blocks to the native gang.
+            if (_variableShifts && bits != 512)
+                continue;
+
+            string probe = bits switch
+            {
+                512 when _variableShifts => "CanWidenShifts512",
+                512 when _intProducts >= 2 => $"CanWidenProducts512<{element}>",
+                512 => $"CanWidenStream512<{element}>",
+                256 when _intProducts >= 2 && element == "uint" => "UseUnsignedProducts256",
+                _ => $"CanWiden256<{element}>"
+            };
+
+            // Do not call the 256-bit helper for an empty remainder after the
+            // 512-bit loop. On hosts preferring 256 bits this runs the full range.
+            string room = bits == 256 && _intProducts >= 2 && element == "uint"
+                ? $" && __i <= __end - {count}" : "";
             // The JIT must see the width constant before importing the body.
             // A probe hidden behind a helper can spend the ARM64 inlining budget
             // on unreachable 512/256-bit operations before it folds to false.
-            _ = result.AppendLine($"if ({vector}.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.{probe}<{element}>(__w){guard})");
+            _ = result.AppendLine($"if ({vector}.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.{probe}(__w){room}{guard})");
             _ = result.AppendLine("{");
             string code = body.ToString().Replace(Fixed + "WIDTH", vector);
             // Keep four independent product chains on wide targets. Compile them
@@ -225,6 +243,14 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                     return null;
                 switch (name)
                 {
+                    case "ShiftLeftVariable" or "ShiftRightArithmeticVariable" or "ShiftRightLogicalVariable"
+                        when owner == "VLong" && element == "long" && values.Length == 2:
+                        // AVX-512 saturates oversized counts. C# uses only the low six bits.
+                        _variableShifts = true;
+                        if (name == "ShiftLeftVariable")
+                            name = "ShiftLeftLogicalVariable";
+                        string counts = $"{V}.AsUInt64({values[1]}) & {V}.Create(63UL)";
+                        return $"global::System.Runtime.Intrinsics.X86.Avx512F.{name}({values[0]}, {counts})";
                     case "MulAdd":
                         _version = System.Math.Max(_version, 9);
                         name = "MultiplyAddEstimate";

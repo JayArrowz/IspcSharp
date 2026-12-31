@@ -24,6 +24,20 @@ internal static partial class WideKernels
     }
 
     [Spmd]
+    public static void ShiftPairs(long[] input, long[] counts, long[] output, int start, int end)
+    {
+        foreach (int i in Spmd.Range(start, end))
+            output[i] = (input[i] << (int)counts[i]) ^ (input[i] >> (int)counts[i]);
+    }
+
+    [Spmd]
+    public static void LogicalRight(ReadOnlySpan<long> input, ReadOnlySpan<long> counts, Span<long> output, int end)
+    {
+        foreach (int i in Spmd.Range(end))
+            output[i] = input[i] >>> (int)counts[i];
+    }
+
+    [Spmd]
     public static void SignedChain(int[] input, int[] output, int start, int end, int factor)
     {
         foreach (int i in Spmd.Range(start, end))
@@ -58,6 +72,11 @@ public class WideDispatchTests
         Assert.False(SimdDispatch.CanWiden512<float>(16));
         Assert.False(SimdDispatch.CanWiden256<int>(8));
         Assert.False(SimdDispatch.CanWiden256<int>(16));
+        Assert.False(SimdDispatch.UseUnsignedProducts256(16));
+        Assert.Equal(Vector256.IsHardwareAccelerated, SimdDispatch.UseUnsignedProducts256(4));
+        Assert.Equal(Vector256.IsHardwareAccelerated && Vector512.IsHardwareAccelerated, SimdDispatch.UseUnsignedProducts256(8));
+        Assert.False(SimdDispatch.CanWidenShifts512(8));
+        Assert.Equal(Vector512.IsHardwareAccelerated && Avx512F.IsSupported, SimdDispatch.CanWidenShifts512(4));
         Assert.False(SimdDispatch.CanWiden512<decimal>(1));
         Assert.False(SimdDispatch.CanWiden256<decimal>(1));
         Assert.Equal(Sse2.IsSupported, SimdDispatch.CanExpandDigits());
@@ -119,6 +138,24 @@ public class WideDispatchTests
                 }
 
                 [Spmd]
+                public static void UnsignedProducts(uint[] x, uint[] y, int n)
+                {
+                    foreach (int i in Spmd.Range(n))
+                    {
+                        uint v = x[i] * 173u;
+                        v ^= v >> 15;
+                        y[i] = v * 509u;
+                    }
+                }
+
+                [Spmd]
+                public static void Shifts(ReadOnlySpan<long> x, ReadOnlySpan<long> counts, Span<long> y, int n)
+                {
+                    foreach (int i in Spmd.Range(n))
+                        y[i] = (x[i] << (int)counts[i]) ^ (x[i] >> (int)counts[i]);
+                }
+
+                [Spmd]
                 public static float Fold(float[] x, int n)
                 {
                     float sum = 0f;
@@ -148,6 +185,18 @@ public class WideDispatchTests
         Assert.Contains("Vector256.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.CanWiden256<int>(__w)", Kernel("Products"));
         Assert.Contains("__i = __WideProducts512(__i, __end, ref __base0, ref __base1)", Kernel("Products"));
         Assert.Contains("__i = __WideProducts256(__i, __end, ref __base0, ref __base1)", Kernel("Products"));
+        string products = Kernel("UnsignedProducts");
+        Assert.Contains("CanWidenProducts512<uint>(__w)", products);
+        Assert.Contains("UseUnsignedProducts256(__w) && __i <= __end -", products);
+        Assert.DoesNotContain("UseUnsignedProducts256", Kernel("Products"));
+        string shifts = Kernel("Shifts");
+        Assert.Contains("CanWidenShifts512(__w)", shifts);
+        Assert.Contains("!global::System.MemoryExtensions.Overlaps<long>", shifts);
+        Assert.Contains("Avx512F.ShiftLeftLogicalVariable", shifts);
+        Assert.Contains("Avx512F.ShiftRightArithmeticVariable", shifts);
+        Assert.Contains("Vector512.Create(63UL)", shifts);
+        Assert.Contains("VLong.ShiftRightArithmeticVariable", shifts);
+        Assert.DoesNotContain("Vector256.LoadUnsafe", shifts);
         Assert.DoesNotContain("__WideProducts", map);
         Assert.DoesNotContain("CanWidenProducts", map);
     }
@@ -168,6 +217,29 @@ public class WideDispatchTests
         Assert.Equal(expected, parallel);
     }
 
+    [Theory]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(15)]
+    [InlineData(65)]
+    [InlineData(65539)]
+    public void VariableShiftCountsWrapAcrossGangsAndTails(int count)
+    {
+        long[] edge = [long.MinValue, -129, -65, -64, -1, 0, 1, 31, 63, 64, 65, 128, long.MaxValue];
+        long[] counts = [.. Enumerable.Range(0, count + 9).Select(i => edge[i % edge.Length])];
+        long[] input = [.. Enumerable.Range(0, counts.Length).Select(i => unchecked(i * -6148914691236517205L))];
+        long[] expected = [.. input], actual = [.. input], parallel = [.. input];
+        WideKernels.ShiftPairs(input, counts, expected, 3, count + 3);
+        WideKernels.ShiftPairs_Simd(actual, counts, actual, 3, count + 3);
+        WideKernels.ShiftPairs_ParallelSimd(parallel, counts, parallel, 3, count + 3, 128);
+        Assert.Equal(expected, actual);
+        Assert.Equal(expected, parallel);
+
+        WideKernels.LogicalRight(input, counts, expected, count);
+        WideKernels.LogicalRight_Simd(input, counts, actual, count);
+        Assert.Equal(expected, actual);
+    }
+
     [Fact]
     public void ProductChainsKeepOffsetsAndTailsInPlace()
     {
@@ -178,6 +250,9 @@ public class WideDispatchTests
             WideKernels.ProductChain(input, expected, 3, 3 + length);
             WideKernels.ProductChain_Simd(actual, actual, 3, 3 + length);
             Assert.Equal(expected, actual);
+            uint[] parallel = [.. input];
+            WideKernels.ProductChain_ParallelSimd(parallel, parallel, 3, 3 + length, 32);
+            Assert.Equal(expected, parallel);
         }
     }
 

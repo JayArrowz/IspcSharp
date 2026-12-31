@@ -35,6 +35,17 @@ public static partial class SimdDispatch
     public static bool CanWiden256<T>(int lanes) where T : unmanaged
         => Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported && lanes < Vector256<T>.Count;
 
+    /// <summary>Use the unrolled 256-bit unsigned product loop when a wider host prefers native gangs.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool UseUnsignedProducts256(int lanes)
+        => Vector256.IsHardwareAccelerated && (lanes < Vector256<uint>.Count ||
+            (lanes == Vector256<uint>.Count && Vector512.IsHardwareAccelerated));
+
+    /// <summary>Can the generated loop shift eight signed 64-bit lanes by independent counts?</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanWidenShifts512(int lanes)
+        => CanWiden512<long>(lanes) && Avx512F.IsSupported;
+
     /// <summary>Generated radix expansion can unpack eight digits with SSE2.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanExpandDigits() => HasSse2();
