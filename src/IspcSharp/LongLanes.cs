@@ -1,4 +1,3 @@
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -20,8 +19,11 @@ public static partial class Lanes
             var halves = Avx2.Shuffle(indices.V.AsVector256().AsInt32(), 0xA0);
             var offsets = Avx2.Add(halves, halves) | Vector256.Create(0x100000000L).AsInt32();
             var selected = Avx2.PermuteVar8x32(value.V.AsVector256().AsInt32(), offsets);
-            var valid = Vector.LessThan(Vector.AsVectorUInt64(indices.V), new Vector<ulong>(4));
-            return new(selected.AsInt64().AsVector() & Vector.AsVectorInt64(valid));
+            // Only 0..3 have all upper 62 bits clear. A logical shift also
+            // rejects negative indices without an unsigned comparison.
+            var high = Avx2.ShiftRightLogical(indices.V.AsVector256(), 2);
+            var valid = Avx2.CompareEqual(high, Vector256<long>.Zero);
+            return new((selected.AsInt64() & valid).AsVector());
         }
 
         if (VLong.LaneCount == 4)
@@ -55,17 +57,19 @@ public static partial class Lanes
     {
         if (SimdDispatch.Avx2Gang())
         {
-            var rotated = Rotate(value, offset).V.AsVector256().AsInt32();
+            // Fold constant shifts directly. A two-lane shift can zero
+            // the vacated half in the permute itself.
+            var v = value.V.AsVector256();
             var zero = Vector256<int>.Zero;
             var result = offset switch
             {
-                -3 => Avx2.Blend(zero, rotated, 0xc0),
-                -2 => Avx2.Blend(zero, rotated, 0xf0),
-                -1 => Avx2.Blend(zero, rotated, 0xfc),
-                0 => rotated,
-                1 => Avx2.Blend(zero, rotated, 0x3f),
-                2 => Avx2.Blend(zero, rotated, 0x0f),
-                3 => Avx2.Blend(zero, rotated, 0x03),
+                -3 => Avx2.Blend(zero, Avx2.Permute4x64(v, 0x39).AsInt32(), 0xc0),
+                -2 => Avx2.Permute2x128(v, v, 0x08).AsInt32(),
+                -1 => Avx2.Blend(zero, Avx2.Permute4x64(v, 0x93).AsInt32(), 0xfc),
+                0 => v.AsInt32(),
+                1 => Avx2.Blend(zero, Avx2.Permute4x64(v, 0x39).AsInt32(), 0x3f),
+                2 => Avx2.Permute2x128(v, v, 0x81).AsInt32(),
+                3 => Avx2.Blend(zero, Avx2.Permute4x64(v, 0x93).AsInt32(), 0x03),
                 _ => zero,
             };
             return new(result.AsInt64().AsVector());

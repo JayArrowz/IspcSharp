@@ -199,9 +199,9 @@ public class SimdFastPathTests
         input[1] = float.NaN;
         input[2055] = -500f;
         input[2056] = 500f;
-        foreach (int end in new[] { 3, 130, 131, 132, 2056, 2057 })
+        foreach (int end in new[] { 3, 130, 131, 132, 162, 163, 164, 2056, 2057 })
             Check(end);
-        foreach (int index in new[] { 3, 11, 25, 30, 1025, 2054 })
+        foreach (int index in new[] { 3, 11, 25, 30, 40, 61, 1025, 2054 })
         {
             input[index] = float.NaN;
             Check(2057);

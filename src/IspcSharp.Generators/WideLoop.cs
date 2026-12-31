@@ -106,7 +106,8 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         {
             string vector = Fixed + bits;
             string count = $"{vector}<{element}>.Count";
-            _ = result.AppendLine($"if (global::IspcSharp.CompilerServices.SimdDispatch.CanWiden{bits}<{element}>(__w){guard})");
+            string probe = bits == 512 && _intProducts >= 2 ? "CanWidenProducts512" : $"CanWiden{bits}";
+            _ = result.AppendLine($"if (global::IspcSharp.CompilerServices.SimdDispatch.{probe}<{element}>(__w){guard})");
             _ = result.AppendLine("{");
             string code = body.ToString().Replace(Fixed + "WIDTH", vector);
             // The regular gang loop overlaps independent integer multiply chains.

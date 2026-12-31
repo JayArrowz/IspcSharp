@@ -226,33 +226,30 @@ public static partial class Memory
                 return (start, written);
 
 #if NET10_0_OR_GREATER
-            if (wide)
-            {
-                var limit = Vector512.Create(threshold);
-                for (; i <= end - 16; i += 16)
-                {
-                    var values = Vector512.Load(src + i);
-                    var mask = Vector512.GreaterThan(values, limit);
-                    Avx512F.CompressStore(target + dst, mask, values);
-                    dst += BitOperations.PopCount(mask.ExtractMostSignificantBits());
-                }
-
-                return (i, dst);
-            }
+            if (wide && !SimdDispatch.WalkSparseBeforeCompress())
+                return Compress512(src, target, threshold, i, end, dst);
 #endif
             int batch = 64;
-            while (i <= end - 8)
+            int block = wide ? 16 : 8;
+            while (i <= end - block)
             {
                 // Recheck after each dense batch. A single burst shouldn't
                 // force the rest of a sparse input through masked stores.
                 int probe = i;
                 (i, dst) = WalkSparse(src, target, threshold, i, end, dst);
-                if (i > end - 8)
+                if (i > end - block)
                     break;
                 if (probe != i)
                     batch = 64;
                 int stop = i + Math.Min(batch, end - i);
                 batch = Math.Min(4096, batch * 4);
+#if NET10_0_OR_GREATER
+                if (wide)
+                {
+                    (i, dst) = Compress512(src, target, threshold, i, stop, dst);
+                    continue;
+                }
+#endif
                 (i, dst) = PackDense(src, target, threshold, i, stop, dst);
             }
         }
@@ -260,15 +257,31 @@ public static partial class Memory
         return (i, dst);
     }
 
+#if NET10_0_OR_GREATER
+    private static unsafe (int, int) Compress512(float* src, float* target, float threshold, int i, int end, int dst)
+    {
+        var limit = Vector512.Create(threshold);
+        for (; i <= end - 16; i += 16)
+        {
+            var values = Vector512.Load(src + i);
+            var mask = Vector512.GreaterThan(values, limit);
+            Avx512F.CompressStore(target + dst, mask, values);
+            dst += BitOperations.PopCount(mask.ExtractMostSignificantBits());
+        }
+
+        return (i, dst);
+    }
+#endif
+
     private static unsafe (int, int) WalkSparse(float* src, float* target, float threshold, int i, int end, int dst)
     {
         var limit = Vector256.Create(threshold);
         // Eight gangs fit in a single bit walk. Only visit lanes that passed.
         static uint Matches(float* p, Vector256<float> limit)
-            => Vector256.LessThan(limit, Vector256.Load(p)).ExtractMostSignificantBits() |
-                (Vector256.LessThan(limit, Vector256.Load(p + 8)).ExtractMostSignificantBits() << 8) |
-                (Vector256.LessThan(limit, Vector256.Load(p + 16)).ExtractMostSignificantBits() << 16) |
-                (Vector256.LessThan(limit, Vector256.Load(p + 24)).ExtractMostSignificantBits() << 24);
+            => unchecked((uint)(Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p))) |
+                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 8))) << 8) |
+                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 16))) << 16) |
+                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 24))) << 24)));
 
         for (; i <= end - 64; i += 64)
         {
@@ -293,19 +306,19 @@ public static partial class Memory
         ref var pack = ref MemoryMarshal.GetArrayDataReference(Permutations.Pack);
         // For almost-full output, the single-gang loop can use regular stores
         // for each full mask, even when a nearby gang drops a lane.
-        if (i <= end - 32 && BitOperations.PopCount(
-            Vector256.GreaterThan(Vector256.Load(src + i), limit).ExtractMostSignificantBits()) < 7)
+        if (i <= end - 32 && BitOperations.PopCount((uint)Avx.MoveMask(
+            Avx.CompareGreaterThan(Avx.LoadVector256(src + i), limit))) < 7)
         {
             for (; i <= end - 32; i += 32)
             {
-                var a = Vector256.Load(src + i);
-                var b = Vector256.Load(src + i + 8);
-                var c = Vector256.Load(src + i + 16);
-                var d = Vector256.Load(src + i + 24);
-                int ma = (int)Vector256.GreaterThan(a, limit).ExtractMostSignificantBits();
-                int mb = (int)Vector256.GreaterThan(b, limit).ExtractMostSignificantBits();
-                int mc = (int)Vector256.GreaterThan(c, limit).ExtractMostSignificantBits();
-                int md = (int)Vector256.GreaterThan(d, limit).ExtractMostSignificantBits();
+                var a = Avx.LoadVector256(src + i);
+                var b = Avx.LoadVector256(src + i + 8);
+                var c = Avx.LoadVector256(src + i + 16);
+                var d = Avx.LoadVector256(src + i + 24);
+                int ma = Avx.MoveMask(Avx.CompareGreaterThan(a, limit));
+                int mb = Avx.MoveMask(Avx.CompareGreaterThan(b, limit));
+                int mc = Avx.MoveMask(Avx.CompareGreaterThan(c, limit));
+                int md = Avx.MoveMask(Avx.CompareGreaterThan(d, limit));
                 dst += StoreMatches(target + dst, a, ma, ref pack);
                 dst += StoreMatches(target + dst, b, mb, ref pack);
                 dst += StoreMatches(target + dst, c, mc, ref pack);
@@ -315,11 +328,11 @@ public static partial class Memory
 
         for (; i <= end - 8; i += 8)
         {
-            var values = Vector256.Load(src + i);
-            int bits = (int)Vector256.GreaterThan(values, limit).ExtractMostSignificantBits();
+            var values = Avx.LoadVector256(src + i);
+            int bits = Avx.MoveMask(Avx.CompareGreaterThan(values, limit));
             if (bits == 255)
             {
-                values.Store(target + dst);
+                Avx.Store(target + dst, values);
                 dst += 8;
                 continue;
             }
@@ -333,9 +346,9 @@ public static partial class Memory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static unsafe int StoreMatches(float* dest, Vector256<float> values, int bits, ref Vector256<int> pack)
     {
-        // ExtractMostSignificantBits returns exactly eight bits and the table has 256 entries.
+        // MoveMask returns exactly eight bits and the table has 256 entries.
         var lanes = Unsafe.Add(ref pack, bits);
-        Avx.MaskStore(dest, lanes.AsSingle(), Permutations.Apply(values.AsInt32(), lanes).AsSingle());
+        Avx.MaskStore(dest, lanes.AsSingle(), Avx2.PermuteVar8x32(values, lanes));
         return BitOperations.PopCount((uint)bits);
     }
 

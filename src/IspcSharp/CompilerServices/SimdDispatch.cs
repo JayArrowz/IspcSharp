@@ -20,6 +20,11 @@ public static partial class SimdDispatch
     public static bool CanWiden512<T>(int lanes) where T : unmanaged
         => Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported && lanes < Vector512<T>.Count;
 
+    /// <summary>Keep dependent 32-bit integer products at gang width on Intel AVX-512.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanWidenProducts512<T>(int lanes) where T : unmanaged
+        => CanWiden512<T>(lanes) && !ProcessorPolicy.Settings.Prefer256BitProducts;
+
     /// <summary>Can the loop combine complete gangs into a 256-bit block?</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanWiden256<T>(int lanes) where T : unmanaged
@@ -341,18 +346,24 @@ public static partial class SimdDispatch
         => Avx2.IsSupported;
 #endif
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool WalkSparseBeforeCompress() => CanUseAvx2() && ProcessorPolicy.Settings.SparseWalk;
+
     internal static class ProcessorPolicy
     {
         // Cache cost hints once. All instruction dispatch still checks
         // the runtime's ISA support, including when features are disabled.
-        internal static readonly (int Samples, int MixedPer64, bool Prefer256BitStreams) Settings = Select();
+        internal readonly record struct Hints(int Samples, int MixedPer64, bool Prefer256BitStreams = false,
+            bool SparseWalk = false, bool Prefer256BitProducts = false);
 
-        private static (int, int, bool) Select()
+        internal static readonly Hints Settings = Select();
+
+        private static Hints Select()
         {
             if (VInt.LaneCount == 4 && !Vector512.IsHardwareAccelerated)
-                return (32, 0, false);
+                return new(32, 0);
             if (!X86Base.IsSupported)
-                return (16, 10, false);
+                return new(16, 10);
 
             var (maxLeaf, ebx, ecx, edx) = X86Base.CpuId(0, 0);
             // "GenuineIntel" in EBX, EDX, ECX. Query hardware even when
@@ -360,7 +371,9 @@ public static partial class SimdDispatch
             if (maxLeaf >= 7 && ebx == 0x756e6547 && edx == 0x49656e69 &&
                 ecx == 0x6c65746e && (X86Base.CpuId(7, 0).Ebx & (1 << 16)) != 0)
             {
-                return (32, 0, false);
+                // The Xeon multiply chains are faster at 256 bits, even
+                // though compression and byte arithmetic benefit from 512.
+                return new(32, 0, Prefer256BitProducts: true);
             }
 
             // Zen 3 reaches break-even near 90% sharing. Use the family
@@ -370,17 +383,21 @@ public static partial class SimdDispatch
                 int signature = X86Base.CpuId(1, 0).Eax;
                 int family = ((signature >> 8) & 15) + ((signature >> 20) & 255);
                 int model = ((signature >> 4) & 15) | ((signature >> 12) & 240);
+                // On Zen 5, walking the set bits wins for sparse matches.
+                // Dense batches still benefit from 512-bit compress stores.
+                if (family == 0x1a && Avx512F.IsSupported)
+                    return new(64, 10, SparseWalk: true);
                 if (family == 0x19 && model is <= 0x0f or (>= 0x20 and <= 0x5f))
-                    return (16, 6, false);
+                    return new(16, 6);
 
                 // On AVX-512 family 19h (Zen 4), use 256-bit operations
                 // for the two bandwidth-bound streams. Keep the wider
                 // arithmetic path on family 1Ah and the other targets.
                 if (family == 0x19 && Avx512F.IsSupported)
-                    return (64, 10, true);
+                    return new(64, 10, Prefer256BitStreams: true);
             }
 
-            return Avx512F.IsSupported ? (64, 10, false) : (16, 10, false);
+            return new(Avx512F.IsSupported ? 64 : 16, 10);
         }
     }
 }

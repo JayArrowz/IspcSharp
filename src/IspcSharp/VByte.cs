@@ -170,7 +170,11 @@ public readonly struct VByte : IEquatable<VByte>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VByte AddSaturate(VByte a, VByte b)
 #if NET10_0_OR_GREATER
-        => new(Vector.AddSaturate(a.V, b.V));
+    {
+        if (SimdDispatch.Avx2Gang())
+            return new(Avx2.AddSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
+        return new(Vector.AddSaturate(a.V, b.V));
+    }
 #else
     {
         if (SimdDispatch.Avx512BWGang())

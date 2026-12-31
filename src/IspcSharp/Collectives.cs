@@ -241,9 +241,9 @@ public static partial class Memory
         // Four lanes save fewer reads per broadcast, so require more sharing.
         // With fast AVX-512 gathers a larger sample avoids rejecting
         // nearly uniform blocks by chance.
-        var (samples, mixedPer64, _) = SimdDispatch.ProcessorPolicy.Settings;
-        int half = Math.Min(samples, count / 2);
-        int budget = half * mixedPer64 / 32;
+        var hints = SimdDispatch.ProcessorPolicy.Settings;
+        int half = Math.Min(hints.Samples, count / 2);
+        int budget = half * hints.MixedPer64 / 32;
         for (int j = 0; j < half; j++)
         {
             int offset = j * width;

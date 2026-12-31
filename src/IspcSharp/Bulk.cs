@@ -49,19 +49,11 @@ public static partial class Memory
         public static Vector<float> Apply(Vector<float> a, Vector<float> gain, Vector<float> b)
             => VFloat.MulAdd(new(a), new(gain), new(b)).V;
         public static Vector256<float> Apply(Vector256<float> a, Vector256<float> gain, Vector256<float> b)
-#if NET9_0_OR_GREATER
-            => Vector256.MultiplyAddEstimate(a, gain, b);
-#else
             => SimdDispatch.HasFma() ? Fma.MultiplyAdd(a, gain, b) : (a * gain) + b;
-#endif
         public static Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b)
             // Match the rounding of the ordinary gang, even when FMA is disabled.
             => SimdDispatch.HasFma() || VFloat.LaneCount == 16
-#if NET9_0_OR_GREATER
-                ? Vector512.FusedMultiplyAdd(a, gain, b)
-#else
                 ? Avx512F.FusedMultiplyAdd(a, gain, b)
-#endif
                 : (a * gain) + b;
     }
 
@@ -102,7 +94,45 @@ public static partial class Memory
         if (stream || SimdDispatch.UseWideStreams() || (SimdDispatch.AcceleratesVector256() && w != 8))
             return AlignedBlocks<TOp>(a, b, output, start, end, gain, stream);
 
+        if (SimdDispatch.AdvSimdArm64Gang())
+            return CachedPairs<TOp>(a, b, output, start, end, gain);
         return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
+    }
+
+    // The caller has checked all three ranges and excluded shifted aliases.
+    // LDP/STP move two NEON registers per address. Leave partial blocks for
+    // the generated loop, which owns the separately rounded scalar tail.
+    private static unsafe int CachedPairs<TOp>(ReadOnlySpan<float> a, ReadOnlySpan<float> b,
+        Span<float> output, int start, int end, float gain) where TOp : struct, IFloatOperation
+    {
+        int i = start;
+        var scale = new Vector<float>(gain);
+        fixed (float* x = a, y = b, dst = output)
+        {
+            for (; i <= end - 32; i += 32)
+            {
+                StorePairs<TOp>(x + i, y + i, dst + i, scale);
+                StorePairs<TOp>(x + i + 16, y + i + 16, dst + i + 16, scale);
+            }
+        }
+
+        return i;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static unsafe void StorePairs<TOp>(float* x, float* y, float* dst, Vector<float> scale)
+        where TOp : struct, IFloatOperation
+    {
+        var (a0, a1) = AdvSimd.Arm64.LoadPairVector128(x);
+        var (a2, a3) = AdvSimd.Arm64.LoadPairVector128(x + 8);
+        var (b0, b1) = AdvSimd.Arm64.LoadPairVector128(y);
+        var (b2, b3) = AdvSimd.Arm64.LoadPairVector128(y + 8);
+        var v0 = TOp.Apply(a0.AsVector(), scale, b0.AsVector());
+        var v1 = TOp.Apply(a1.AsVector(), scale, b1.AsVector());
+        var v2 = TOp.Apply(a2.AsVector(), scale, b2.AsVector());
+        var v3 = TOp.Apply(a3.AsVector(), scale, b3.AsVector());
+        AdvSimd.Arm64.StorePair(dst, v0.AsVector128(), v1.AsVector128());
+        AdvSimd.Arm64.StorePair(dst + 8, v2.AsVector128(), v3.AsVector128());
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -120,8 +150,9 @@ public static partial class Memory
         nuint width = (uint)w;
         do
         {
-            StoreFour<TOp>(ref x, ref y, ref dst, scale, 0);
-            StoreFour<TOp>(ref x, ref y, ref dst, scale, 4 * width);
+            StoreFour<TOp>(ref x, ref y, ref dst, scale);
+            StoreFour<TOp>(ref Unsafe.Add(ref x, 4 * width), ref Unsafe.Add(ref y, 4 * width),
+                ref Unsafe.Add(ref dst, 4 * width), scale);
             x = ref Unsafe.Add(ref x, 8 * width);
             y = ref Unsafe.Add(ref y, 8 * width);
             dst = ref Unsafe.Add(ref dst, 8 * width);
@@ -132,18 +163,18 @@ public static partial class Memory
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void StoreFour<TOp>(ref float x, ref float y, ref float dst, Vector<float> gain, nuint offset)
+    private static void StoreFour<TOp>(ref float x, ref float y, ref float dst, Vector<float> gain)
         where TOp : struct, IFloatOperation
     {
         nuint w = (uint)Vector<float>.Count;
-        var v0 = TOp.Apply(Vector.LoadUnsafe(ref x, offset), gain, Vector.LoadUnsafe(ref y, offset));
-        var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + w), gain, Vector.LoadUnsafe(ref y, offset + w));
-        var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + (2 * w)), gain, Vector.LoadUnsafe(ref y, offset + (2 * w)));
-        var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + (3 * w)), gain, Vector.LoadUnsafe(ref y, offset + (3 * w)));
-        v0.StoreUnsafe(ref dst, offset);
-        v1.StoreUnsafe(ref dst, offset + w);
-        v2.StoreUnsafe(ref dst, offset + (2 * w));
-        v3.StoreUnsafe(ref dst, offset + (3 * w));
+        var v0 = TOp.Apply(Vector.LoadUnsafe(ref x), gain, Vector.LoadUnsafe(ref y));
+        var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, w), gain, Vector.LoadUnsafe(ref y, w));
+        var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, 2 * w), gain, Vector.LoadUnsafe(ref y, 2 * w));
+        var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, 3 * w), gain, Vector.LoadUnsafe(ref y, 3 * w));
+        v0.StoreUnsafe(ref dst);
+        v1.StoreUnsafe(ref dst, w);
+        v2.StoreUnsafe(ref dst, 2 * w);
+        v3.StoreUnsafe(ref dst, 3 * w);
     }
 
     /// <summary>Add large disjoint float streams and return the first unprocessed index.</summary>
@@ -286,6 +317,20 @@ public static partial class Memory
             }
             else if (SimdDispatch.HasAvx2())
             {
+                // The spans are disjoint. Issue four independent PMULHW
+                // operations per iteration, then finish the last full vectors.
+                for (; i <= end - 64; i += 64)
+                {
+                    var p0 = Avx2.MultiplyHigh(Vector256.Load(x + i), Vector256.Load(y + i));
+                    var p1 = Avx2.MultiplyHigh(Vector256.Load(x + i + 16), Vector256.Load(y + i + 16));
+                    var p2 = Avx2.MultiplyHigh(Vector256.Load(x + i + 32), Vector256.Load(y + i + 32));
+                    var p3 = Avx2.MultiplyHigh(Vector256.Load(x + i + 48), Vector256.Load(y + i + 48));
+                    p0.Store(dst + i);
+                    p1.Store(dst + i + 16);
+                    p2.Store(dst + i + 32);
+                    p3.Store(dst + i + 48);
+                }
+
                 for (; i <= end - 16; i += 16)
                     Avx2.MultiplyHigh(Vector256.Load(x + i), Vector256.Load(y + i)).Store(dst + i);
             }
@@ -423,10 +468,27 @@ public static partial class Reduce
 #endif
         var a = Vector512.Create(maximum ? float.NegativeInfinity : float.PositiveInfinity);
         var b = a;
+        var c = a;
+        var d = a;
         var unordered = Vector512<float>.Zero;
         ref float first = ref MemoryMarshal.GetReference(source);
         int i = start;
-        for (; i <= end - 32; i += 32)
+        // Match the four independent dependency chains of the AVX kernel.
+        for (; i <= end - 64; i += 64)
+        {
+            var x = Vector512.LoadUnsafe(ref first, (uint)i);
+            var y = Vector512.LoadUnsafe(ref first, (uint)(i + 16));
+            var z = Vector512.LoadUnsafe(ref first, (uint)(i + 32));
+            var w = Vector512.LoadUnsafe(ref first, (uint)(i + 48));
+            if (!SimdDispatch.HasAvx10v2V512())
+                unordered |= Avx512F.CompareUnordered(x, y) | Avx512F.CompareUnordered(z, w);
+            a = maximum ? MaxNative(a, x) : MinNative(a, x);
+            b = maximum ? MaxNative(b, y) : MinNative(b, y);
+            c = maximum ? MaxNative(c, z) : MinNative(c, z);
+            d = maximum ? MaxNative(d, w) : MinNative(d, w);
+        }
+
+        if (i <= end - 32)
         {
             var x = Vector512.LoadUnsafe(ref first, (uint)i);
             var y = Vector512.LoadUnsafe(ref first, (uint)(i + 16));
@@ -434,11 +496,12 @@ public static partial class Reduce
                 unordered |= Avx512F.CompareUnordered(x, y);
             a = maximum ? MaxNative(a, x) : MinNative(a, x);
             b = maximum ? MaxNative(b, y) : MinNative(b, y);
+            i += 32;
         }
 
         if (unordered.ExtractMostSignificantBits() != 0)
             return start;
-        var lanes = maximum ? MaxNative(a, b) : MinNative(a, b);
+        var lanes = maximum ? MaxNative(MaxNative(a, b), MaxNative(c, d)) : MinNative(MinNative(a, b), MinNative(c, d));
         if (SimdDispatch.HasAvx10v2V512() && !Vector512.EqualsAll(lanes, lanes))
             return start;
         float value = lanes[0];

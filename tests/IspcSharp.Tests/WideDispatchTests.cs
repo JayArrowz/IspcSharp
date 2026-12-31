@@ -72,6 +72,17 @@ public class WideDispatchTests
                 }
 
                 [Spmd]
+                public static void Products(int[] x, int[] y, int n)
+                {
+                    foreach (int i in Spmd.Range(n))
+                    {
+                        int v = x[i] * 173;
+                        v ^= v >> 15;
+                        y[i] = v * 509;
+                    }
+                }
+
+                [Spmd]
                 public static float Fold(float[] x, int n)
                 {
                     float sum = 0f;
@@ -97,6 +108,9 @@ public class WideDispatchTests
         Assert.Contains("Memory.AddBlocks", Kernel("Sum"));
         Assert.DoesNotContain("CanWiden", Kernel("Sum"));
         Assert.DoesNotContain("CanWiden", Kernel("Fold"));
+        Assert.Contains("SimdDispatch.CanWidenProducts512<int>(__w)", Kernel("Products"));
+        Assert.Contains("SimdDispatch.CanWiden256<int>(__w)", Kernel("Products"));
+        Assert.DoesNotContain("CanWidenProducts", map);
     }
 
     [Fact]
@@ -138,6 +152,23 @@ public class WideDispatchTests
             WideKernels.Mix_Simd(actual, actual.AsSpan(1), 3, end);
             Assert.Equal(expected, actual);
         }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(64)]
+    [InlineData(8192)]
+    public void PackedFiltersRecheckSparseBlocksAfterDenseBursts(int burst)
+    {
+        float[] input = [.. Enumerable.Range(0, 8267).Select(i =>
+            (uint)(i - burst) < 64 || i % 67 == 0 ? i + 1f : -1f)];
+        float[] inplace = [.. input];
+        var (next, written) = Memory.PackGreaterThan(inplace, inplace, 0f, 0, input.Length, 0);
+        int block = Vector512.IsHardwareAccelerated && Avx512F.IsSupported ? 16 :
+            Vector256.IsHardwareAccelerated && Avx2.IsSupported ? 8 : 0;
+        Assert.Equal(block == 0 ? 0 : input.Length - (input.Length % block), next);
+        Assert.Equal(input[..next].Where(v => v > 0f), inplace[..written]);
+        Assert.Equal(input[written..], inplace[written..]);
     }
 
     [Fact]

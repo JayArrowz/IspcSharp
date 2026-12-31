@@ -37,6 +37,39 @@ public class FloatStreamTests
         Assert.Equal(new Vector<double>(fused ? -ed * ed : 0d), doubles.V);
     }
 
+    [Theory]
+    [InlineData(31)]
+    [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(1024)]
+    [InlineData(1057)]
+    public void CachedBlocksPreserveBothEdges(int length)
+    {
+        const int start = 3;
+        int end = start + length;
+        float[] a = new float[end + 3], b = new float[end + 3], result = new float[end + 3];
+        for (int i = 0; i < a.Length; i++)
+        {
+            a[i] = i + 1;
+            b[i] = 2 * i;
+        }
+
+        foreach (bool scale in new[] { false, true })
+        {
+            Array.Fill(result, -1f);
+            int next = scale ? Memory.MultiplyAddBlocks(a, 2f, b, result, start, end)
+                : Memory.AddBlocks(a, b, result, start, end);
+            Assert.InRange(next, start, end);
+            if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported && VFloat.LaneCount == 4)
+                Assert.Equal(end - (length % 32), next);
+            for (int i = 0; i < result.Length; i++)
+            {
+                float expected = i >= start && i < next ? (a[i] * (scale ? 2f : 1f)) + b[i] : -1f;
+                Assert.Equal(expected, result[i]);
+            }
+        }
+    }
+
     [Fact]
     public void StreamingStoresWriteExactlyOneVectorAtEveryAlignment()
     {
