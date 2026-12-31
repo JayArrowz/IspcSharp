@@ -199,7 +199,10 @@ public readonly struct VDouble : IEquatable<VDouble>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VDouble MulAdd(VDouble a, VDouble b, VDouble c)
 #if NET9_0_OR_GREATER
-        => new(Vector.MultiplyAddEstimate(a.V, b.V, c.V));
+        // On ARM64 even the software MultiplyAddEstimate can fuse the scalar lanes.
+        => SimdDispatch.AcceleratesVector()
+            ? new(Vector.MultiplyAddEstimate(a.V, b.V, c.V))
+            : (a * b) + c;
 #else
     {
         if (SimdDispatch.Avx512FGang())
