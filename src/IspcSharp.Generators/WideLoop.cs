@@ -21,7 +21,6 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
     private int _version = 8;
     private int _intProducts;
     private bool _variableShifts;
-    private bool _orderedClamp;
     private bool _streamUpdate;
 
     public static string? TryEmit(ContiguousLoop plan, string fast, List<ParamInfo> parameters)
@@ -154,8 +153,9 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
             }
             else
             {
-                // Widening used to discard the native narrow-store unroll.
-                if (_orderedClamp || element is "byte" or "short" || _intProducts > 0)
+                // Keep clamping to one copy per width. Duplicating both
+                // wide loops exhausts the ARM64 JIT's native inlining budget.
+                if (element is "byte" or "short" || _intProducts > 0)
                     EmitFour(result, count, code, "");
                 EmitLoop(result, count, code, "");
             }
@@ -272,7 +272,6 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                     return null;
                 if (owner == "VectorMath" && name == "ClampOrdered" && values.Length == 3 && element == "float")
                 {
-                    _orderedClamp = true;
                     return $"global::IspcSharp.CompilerServices.SimdDispatch.ClampOrdered({string.Join(", ", values)})";
                 }
 

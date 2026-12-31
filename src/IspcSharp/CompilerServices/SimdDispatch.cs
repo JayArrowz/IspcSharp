@@ -64,7 +64,11 @@ public static partial class SimdDispatch
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool UseUnsignedProducts256(int lanes)
         => Vector256.IsHardwareAccelerated && (lanes < Vector256<uint>.Count ||
-            (lanes == Vector256<uint>.Count && Vector512.IsHardwareAccelerated));
+            (lanes == Vector256<uint>.Count && CanWidenStream512<uint>(lanes)));
+
+    /// <summary>Only ARM64 benefits from clamping inactive scratch counters before the loop.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool ClampScratchCounters() => AdvSimdArm64Gang();
 
     /// <summary>Can the generated loop shift eight signed 64-bit lanes by independent counts?</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

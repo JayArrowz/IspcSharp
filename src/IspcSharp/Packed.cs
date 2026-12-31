@@ -306,8 +306,7 @@ public static partial class Memory
     {
         var limit = Vector256.Create(threshold);
         ref var pack = ref MemoryMarshal.GetArrayDataReference(Permutations.Pack);
-        // For almost-full output, the single-gang loop can use regular stores
-        // for each full mask, even when a nearby gang drops a lane.
+        // Mixed batches benefit from four independent mask stores.
         if (i <= end - 32 && BitOperations.PopCount((uint)Avx.MoveMask(
             Avx.CompareGreaterThan(Avx.LoadVector256(src + i), limit))) < 7)
         {
@@ -326,6 +325,27 @@ public static partial class Memory
                 dst += StoreMatches(target + dst, c, mc, ref pack);
                 dst += StoreMatches(target + dst, d, md, ref pack);
             }
+        }
+
+        // For mostly full batches compare two gangs before advancing dst.
+        // A full pair needs only one branch and two ordinary stores. A partial
+        // pair must leave the unused destination suffix untouched.
+        for (; i <= end - 16; i += 16)
+        {
+            var a = Avx.LoadVector256(src + i);
+            var b = Avx.LoadVector256(src + i + 8);
+            int ma = Avx.MoveMask(Avx.CompareGreaterThan(a, limit));
+            int mb = Avx.MoveMask(Avx.CompareGreaterThan(b, limit));
+            if ((ma & mb) == 255)
+            {
+                Avx.Store(target + dst, a);
+                Avx.Store(target + dst + 8, b);
+                dst += 16;
+                continue;
+            }
+
+            dst += StoreMatches(target + dst, a, ma, ref pack);
+            dst += StoreMatches(target + dst, b, mb, ref pack);
         }
 
         for (; i <= end - 8; i += 8)

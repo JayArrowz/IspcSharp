@@ -73,7 +73,9 @@ public static class VectorMath
         if (SimdDispatch.AvxGang())
             return new(SimdDispatch.ClampOrdered(x.V.AsVector256(), lo.V.AsVector256(), hi.V.AsVector256()).AsVector());
 
-        return VFloat.Select(x < lo, lo, VFloat.Select(x > hi, hi, x));
+        // Compare/select also preserves NaNs and signed zero on NEON.
+        return new(Vector.ConditionalSelect(Vector.LessThan(x.V, lo.V), lo.V,
+            Vector.ConditionalSelect(Vector.GreaterThan(x.V, hi.V), hi.V, x.V)));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -332,18 +334,19 @@ public static class VectorMath
         // Fold to [-π/2, π/2] for polynomial accuracy.
         //   sin(r) = sin(π - r)   for r in [π/2, π]
         //   sin(r) = sin(-π - r)  for r in [-π, -π/2]
+        var pi = new VFloat(Pi);
         var halfPi = new VFloat(Pi * 0.5f);
         if (SimdDispatch.UseSplitTrigFold())
         {
-            var pi = new VFloat(Pi);
             var foldHigh = r > halfPi;
             var foldLow = r < -halfPi;
+            var needsFold = foldHigh | foldLow;
             var folded = VFloat.Select(foldHigh, pi - r, -pi - r);
-            r = VFloat.Select(foldHigh | foldLow, folded, r);
+            r = VFloat.Select(needsFold, folded, r);
         }
         else
         {
-            var signedPi = new VFloat(new Vector<float>(Pi) | (r.V & new Vector<float>(-0.0f)));
+            var signedPi = new VFloat(pi.V | (r.V & new Vector<float>(-0.0f)));
             r = VFloat.Select(Abs(r) > halfPi, signedPi - r, r);
         }
 

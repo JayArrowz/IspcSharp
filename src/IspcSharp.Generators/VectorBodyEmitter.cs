@@ -1197,8 +1197,9 @@ internal sealed class VectorBodyEmitter
         // It decrements at most int.MaxValue times, so it cannot wrap back to
         // positive. Drop the loop-carried mask dependency in that case.
         bool scratch = _deadOnExit.Any(e => e is IdentifierNameSyntax name && name.Identifier.Text == counter);
+        const string Clamp = "global::IspcSharp.CompilerServices.SimdDispatch.ClampScratchCounters()";
         if (scratch)
-            _ = sb.AppendLine($"{indent}{counter} = VectorMath.Max({counter}, VInt.Zero);");
+            _ = sb.AppendLine($"{indent}if ({Clamp}) {counter} = VectorMath.Max({counter}, VInt.Zero);");
         _ = sb.AppendLine($"{indent}VMask {m} = {Mask(whs.Condition)};");
         _ = sb.AppendLine($"{indent}for (int __left = Reduce.Max({counter}); __left > 0; --__left)");
         _ = sb.AppendLine($"{indent}{{");
@@ -1206,8 +1207,10 @@ internal sealed class VectorBodyEmitter
         if (accumulator != null)
             _ = sb.AppendLine($"{indent}    __result = VInt.Select({m}, {accumulator}, __result);");
         _exprMask = m;
-        string update = scratch ? "=" : "&=";
-        _ = sb.AppendLine($"{indent}    {m} {update} {Mask(whs.Condition)};");
+        string next = Mask(whs.Condition);
+        _ = sb.AppendLine(scratch
+            ? $"{indent}    if ({Clamp}) {m} = {next}; else {m} &= {next};"
+            : $"{indent}    {m} &= {next};");
         _ = sb.AppendLine($"{indent}}}");
         if (accumulator != null)
             _ = sb.AppendLine($"{indent}{accumulator} = __result;");

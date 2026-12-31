@@ -1,0 +1,135 @@
+#:property TargetFramework=net10.0
+#:property PublishAot=false
+#:property GenerateDocumentationFile=true
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
+
+// Diagnostic only. Compare the actual two DLLs back to back on the same
+// buffers without changing either BenchmarkDotNet fixture or its results.
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+var baseline = Load(args[0]);
+var candidate = Load(args[1]);
+using var csv = File.CreateText(args[2]);
+csv.WriteLine("case,data_mod4096,counts_mod4096,output_mod4096,pair,first,calls,baseline_ns,candidate_ns");
+
+const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+var oldLane = Fixture(baseline, "LaneFeatureBench");
+var newLane = Fixture(candidate, "LaneFeatureBench");
+const int N = 4096;
+foreach (int padding in new[] { 0, 1, 2, 3, 4, 8, 16, 32, 128, 256 })
+{
+    // Vary relative page offsets while holding the number of processed
+    // elements fixed. Record actual offsets since allocations can have gaps.
+    var data = GC.AllocateArray<long>(N + padding, pinned: true);
+    var counts = GC.AllocateArray<long>(N + padding, pinned: true);
+    var output = GC.AllocateArray<long>(N, pinned: true);
+    var rng = new Random(731);
+    for (int i = 0; i < N; i++)
+    {
+        data[i] = rng.NextInt64() ^ ((long)(i & 1) << 63);
+        counts[i] = rng.Next(-64, 128);
+    }
+
+    foreach (var fixture in new[] { oldLane, newLane })
+    {
+        Set(fixture, "_data", data);
+        Set(fixture, "_counts", counts);
+        Set(fixture, "_output", output);
+    }
+
+    foreach (string name in new[] { "Shift", "Shuffle", "Rotate", "LaneShift" })
+    {
+        var previous = Bind(oldLane, name + "Simd");
+        var current = Bind(newLane, name + "Simd");
+        Bind(oldLane, name + "Scalar")();
+        long[] expected = [.. output];
+        foreach (var action in new[] { previous, current })
+        {
+            Array.Clear(output);
+            action();
+            if (!output.AsSpan().SequenceEqual(expected))
+                throw new InvalidOperationException($"Invalid {name} result");
+        }
+
+        Compare($"{name}Simd,{Offset(data)},{Offset(counts)},{Offset(output)}", previous, current, 1024);
+    }
+}
+
+// These large working sets are sensitive to host load. Share the initialized
+// arrays across revisions and alternate the order to expose time drift.
+foreach (var (type, method, calls) in new[]
+{
+    ("ByteSumBench", "SimdVByte", 16),
+    ("ShortSaturateMixBench", "SimdVShort", 4),
+    ("RmqBuildBench", "GeneratedSimd", 1)
+})
+{
+    var previous = Fixture(baseline, type);
+    var current = Fixture(candidate, type);
+    Set(previous, "N", 1 << 22);
+    Bind(previous, "Setup")();
+    foreach (var field in previous.GetType().GetFields(Fields))
+        Set(current, field.Name, field.GetValue(previous)!);
+    Compare($"{type}.{method},,,", Bind(previous, method), Bind(current, method), calls);
+}
+
+void Compare(string key, Action previous, Action current, int calls)
+{
+    previous();
+    current();
+    for (int pair = 0; pair < 8; pair++)
+    {
+        bool reverse = pair % 2 != 0;
+        double first = Measure(reverse ? current : previous, calls);
+        double second = Measure(reverse ? previous : current, calls);
+        csv.WriteLine($"{key},{pair},{(reverse ? "candidate" : "baseline")},{calls},{(reverse ? second : first):F2},{(reverse ? first : second):F2}");
+    }
+}
+
+static double Measure(Action action, int calls)
+{
+    long start = Stopwatch.GetTimestamp();
+    for (int i = 0; i < calls; i++)
+        action();
+    return Stopwatch.GetElapsedTime(start).TotalNanoseconds / calls;
+}
+
+static long Offset(long[] pinned) => Marshal.UnsafeAddrOfPinnedArrayElement(pinned, 0).ToInt64() & 4095;
+
+static object Fixture(Assembly assembly, string name)
+    => Activator.CreateInstance(assembly.GetType("IspcSharp.Benchmarks." + name, throwOnError: true)!)!;
+
+static void Set(object fixture, string field, object value)
+    => fixture.GetType().GetField(field, Fields)!.SetValue(fixture, value);
+
+static Action Bind(object fixture, string name)
+{
+    var method = fixture.GetType().GetMethod(name)!;
+    if (method.ReturnType == typeof(int))
+    {
+        var call = method.CreateDelegate<Func<int>>(fixture);
+        return () => call();
+    }
+
+    if (method.ReturnType == typeof(long))
+    {
+        var call = method.CreateDelegate<Func<long>>(fixture);
+        return () => call();
+    }
+
+    return method.CreateDelegate<Action>(fixture);
+}
+
+static Assembly Load(string file)
+{
+    string path = Path.GetFullPath(file);
+    var resolver = new AssemblyDependencyResolver(path);
+    var context = new AssemblyLoadContext(path);
+    context.Resolving += (loader, name) => resolver.ResolveAssemblyToPath(name) is { } dependency
+        ? loader.LoadFromAssemblyPath(dependency) : null;
+    return context.LoadFromAssemblyPath(path);
+}

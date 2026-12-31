@@ -81,7 +81,7 @@ public class WideDispatchTests
         Assert.False(SimdDispatch.CanWiden256<int>(16));
         Assert.False(SimdDispatch.UseUnsignedProducts256(16));
         Assert.Equal(Vector256.IsHardwareAccelerated, SimdDispatch.UseUnsignedProducts256(4));
-        Assert.Equal(Vector256.IsHardwareAccelerated && Vector512.IsHardwareAccelerated, SimdDispatch.UseUnsignedProducts256(8));
+        Assert.Equal(Vector256.IsHardwareAccelerated && SimdDispatch.CanWidenStream512<uint>(8), SimdDispatch.UseUnsignedProducts256(8));
         Assert.False(SimdDispatch.CanWidenShifts512(8));
         Assert.Equal(Vector512.IsHardwareAccelerated && Avx512F.IsSupported, SimdDispatch.CanWidenShifts512(4));
         Assert.False(SimdDispatch.CanWiden512<decimal>(1));
@@ -135,6 +135,8 @@ public class WideDispatchTests
         {
             float v = values[i];
             int expected = BitConverter.SingleToInt32Bits(v < 0f ? 0f : v > 1f ? 1f : v);
+            var native = VectorMath.ClampOrdered(new VFloat(v), new VFloat(0f), new VFloat(1f));
+            Assert.Equal(expected, BitConverter.SingleToInt32Bits(native.V[0]));
             Assert.Equal(expected, mid.AsInt32().GetElement(i));
             Assert.Equal(expected, wide.AsInt32().GetElement(i));
             Assert.Equal(expected, wide.AsInt32().GetElement(i + values.Length));
@@ -267,6 +269,7 @@ public class WideDispatchTests
         Assert.DoesNotContain("__end - 4 * __w", shifts);
         Assert.Contains("SimdDispatch.ClampOrdered(v, global::System.Runtime.Intrinsics.Vector512.Create", Kernel("Scale"));
         Assert.DoesNotContain("Vector512.ConditionalSelect", Kernel("Scale"));
+        Assert.DoesNotContain("__end - 4 * global::System.Runtime.Intrinsics.Vector", Kernel("Scale"));
         Assert.Contains("CanWidenUpdate512<float>(__w)", Kernel("Update"));
         Assert.Contains("CanWidenUpdate512<short>(__w)", Kernel("Saturate"));
         Assert.Contains("!global::System.MemoryExtensions.Overlaps<long>", shifts);
@@ -414,6 +417,21 @@ public class WideDispatchTests
         Assert.Equal(block == 0 ? 0 : input.Length - (input.Length % block), next);
         Assert.Equal(input[..next].Where(v => v > 0f), inplace[..written]);
         Assert.Equal(input[written..], inplace[written..]);
+    }
+
+    [Fact]
+    public void NearlyFullPackedPairsPreserveTheUnwrittenSuffix()
+    {
+        for (int missing = 0; missing < 16; missing++)
+        {
+            float[] input = [.. Enumerable.Range(1, 155).Select(i => (float)i)];
+            input[2 + missing] = float.NaN;
+            input[2 + 64 + missing] = -1;
+            float[] output = [.. input];
+            var (next, written) = Memory.PackGreaterThan(output, output, 0f, 2, 154, 2);
+            Assert.Equal(input[..next].Where(v => v > 0f), output[..written]);
+            Assert.Equal(input[written..], output[written..]);
+        }
     }
 
     [Fact]

@@ -731,7 +731,7 @@ public static partial class Memory
         public IntLookup(ReadOnlySpan<int> source, Span<int> output, int count)
         {
             _source = source;
-            _log = SimdDispatch.Avx2Gang() && source.Length is > 2 and <= (1 << 24) &&
+            _log = (SimdDispatch.Avx2Gang() || SimdDispatch.AdvSimdArm64Gang()) && source.Length is > 2 and <= (1 << 24) &&
                 count >= source.Length && !source.Overlaps(output) && IsLogTable(source);
         }
 
@@ -756,6 +756,18 @@ public static partial class Memory
         {
             if (!_log)
                 return Memory.Gather(_source, indices);
+
+            // NEON CLZ avoids four dependent scalar reads of the log table.
+            // Treat zero as one, exactly as the validated table does.
+            if (SimdDispatch.AdvSimdArm64Gang())
+            {
+                var lanes = indices.V.AsVector128().AsUInt32();
+                if (!Vector128.LessThanAll(lanes, Vector128.Create((uint)_source.Length)))
+                    ThrowGatherIndexOutOfRange();
+
+                var zeros = AdvSimd.LeadingZeroCount(lanes | Vector128.Create(1u));
+                return new VInt((Vector128.Create(31) - zeros.AsInt32()).AsVector());
+            }
 
             var index = indices.V.AsVector256().AsUInt32();
             CheckFullGather(index, _source.Length);
