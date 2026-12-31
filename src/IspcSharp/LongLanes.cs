@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -49,6 +50,12 @@ public static partial class Lanes
             };
         }
 
+        if (VLong.LaneCount == 2 && SimdDispatch.HasAdvSimdArm64())
+        {
+            var x = value.V.AsVector128();
+            return (offset & 1) == 0 ? value : new(AdvSimd.ExtractVector128(x, x, 1).AsVector());
+        }
+
         return Shuffle(value, (VLong.ProgramIndex + offset) & (VLong.LaneCount - 1));
     }
 
@@ -57,6 +64,24 @@ public static partial class Lanes
     {
         if (SimdDispatch.Avx2Gang())
         {
+            // VALIGNQ can select a window across the input and a zero register.
+            if (SimdDispatch.HasAvx512FVL())
+            {
+                var x = value.V.AsVector256();
+                var empty = Vector256<long>.Zero;
+                return offset switch
+                {
+                    -3 => new(Avx512F.VL.AlignRight64(x, empty, 1).AsVector()),
+                    -2 => new(Avx512F.VL.AlignRight64(x, empty, 2).AsVector()),
+                    -1 => new(Avx512F.VL.AlignRight64(x, empty, 3).AsVector()),
+                    0 => value,
+                    1 => new(Avx512F.VL.AlignRight64(empty, x, 1).AsVector()),
+                    2 => new(Avx512F.VL.AlignRight64(empty, x, 2).AsVector()),
+                    3 => new(Avx512F.VL.AlignRight64(empty, x, 3).AsVector()),
+                    _ => VLong.Zero,
+                };
+            }
+
             var rotated = Rotate(value, offset).V.AsVector256().AsInt32();
             var zero = Vector256<int>.Zero;
             var result = offset switch
@@ -71,6 +96,19 @@ public static partial class Lanes
                 _ => zero,
             };
             return new(result.AsInt64().AsVector());
+        }
+
+        if (VLong.LaneCount == 2 && SimdDispatch.HasAdvSimdArm64())
+        {
+            var x = value.V.AsVector128();
+            var zero = Vector128<long>.Zero;
+            return offset switch
+            {
+                -1 => new(AdvSimd.ExtractVector128(zero, x, 1).AsVector()),
+                0 => value,
+                1 => new(AdvSimd.ExtractVector128(x, zero, 1).AsVector()),
+                _ => VLong.Zero,
+            };
         }
 
         if (offset >= VLong.LaneCount || offset <= -VLong.LaneCount)

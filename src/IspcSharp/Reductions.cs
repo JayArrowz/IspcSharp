@@ -312,10 +312,21 @@ public static partial class Reduce
         if (SimdDispatch.CanUseAvx512BW() && source.Length >= 64)
         {
             var acc = Vector512<ulong>.Zero;
-            for (; i <= source.Length - 64; i += 64)
+            var second = Vector512<ulong>.Zero;
+            for (; i <= source.Length - 128; i += 128)
             {
                 acc += Avx512BW.SumAbsoluteDifferences(
                     Vector512.LoadUnsafe(ref start, (uint)i), Vector512<byte>.Zero).AsUInt64();
+                second += Avx512BW.SumAbsoluteDifferences(
+                    Vector512.LoadUnsafe(ref start, (uint)i + 64u), Vector512<byte>.Zero).AsUInt64();
+            }
+
+            acc += second;
+            if (i <= source.Length - 64)
+            {
+                acc += Avx512BW.SumAbsoluteDifferences(
+                    Vector512.LoadUnsafe(ref start, (uint)i), Vector512<byte>.Zero).AsUInt64();
+                i += 64;
             }
 
             sum = (long)Vector512.Sum(acc);
@@ -323,11 +334,24 @@ public static partial class Reduce
 
         if (SimdDispatch.CanUseAvx2())
         {
+            if (i == source.Length)
+                return sum;
             var acc = Vector256<ulong>.Zero;
-            for (; i <= source.Length - 32; i += 32)
+            var second = Vector256<ulong>.Zero;
+            for (; i <= source.Length - 64; i += 64)
             {
                 acc += Avx2.SumAbsoluteDifferences(
                     Vector256.LoadUnsafe(ref start, (uint)i), Vector256<byte>.Zero).AsUInt64();
+                second += Avx2.SumAbsoluteDifferences(
+                    Vector256.LoadUnsafe(ref start, (uint)i + 32u), Vector256<byte>.Zero).AsUInt64();
+            }
+
+            acc += second;
+            if (i <= source.Length - 32)
+            {
+                acc += Avx2.SumAbsoluteDifferences(
+                    Vector256.LoadUnsafe(ref start, (uint)i), Vector256<byte>.Zero).AsUInt64();
+                i += 32;
             }
 
             sum += (long)Vector256.Sum(acc);

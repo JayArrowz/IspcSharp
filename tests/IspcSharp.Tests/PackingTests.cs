@@ -69,6 +69,38 @@ public class PackingTests
     }
 
     [Fact]
+    public void PartialStoresPreserveSurroundingLanes()
+    {
+        int w = VInt.LaneCount;
+        var values = VInt.ProgramIndex + 17;
+        for (int bits = 0; bits < 16; bits++)
+        {
+            int[] lanes = [.. Enumerable.Range(0, w).Select(i => (bits & (1 << i)) == 0 ? 0 : -1)];
+            var mask = new VMask(new Vector<int>(lanes));
+            int[] expected = [.. Enumerable.Range(0, w).Where(i => lanes[i] != 0).Select(i => i + 17)];
+            int[] output = [.. Enumerable.Repeat(-1, expected.Length + 2)];
+            Assert.Equal(expected.Length, Memory.PackedStoreActive(output.AsSpan(0, expected.Length + 1), 1, values, mask));
+            Assert.Equal(expected, output[1..^1]);
+            Assert.Equal(-1, output[0]);
+            Assert.Equal(-1, output[^1]);
+        }
+    }
+
+    [Fact]
+    public void ArrayAccessRejectsNegativeAndOverflowingOffsets()
+    {
+        long[] longs = new long[VLong.LaneCount];
+        short[] shorts = new short[VShort.LaneCount];
+        foreach (int i in new[] { int.MinValue, -1, 1, int.MaxValue })
+        {
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => VLong.Load(longs, i));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => VLong.One.Store(longs, i));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => VShort.Load(shorts, i));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => VShort.Zero.Store(shorts, i));
+        }
+    }
+
+    [Fact]
     public void PermutesAndVariableShifts()
     {
         int lanes = VLong.LaneCount;

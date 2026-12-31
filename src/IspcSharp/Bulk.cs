@@ -92,6 +92,27 @@ public static partial class Memory
         // Vector<float> can stay at 256 bits even when the CPU supports AVX-512.
         // Use whole cache lines for cached output as well on wide targets.
         // Expose the width constants before importing any wider loop bodies.
+        if (Vector512.IsHardwareAccelerated && end - start < 2048 && SimdDispatch.UseWideStreams())
+        {
+            // No pinning, alignment peel or overlapping final stores for cache-resident blocks.
+            var wide = Vector512.Create(gain);
+            int i = start;
+            for (; i <= end - 64; i += 64)
+            {
+                nuint offset = (uint)i;
+                var v0 = TOp.Apply(Vector512.LoadUnsafe(ref x, offset), wide, Vector512.LoadUnsafe(ref y, offset));
+                var v1 = TOp.Apply(Vector512.LoadUnsafe(ref x, offset + 16), wide, Vector512.LoadUnsafe(ref y, offset + 16));
+                var v2 = TOp.Apply(Vector512.LoadUnsafe(ref x, offset + 32), wide, Vector512.LoadUnsafe(ref y, offset + 32));
+                var v3 = TOp.Apply(Vector512.LoadUnsafe(ref x, offset + 48), wide, Vector512.LoadUnsafe(ref y, offset + 48));
+                v0.StoreUnsafe(ref dst, offset);
+                v1.StoreUnsafe(ref dst, offset + 16);
+                v2.StoreUnsafe(ref dst, offset + 32);
+                v3.StoreUnsafe(ref dst, offset + 48);
+            }
+
+            return i;
+        }
+
         if (stream || (Vector512.IsHardwareAccelerated && SimdDispatch.UseWideStreams()) ||
             (w != 8 && Vector256.IsHardwareAccelerated))
         {
@@ -116,19 +137,24 @@ public static partial class Memory
         nuint width = (uint)w;
         do
         {
-            StoreFour<TOp>(ref x, ref y, ref dst, scale, 0);
-            // Two pairs of NEON loads can address the second half directly.
-            // On AVX2 a separate base keeps the displacements in one byte.
-            if (w == 4)
-            {
-                StoreFour<TOp>(ref x, ref y, ref dst, scale, 4 * width);
-            }
-            else
-            {
-                StoreFour<TOp>(ref Unsafe.Add(ref x, 4 * width), ref Unsafe.Add(ref y, 4 * width),
-                    ref Unsafe.Add(ref dst, 4 * width), scale, 0);
-            }
-
+            // Read the entire disjoint block before storing. Small arrays can
+            // have nearly identical page offsets and trigger false dependencies.
+            var v0 = TOp.Apply(Vector.LoadUnsafe(ref x), scale, Vector.LoadUnsafe(ref y));
+            var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, width), scale, Vector.LoadUnsafe(ref y, width));
+            var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, 2 * width), scale, Vector.LoadUnsafe(ref y, 2 * width));
+            var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, 3 * width), scale, Vector.LoadUnsafe(ref y, 3 * width));
+            var v4 = TOp.Apply(Vector.LoadUnsafe(ref x, 4 * width), scale, Vector.LoadUnsafe(ref y, 4 * width));
+            var v5 = TOp.Apply(Vector.LoadUnsafe(ref x, 5 * width), scale, Vector.LoadUnsafe(ref y, 5 * width));
+            var v6 = TOp.Apply(Vector.LoadUnsafe(ref x, 6 * width), scale, Vector.LoadUnsafe(ref y, 6 * width));
+            var v7 = TOp.Apply(Vector.LoadUnsafe(ref x, 7 * width), scale, Vector.LoadUnsafe(ref y, 7 * width));
+            v0.StoreUnsafe(ref dst);
+            v1.StoreUnsafe(ref dst, width);
+            v2.StoreUnsafe(ref dst, 2 * width);
+            v3.StoreUnsafe(ref dst, 3 * width);
+            v4.StoreUnsafe(ref dst, 4 * width);
+            v5.StoreUnsafe(ref dst, 5 * width);
+            v6.StoreUnsafe(ref dst, 6 * width);
+            v7.StoreUnsafe(ref dst, 7 * width);
             x = ref Unsafe.Add(ref x, 8 * width);
             y = ref Unsafe.Add(ref y, 8 * width);
             dst = ref Unsafe.Add(ref dst, 8 * width);
@@ -136,21 +162,6 @@ public static partial class Memory
         } while (remaining >= 8 * w);
 
         return end - remaining;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void StoreFour<TOp>(ref float x, ref float y, ref float dst, Vector<float> gain, nuint offset)
-        where TOp : struct, IFloatOperation
-    {
-        nuint w = (uint)Vector<float>.Count;
-        var v0 = TOp.Apply(Vector.LoadUnsafe(ref x, offset), gain, Vector.LoadUnsafe(ref y, offset));
-        var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + w), gain, Vector.LoadUnsafe(ref y, offset + w));
-        var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + (2 * w)), gain, Vector.LoadUnsafe(ref y, offset + (2 * w)));
-        var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + (3 * w)), gain, Vector.LoadUnsafe(ref y, offset + (3 * w)));
-        v0.StoreUnsafe(ref dst, offset);
-        v1.StoreUnsafe(ref dst, offset + w);
-        v2.StoreUnsafe(ref dst, offset + (2 * w));
-        v3.StoreUnsafe(ref dst, offset + (3 * w));
     }
 
     /// <summary>Add large disjoint float streams and return the first unprocessed index.</summary>

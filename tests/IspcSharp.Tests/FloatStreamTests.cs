@@ -43,6 +43,9 @@ public class FloatStreamTests
     [InlineData(33)]
     [InlineData(1024)]
     [InlineData(1057)]
+    [InlineData(2047)]
+    [InlineData(2048)]
+    [InlineData(2049)]
     public void CachedBlocksPreserveBothEdges(int length)
     {
         const int start = 3;

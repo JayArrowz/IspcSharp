@@ -139,7 +139,7 @@ public static class BitPacking
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void PutMasked(ulong value, int width)
-            => Put(width == 64 ? value : value & ((1UL << width) - 1), width);
+            => Put(SimdDispatch.LowBits(value, width), width);
 
         // Keep the pending bits at the outgoing end of a word. At most one
         // complete word is emitted per field, even for unaligned 64-bit input.

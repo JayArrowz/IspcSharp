@@ -118,6 +118,7 @@ class Runner:
     cores: int | None = None
     previous: Runner | None = None
     revision: str = ""
+    recheck: Runner | None = None
     accelerators: str = "unreported"
     # results[(bench, params)][method] = Measurement
     results: dict = field(default_factory=lambda: defaultdict(dict))
@@ -218,7 +219,7 @@ def load(root: Path) -> list[Runner]:
             runner.accelerators = " / ".join(flags)
         prior = d / "previous"
         for md in sorted(d.rglob("*-report-github.md")):
-            if prior not in md.parents:
+            if prior not in md.parents and d / "recheck" not in md.parents:
                 parse_report(md, runner)
         if prior.exists() or (d / "revisions.txt").exists():
             previous = Runner(runner.label)
@@ -230,6 +231,14 @@ def load(root: Path) -> list[Runner]:
             if (previous.runtime, previous.jit, previous.cores) != (runner.runtime, runner.jit, runner.cores):
                 raise ValueError(f"Previous benchmarks used a different runtime, JIT or CPU count in {d}")
             runner.previous = previous
+            repeat = d / "recheck"
+            if repeat.exists():
+                runner.recheck = Runner(runner.label, previous=Runner(runner.label))
+                for folder, target in ((repeat, runner.recheck), (repeat / "previous", runner.recheck.previous)):
+                    for md in sorted(folder.glob("*-report-github.md")):
+                        parse_report(md, target)
+                    if (target.runtime, target.jit, target.cores) != (runner.runtime, runner.jit, runner.cores):
+                        raise ValueError(f"Recheck used a different runtime, JIT or CPU count in {folder}")
         pairs = d / "lookup-pairs.csv"
         if pairs.exists():
             with pairs.open(encoding="utf-8-sig", newline="") as f:
@@ -392,6 +401,7 @@ def history(runners, keys, multi):
              "", "| Runner | Matched | Mean time change | Faster | Slower | Inconclusive or small |",
              "|---|---:|---:|---:|---:|---:|"]
     details = []
+    rechecks = []
     for r in runners:
         ratios = []
         faster = slower_count = 0
@@ -405,6 +415,17 @@ def history(runners, keys, multi):
                 loss, gain = slower(now, before), slower(before, now)
                 faster += gain
                 slower_count += loss
+                if loss and r.recheck:
+                    first = r.recheck.previous.results.get(k, {}).get(method)
+                    second = r.recheck.results.get(k, {}).get(method)
+                    if first and second:
+                        change = f"{second.mean / first.mean - 1:+.1%}"
+                        status = ("Repeated" if slower(second, first) else
+                                  "Reversed" if slower(first, second) else "Inconclusive")
+                    else:
+                        change, status = "–", "Missing"
+                    rechecks.append(f"| {r.label} | {kernel_label(k, multi)} | `{method}` | "
+                                    f"{ratio - 1:+.1%} | {change} | {status} |")
                 if loss or gain:
                     details.append((ratio, f"| {r.label} | {kernel_label(k, multi)} | `{method}` | "
                                     f"{fmt_time(before.mean)} | {fmt_time(now.mean)} | "
@@ -413,6 +434,13 @@ def history(runners, keys, multi):
             raise ValueError(f"No matching methods on {r.label}")
         lines.append(f"| {r.label} | {len(ratios)} | {geomean(ratios) - 1:+.1%} | "
                      f"{faster} | {slower_count} | {len(ratios) - faster - slower_count} |")
+    if rechecks:
+        lines += ["", "### Reverse-order checks", "",
+                  "The same runner repeated flagged methods with the current revision first. "
+                  "Both columns show current versus previous time. Repeated means the slowdown "
+                  "cleared the same thresholds both times. The original measurements remain unchanged.",
+                  "", "| Runner | Kernel | Method | Original | Recheck | Result |",
+                  "|---|---|---|---:|---:|---|", *rechecks]
     if details:
         lines += ["", "<details><summary>Changes exceeding the timing and uncertainty thresholds</summary>", "",
                   "| Runner | Kernel | Method | Previous | Current | Time change |",

@@ -1,7 +1,9 @@
 global using IspcSharp.CompilerServices;
+using System;
 using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.Wasm;
@@ -15,6 +17,42 @@ namespace IspcSharp.CompilerServices;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static partial class SimdDispatch
 {
+    /// <summary>Compare each integer with a later element of the same input.
+    /// Return the first unprocessed index. The generated loop handles aliases and tails.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int OffsetExtremum(ReadOnlySpan<int> input, Span<int> output, int distance,
+        int start, int end, bool maximum)
+    {
+        if (start < 0 || end <= start || end > input.Length || end > output.Length ||
+            (uint)distance > (uint)(input.Length - end) || input.Overlaps(output))
+        {
+            return start;
+        }
+
+        ref int a = ref MemoryMarshal.GetReference(input);
+        ref int b = ref Unsafe.Add(ref a, distance);
+        ref int dst = ref MemoryMarshal.GetReference(output);
+        int i = start;
+        if (UseWideStreams())
+        {
+            for (; i <= end - Vector512<int>.Count; i += Vector512<int>.Count)
+            {
+                var x = Vector512.LoadUnsafe(ref a, (uint)i);
+                var y = Vector512.LoadUnsafe(ref b, (uint)i);
+                (maximum ? Vector512.Max(x, y) : Vector512.Min(x, y)).StoreUnsafe(ref dst, (uint)i);
+            }
+        }
+
+        for (; i <= end - Vector<int>.Count; i += Vector<int>.Count)
+        {
+            var x = Vector.LoadUnsafe(ref a, (uint)i);
+            var y = Vector.LoadUnsafe(ref b, (uint)i);
+            (maximum ? Vector.Max(x, y) : Vector.Min(x, y)).StoreUnsafe(ref dst, (uint)i);
+        }
+
+        return i;
+    }
+
     /// <summary>Can the loop combine complete gangs into a 512-bit block?</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanWiden512<T>(int lanes) where T : unmanaged
@@ -127,6 +165,11 @@ public static partial class SimdDispatch
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool AcceleratesVector128() => Vector128.IsHardwareAccelerated;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong LowBits(ulong value, int width)
+        => HasBmi2X64() ? Bmi2.X64.ZeroHighBits(value, (uint)width)
+            : width == 64 ? value : value & ((1UL << width) - 1);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool CanStream() => Sse.IsSupported || AdvSimd.Arm64.IsSupported;

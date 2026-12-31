@@ -22,6 +22,7 @@ public readonly struct VLong : IEquatable<VLong>
     public static VLong Zero => new(Vector<long>.Zero);
     public static VLong One => new(Vector<long>.One);
 
+#if !NET9_0_OR_GREATER
     private static readonly Vector<long> LaneIndex = CreateLaneIndex();
     private static Vector<long> CreateLaneIndex()
     {
@@ -30,11 +31,20 @@ public readonly struct VLong : IEquatable<VLong>
             tmp[i] = i;
         return new Vector<long>(tmp);
     }
+#endif
 
     /// <summary>
     /// {0, 1, 2, ... LaneCount-1}, ISPC's <c>programIndex</c> for 64-bit gangs.
     /// </summary>
-    public static VLong ProgramIndex => new(LaneIndex);
+    public static VLong ProgramIndex
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+#if NET9_0_OR_GREATER
+        get => new(Vector<long>.Indices);
+#else
+        get => new(LaneIndex);
+#endif
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public VLong(Vector<long> v) => V = v;
@@ -236,7 +246,7 @@ public readonly struct VLong : IEquatable<VLong>
             var x = value.V.AsVector256();
             var negative = Avx2.CompareGreaterThan(Vector256<long>.Zero, x);
             var n = counts.V.AsVector256().AsUInt64() & Vector256.Create(63UL);
-            return new((Avx2.ShiftRightLogicalVariable(x ^ negative, n) ^ negative).AsVector());
+            return new((negative ^ Avx2.ShiftRightLogicalVariable(negative ^ x, n)).AsVector());
         }
 
         // Negative values become positive before the logical shift. Complement

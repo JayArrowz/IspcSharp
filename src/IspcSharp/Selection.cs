@@ -41,12 +41,25 @@ public static partial class Reduce
         if (k == 0)
             return 0;
         int n = 0, i = 0;
+        // Once the list fills, the cutoff only changes when we insert a
+        // candidate. Keep it in a register across rejected groups.
+        for (; i < k; i++)
+            Insert(scores, indices, k, ref n, i);
+
+        var cutoff = new VInt(scores[indices[k - 1]]);
         for (; i <= scores.Length - VInt.LaneCount; i += VInt.LaneCount)
         {
-            var group = VInt.Load(scores, i);
-            var active = n < k ? VMask.All : group > scores[indices[k - 1]];
-            for (ulong bits = active.ToBitmask(); bits != 0; bits &= bits - 1)
+            var group = new VInt(LaneIO.LoadUnchecked(scores, i));
+            ulong bits = (group > cutoff).ToBitmask();
+            if (bits == 0)
+                continue;
+            do
+            {
                 Insert(scores, indices, k, ref n, i + BitOperations.TrailingZeroCount(bits));
+                bits &= bits - 1;
+            } while (bits != 0);
+
+            cutoff = new VInt(scores[indices[k - 1]]);
         }
 
         for (; i < scores.Length; i++)

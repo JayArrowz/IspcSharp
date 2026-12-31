@@ -249,13 +249,13 @@ public readonly struct VShort : IEquatable<VShort>
     public static VShort MultiplyHigh(VShort a, VShort b)
     {
 #if NET8_0_OR_GREATER
-        if (SimdDispatch.Avx512BWGang())
+        if (LaneCount == 32 && SimdDispatch.HasAvx512BW())
         {
             return new VShort(Vector512.AsVector(Avx512BW.MultiplyHigh(
                 Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
         }
 
-        if (SimdDispatch.Avx2Gang())
+        if (LaneCount == 16 && SimdDispatch.HasAvx2())
         {
             return new VShort(Vector256.AsVector(Avx2.MultiplyHigh(
                 Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));

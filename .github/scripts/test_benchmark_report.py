@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import benchmark_report as report
+from recheck import filters
 
 
 class BenchmarkReportTests(unittest.TestCase):
@@ -21,6 +22,33 @@ class BenchmarkReportTests(unittest.TestCase):
             "| Method | Job | IterationCount | N | Mean | StdDev |\n"
             "|---|---|---|---|---|---|\n" + rows, encoding="utf-8"
         )
+
+    def test_reverse_order_comparisons_leave_initial_measurements_intact(self):
+        (self.runner / "revisions.txt").write_text("abcd ef01")
+        name = "IspcSharp.Benchmarks.ExampleBench-report-github.md"
+
+        def save(folder, means):
+            folder.mkdir(parents=True, exist_ok=True)
+            header = "| Method | N | Mean | Error | StdDev |\n|---|---|---|---|---|\n"
+            rows = [f"| {method} | {i} | {mean} ns | 1 ns | 1 ns |\n"
+                    for i, value in enumerate(means)
+                    for method, mean in (("Scalar", 200), ("GeneratedSimd", value))]
+            (folder / name).write_text(header + "".join(rows), encoding="utf-8")
+
+        save(self.runner / "previous", [100, 100, 100, 100])
+        save(self.runner, [100, 100, 100, 100])
+        self.assertEqual(filters(self.runner), [])
+        save(self.runner, [120, 110, 125, 101])
+        self.assertEqual(filters(self.runner), ["*ExampleBench.GeneratedSimd*", "*ExampleBench.Scalar*"])
+        save(self.runner / "recheck" / "previous", [100, 100, 100, 100])
+        save(self.runner / "recheck", [116, 80, 101, 190])
+        runners = report.load(self.root)
+        self.assertEqual(runners[0].results[("Example", (("N", "0"),))]["GeneratedSimd"].mean, 120)
+        text = report.build(runners)
+        self.assertIn("+20.0% | +16.0% | Repeated", text)
+        self.assertIn("+10.0% | -20.0% | Reversed", text)
+        self.assertIn("+25.0% | +1.0% | Inconclusive", text)
+        self.assertNotIn("+90.0%", text)
 
     def test_instruction_kernels_are_independent_timings(self):
         methods = ("SignedShortDot", "MixedShortDot", "RoundedMix", "MinMax",

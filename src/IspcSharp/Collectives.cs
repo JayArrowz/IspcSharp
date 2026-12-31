@@ -210,7 +210,27 @@ public static partial class Memory
         // Independent reads expose memory parallelism on large tables.
         // Only sequential accesses have been validated above. Every
         // indirect access still uses the span's own bounds check.
-        for (nint i = start; i < stop; i += 4)
+        nint i = start;
+        if (SimdDispatch.HasAdvSimdArm64())
+        {
+            // ARM64 has no NEON gather. Keep two independent sets of table
+            // reads in flight and let the JIT pair the adjacent stores.
+            for (; i <= stop - 8; i += 8)
+            {
+                int a = source[Unsafe.Add(ref input, i)];
+                int b = source[Unsafe.Add(ref input, i + 1)];
+                int c = source[Unsafe.Add(ref input, i + 2)];
+                int d = source[Unsafe.Add(ref input, i + 3)];
+                int e = source[Unsafe.Add(ref input, i + 4)];
+                int f = source[Unsafe.Add(ref input, i + 5)];
+                int g = source[Unsafe.Add(ref input, i + 6)];
+                int h = source[Unsafe.Add(ref input, i + 7)];
+                Vector128.Create(a, b, c, d).StoreUnsafe(ref dest, (nuint)i);
+                Vector128.Create(e, f, g, h).StoreUnsafe(ref dest, (nuint)i + 4);
+            }
+        }
+
+        for (; i < stop; i += 4)
         {
             int a = source[Unsafe.Add(ref input, i)];
             int b = source[Unsafe.Add(ref input, i + 1)];

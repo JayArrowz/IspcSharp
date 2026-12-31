@@ -26,16 +26,13 @@ foreach (var type in assembly.GetTypes())
     {
         if (method.IsAbstract || method.ContainsGenericParameters)
             continue;
-        if (method.Name is "IntMix_Simd" or "DoubleTonemap_Simd" or "MultiplyAdd_Simd" or "VectorAdd_Simd" or
-            "RmqQueryBatch_Simd" or "SparseTableLevel_Simd" or "GatherRead_Simd" or "SinCos_Simd" or
-            "ArrayMax_Simd" or "NewtonSqrt_Simd" or "PreciseSum_Simd" or "SumOfSquares_Simd" or "LongHash_Simd" or
-            "TopKSimd" or "Pack64Auto" or "WidenSimd" or "NarrowSimd" or "MaskWalk" or "SimdVByte" or
-            "LaneShiftSimd" or "RotateSimd" or "VariableShift_Simd" or "ShuffleSimd" or "ShortQ16_Simd" or
-            "ByteBrighten_Simd" or "Unsigned_Simd" or "Mix_Simd" or "ClampScale_Simd" or "Filter_Simd" ||
+        if (method.Name.EndsWith("_Simd", StringComparison.Ordinal) ||
+            (method.Name.Contains("_ParallelSimd>", StringComparison.Ordinal) && !method.Name.Contains("__WideProducts", StringComparison.Ordinal)) ||
+            method.Name is "TopKSimd" or "Pack64Auto" or "WidenSimd" or "NarrowSimd" or "MaskWalk" or "SimdVByte" or
+                "LaneShiftSimd" or "RotateSimd" or "ShuffleSimd" or "SimdVShort" or "Full64Simd" or "Pack32Simd" or
+                "ArgMinMaxSimd" or "Separate" or "Plain" ||
             (Vector512.IsHardwareAccelerated && method.Name.Contains("__WideProducts512", StringComparison.Ordinal)) ||
-            (Vector256.IsHardwareAccelerated && method.Name.Contains("__WideProducts256", StringComparison.Ordinal)) ||
-            method.Name.StartsWith("<NewtonSqrt_ParallelSimd>", StringComparison.Ordinal) ||
-            method.Name.StartsWith("<IntMix_ParallelSimd>", StringComparison.Ordinal))
+            (Vector256.IsHardwareAccelerated && method.Name.Contains("__WideProducts256", StringComparison.Ordinal)))
         {
             RuntimeHelpers.PrepareMethod(method.MethodHandle);
         }
@@ -48,6 +45,9 @@ var runtime = context.LoadFromAssemblyName(assembly.GetReferencedAssemblies().Si
 foreach (var (typeName, methodName) in new[]
 {
     ("IspcSharp.Reduce", "TopK"),
+    ("IspcSharp.Reduce", "SumBytes"),
+    ("IspcSharp.Memory", "LookupIndependent"),
+    ("IspcSharp.Memory", "PackedStoreActive"),
     ("IspcSharp.BitPacking", "Pack"),
     ("IspcSharp.Memory", "PackGreaterThan")
 })

@@ -1036,6 +1036,22 @@ public sealed class SpmdGenerator : IIncrementalGenerator
                Buffer(store.Left, kind) is { } dst
                 ? $"Memory.{method}({a}, {b}, {dst}, __i, __end)" : null;
 
+        // Sparse-table levels compare a row with a shifted copy. Only fuse
+        // two direct reads of the same int buffer with a uniform displacement.
+        if (Strip(store.Right) is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 2 } call &&
+            call.Expression.ToString() is "Math.Min" or "Math.Max" &&
+            Buffer(store.Left, Kind.I) is { } output &&
+            Buffer(call.ArgumentList.Arguments[0].Expression, Kind.I) is { } input && input != output &&
+            Strip(call.ArgumentList.Arguments[1].Expression) is ElementAccessExpressionSyntax
+            { ArgumentList.Arguments.Count: 1 } read && read.Expression.ToString() == input &&
+            Strip(read.ArgumentList.Arguments[0].Expression) is BinaryExpressionSyntax { OperatorToken.Text: "+" } offset &&
+            Strip(offset.Left).ToString() == index && Strip(offset.Right) is IdentifierNameSyntax distance &&
+            parameters.Any(p => p.Name == distance.Identifier.Text && p.PKind == ParamKind.UniformInt))
+        {
+            string maximum = call.Expression.ToString() == "Math.Max" ? "true" : "false";
+            return $"global::IspcSharp.CompilerServices.SimdDispatch.OffsetExtremum({input}, {output}, {distance}, __i, __end, {maximum})";
+        }
+
         if (Strip(store.Right) is BinaryExpressionSyntax { OperatorToken.Text: "+" } add)
         {
             if (Call(add, Kind.F, "AddBlocks") is { } sum)
@@ -1980,7 +1996,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
     /// Shift a pre-rendered block so its least-indented line sits at
     /// <paramref name="targetIndent"/> spaces, preserving relative nesting (blank lines stay blank).
     /// </summary>
-    private static string Reindent(string block, int targetIndent)
+    internal static string Reindent(string block, int targetIndent)
     {
         if (string.IsNullOrEmpty(block))
             return block;

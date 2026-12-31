@@ -24,6 +24,13 @@ internal static partial class WideKernels
     }
 
     [Spmd]
+    public static void OffsetMin(int[] input, int[] output, int distance, int start, int end)
+    {
+        foreach (int i in Spmd.Range(start, end))
+            output[i] = Math.Min(input[i], input[i + distance]);
+    }
+
+    [Spmd]
     public static void ShiftPairs(long[] input, long[] counts, long[] output, int start, int end)
     {
         foreach (int i in Spmd.Range(start, end))
@@ -191,6 +198,7 @@ public class WideDispatchTests
         Assert.DoesNotContain("UseUnsignedProducts256", Kernel("Products"));
         string shifts = Kernel("Shifts");
         Assert.Contains("CanWidenShifts512(__w)", shifts);
+        Assert.Contains("__end - 4 * __w", shifts);
         Assert.Contains("!global::System.MemoryExtensions.Overlaps<long>", shifts);
         Assert.Contains("Avx512F.ShiftLeftLogicalVariable", shifts);
         Assert.Contains("Avx512F.ShiftRightArithmeticVariable", shifts);
@@ -237,6 +245,52 @@ public class WideDispatchTests
 
         WideKernels.LogicalRight(input, counts, expected, count);
         WideKernels.LogicalRight_Simd(input, counts, actual, count);
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(17)]
+    [InlineData(1024)]
+    public void OffsetExtremaPreserveEdgesAndGuardBothReads(int distance)
+    {
+        const int start = 3, end = 65542;
+        int[] input = [.. Enumerable.Range(0, end + distance).Select(i => unchecked(i * 837981))];
+        int[] expected = new int[end + 2], actual = new int[end + 2], parallel = new int[end + 2];
+        WideKernels.OffsetMin(input, expected, distance, start, end);
+        WideKernels.OffsetMin_Simd(input, actual, distance, start, end);
+        WideKernels.OffsetMin_ParallelSimd(input, parallel, distance, start, end, 128);
+        Assert.Equal(expected, actual);
+        Assert.Equal(expected, parallel);
+
+        int stop = SimdDispatch.OffsetExtremum(input, actual, distance, start, end, true);
+        Assert.InRange(stop, end - VInt.LaneCount + 1, end);
+        for (int i = start; i < stop; i++)
+            Assert.Equal(Math.Max(input[i], input[i + distance]), actual[i]);
+        Assert.Equal(start, SimdDispatch.OffsetExtremum(input, input, distance, start, end, true));
+        Assert.Equal(start, SimdDispatch.OffsetExtremum(input, actual, -1, start, end, false));
+        Assert.Equal(start, SimdDispatch.OffsetExtremum(input, actual, int.MaxValue, start, end, false));
+        Assert.Equal(start, SimdDispatch.OffsetExtremum(input, actual, distance + 1, start, end, false));
+    }
+
+    [Fact]
+    public void UnrolledShiftsRespectAliasedGangOrder()
+    {
+        int w = VLong.LaneCount;
+        int n = (9 * w) + 1;
+        long[] counts = [.. Enumerable.Range(0, n).Select(i => (long)(i - 13))];
+        long[] expected = [.. Enumerable.Range(0, n + 1).Select(i => -10001L * (i + 1))];
+        long[] actual = [.. expected];
+        int i = 0;
+        for (; i <= n - w; i += w)
+        {
+            long[] group = expected[i..(i + w)];
+            WideKernels.LogicalRight(group, counts.AsSpan(i), expected.AsSpan(i + 1), w);
+        }
+
+        WideKernels.LogicalRight(expected.AsSpan(i), counts.AsSpan(i), expected.AsSpan(i + 1), n - i);
+        WideKernels.LogicalRight_Simd(actual, counts, actual.AsSpan(1), n);
         Assert.Equal(expected, actual);
     }
 

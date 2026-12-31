@@ -44,10 +44,10 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         };
         if (SyntaxFactory.ParseStatement("{" + fast + "}") is not BlockSyntax block || block.ContainsDiagnostics)
             return null;
-        return new WideLoop(plan, parameters, element, wrapper).Emit(block);
+        return new WideLoop(plan, parameters, element, wrapper).Emit(block, fast);
     }
 
-    private string? Emit(BlockSyntax block)
+    private string? Emit(BlockSyntax block, string fast)
     {
         var body = new StringBuilder();
         string? output = null;
@@ -110,7 +110,15 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
             // AVX2 cannot shift signed 64-bit lanes right arithmetically by
             // individual counts. Leave narrower blocks to the native gang.
             if (_variableShifts && bits != 512)
+            {
+                // Overlap independent shift chains on AVX2. The original gang
+                // body preserves the ordering of stores even for shifted spans.
+                _ = result.AppendLine($"if ({vector}.IsHardwareAccelerated && !{Fixed}512.IsHardwareAccelerated && __w == {count})");
+                _ = result.AppendLine("{");
+                EmitFour(result, "__w", fast, "");
+                _ = result.AppendLine("}");
                 continue;
+            }
 
             string probe = bits switch
             {
@@ -141,23 +149,16 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                 _ = result.AppendLine($"    __i = __WideProducts{bits}(__i, __end, {args});");
                 _ = result.AppendLine($"    int __WideProducts{bits}(int __i, int __end, {refs})");
                 _ = result.AppendLine("    {");
-                _ = result.AppendLine($"        for (; __i <= __end - 4 * {count}; __i += 4 * {count})");
-                _ = result.AppendLine("        {");
-                for (int k = 0; k < 4; k++)
-                {
-                    _ = result.AppendLine("            {");
-                    string offset = $"((nuint)(uint)__i + {k} * (nuint){count})";
-                    _ = result.Append(code.Replace("(uint)__i", offset).Replace("        ", "                "));
-                    _ = result.AppendLine("            }");
-                }
-
-                _ = result.AppendLine("        }");
+                EmitFour(result, count, code, "    ");
                 EmitLoop(result, count, code, "    ");
                 _ = result.AppendLine("        return __i;");
                 _ = result.AppendLine("    }");
             }
             else
             {
+                // Widening used to discard the native narrow-store unroll.
+                if (element is "byte" or "short" || _intProducts > 0)
+                    EmitFour(result, count, code, "");
                 EmitLoop(result, count, code, "");
             }
 
@@ -169,11 +170,27 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         return result.ToString();
     }
 
+    private static void EmitFour(StringBuilder result, string count, string code, string indent)
+    {
+        _ = result.AppendLine($"{indent}    for (; __i <= __end - 4 * {count}; __i += 4 * {count})");
+        _ = result.AppendLine($"{indent}    {{");
+        string body = SpmdGenerator.Reindent(code, indent.Length + 12);
+        for (int k = 0; k < 4; k++)
+        {
+            _ = result.AppendLine($"{indent}        {{");
+            string offset = $"((nuint)(uint)__i + {k} * (nuint){count})";
+            _ = result.Append(body.Replace("(uint)__i", offset));
+            _ = result.AppendLine($"{indent}        }}");
+        }
+
+        _ = result.AppendLine($"{indent}    }}");
+    }
+
     private static void EmitLoop(StringBuilder result, string count, string code, string indent)
     {
         _ = result.AppendLine($"{indent}    for (; __i <= __end - {count}; __i += {count})");
         _ = result.AppendLine($"{indent}    {{");
-        _ = result.Append(code.Replace("        ", indent + "        "));
+        _ = result.Append(SpmdGenerator.Reindent(code, indent.Length + 8));
         _ = result.AppendLine($"{indent}    }}");
     }
 
