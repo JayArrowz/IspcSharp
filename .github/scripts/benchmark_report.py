@@ -246,6 +246,15 @@ def load(root: Path) -> list[Runner]:
         if not runner.results:
             raise ValueError(f"No results found in {d}")
         for key, row in runner.results.items():
+            # InstructionSetBench measures independent operations. Keep raw
+            # times, revision history and ISA comparisons without assigning a
+            # scalar speedup to unrelated methods.
+            if key[0] == "InstructionSet":
+                required = {"SignedShortDot", "MixedShortDot", "RoundedMix", "MinMax",
+                            "LogDouble", "PackAndExpand", "ByteShuffle", "ByteAverage"}
+                if missing := required - row.keys():
+                    raise ValueError(f"Missing instruction benchmarks in {d}: {sorted(missing)}")
+                continue
             if baseline(key) not in row or len(row) < 2:
                 raise ValueError(f"Incomplete comparison for {key} in {d}, expected {baseline(key)} and a candidate")
         runners.append(runner)

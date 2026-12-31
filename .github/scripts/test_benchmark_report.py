@@ -22,6 +22,31 @@ class BenchmarkReportTests(unittest.TestCase):
             "|---|---|---|---|---|---|\n" + rows, encoding="utf-8"
         )
 
+    def test_instruction_kernels_are_independent_timings(self):
+        methods = ("SignedShortDot", "MixedShortDot", "RoundedMix", "MinMax",
+                   "LogDouble", "PackAndExpand", "ByteShuffle", "ByteAverage")
+        name = "IspcSharp.Benchmarks.InstructionSetBench-report-github.md"
+        header = "| Method | Mean | Error | StdDev |\n|---|---|---|---|\n"
+        rows = [f"| {method} | 10 ns | 0.1 ns | 0.1 ns |\n" for method in methods]
+        table = header + "".join(rows)
+        (self.runner / name).write_text(table)
+        text = report.build(report.load(self.root))
+        self.assertNotIn("Hand-written", text)
+        for method in methods:
+            self.assertIn(f"| {method} | 10.0 ns |", text)
+
+        # Same-method comparisons across revisions still have a valid reference.
+        previous = self.runner / "previous"
+        previous.mkdir()
+        (self.runner / "revisions.txt").write_text("abcd ef01")
+        (previous / name).write_text(table.replace("RoundedMix | 10 ns", "RoundedMix | 20 ns"))
+        text = report.build(report.load(self.root))
+        self.assertIn("| `RoundedMix` | 20.0 ns | 10.0 ns | -50.0%", text)
+
+        (self.runner / name).write_text(header + "".join(rows[:-1]))
+        with self.assertRaisesRegex(ValueError, "ByteAverage"):
+            report.load(self.root)
+
     def test_named_baselines_are_compared_and_never_listed_as_candidates(self):
         for suite, base, candidate in (
             ("CoherentLookup", "Gather", "Coherent"),
