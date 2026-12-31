@@ -1193,6 +1193,12 @@ internal sealed class VectorBodyEmitter
             _ = sb.AppendLine($"{indent}VInt __result = {accumulator};");
         }
 
+        // A dead counter can start at zero in all initially inactive lanes.
+        // It decrements at most int.MaxValue times, so it cannot wrap back to
+        // positive. Drop the loop-carried mask dependency in that case.
+        bool scratch = _deadOnExit.Any(e => e is IdentifierNameSyntax name && name.Identifier.Text == counter);
+        if (scratch)
+            _ = sb.AppendLine($"{indent}{counter} = VectorMath.Max({counter}, VInt.Zero);");
         _ = sb.AppendLine($"{indent}VMask {m} = {Mask(whs.Condition)};");
         _ = sb.AppendLine($"{indent}for (int __left = Reduce.Max({counter}); __left > 0; --__left)");
         _ = sb.AppendLine($"{indent}{{");
@@ -1200,7 +1206,8 @@ internal sealed class VectorBodyEmitter
         if (accumulator != null)
             _ = sb.AppendLine($"{indent}    __result = VInt.Select({m}, {accumulator}, __result);");
         _exprMask = m;
-        _ = sb.AppendLine($"{indent}    {m} &= {Mask(whs.Condition)};");
+        string update = scratch ? "=" : "&=";
+        _ = sb.AppendLine($"{indent}    {m} {update} {Mask(whs.Condition)};");
         _ = sb.AppendLine($"{indent}}}");
         if (accumulator != null)
             _ = sb.AppendLine($"{indent}{accumulator} = __result;");

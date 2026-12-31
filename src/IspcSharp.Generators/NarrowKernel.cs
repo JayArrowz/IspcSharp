@@ -68,7 +68,7 @@ internal sealed class NarrowKernel(string index, List<ParamInfo> parameters, Con
             parameters.Any(a => a.Name == id.Identifier.Text &&
                 a.PKind == (kind == Kind.B ? ParamKind.UniformByte : ParamKind.UniformShort)))
         {
-            return $"new {vt}({id})";
+            return plan?.Broadcast(vt, id.Identifier.Text) ?? $"new {vt}({id})";
         }
 
         if (e is LiteralExpressionSyntax { Token.Value: int n } && n >= 0 &&

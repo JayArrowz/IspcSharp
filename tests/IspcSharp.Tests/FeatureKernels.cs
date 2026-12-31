@@ -121,6 +121,24 @@ internal static partial class FeatureKernels
     }
 
     [Spmd]
+    public static void TileLiveCounter(int[] counts, int[] output, int width, int height)
+    {
+        foreach (var (x, y) in Spmd.Range2DCompact(width, height))
+        {
+            int index = (y * width) + x;
+            int remaining = counts[index];
+            int sum = 0;
+            while (remaining > 0)
+            {
+                sum += remaining;
+                remaining--;
+            }
+
+            output[index] = sum + remaining;
+        }
+    }
+
+    [Spmd]
     public static void TileDoubleDecrement(int[] counts, int[] output, int width, int height)
     {
         foreach (var (x, y) in Spmd.Range2DCompact(width, height))

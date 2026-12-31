@@ -330,13 +330,9 @@ public static class VectorMath
         // Fold to [-π/2, π/2] for polynomial accuracy.
         //   sin(r) = sin(π - r)   for r in [π/2, π]
         //   sin(r) = sin(-π - r)  for r in [-π, -π/2]
-        var pi = new VFloat(Pi);
-        var halfPi = new VFloat(Pi * 0.5f);
-        var foldHigh = r > halfPi;
-        var foldLow = r < -halfPi;
-        var needsFold = foldHigh | foldLow;
-        var folded = VFloat.Select(foldHigh, pi - r, -pi - r);
-        r = VFloat.Select(needsFold, folded, r);
+        // Copy the sign bit so both halves use one comparison and one subtraction.
+        var signedPi = new VFloat(new Vector<float>(Pi) | (r.V & new Vector<float>(-0.0f)));
+        r = VFloat.Select(Abs(r) > new VFloat(Pi * 0.5f), signedPi - r, r);
 
         var r2 = r * r;
         var p = new VFloat(2.6019031e-6f);       // ~ +x⁹/9!

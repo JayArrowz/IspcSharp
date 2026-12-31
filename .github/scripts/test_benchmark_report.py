@@ -120,6 +120,18 @@ class BenchmarkReportTests(unittest.TestCase):
             self.assertIn(f"| **{operation}Scalar** | Categories={operation}", text)
             self.assertNotIn(f"`{operation}Scalar`", text)
 
+    def test_single_category_recheck_uses_header_category(self):
+        path = self.runner / "IspcSharp.Benchmarks.LaneFeatureBench-report-github.md"
+        path.write_text("LaunchCount=1  WarmupCount=3  Categories=Shuffle  \n\n"
+                        "| Method | Mean | Error | StdDev |\n|---|---|---|---|\n"
+                        "| ShuffleScalar | 3.1 us | 0.1 us | 0.1 us |\n"
+                        "| ShuffleSimd | 5.2 us | 0.1 us | 0.1 us |\n")
+        runner = report.Runner("recheck")
+        report.parse_report(path, runner)
+        key = ("LaneFeature", (("Categories", "Shuffle"),))
+        self.assertEqual(set(runner.results[key]), {"ShuffleScalar", "ShuffleSimd"})
+        self.assertEqual(report.baseline(key), "ShuffleScalar")
+
     def test_lane_features_reject_incomplete_and_mislabelled_baselines(self):
         path = self.runner / "LaneFeatureBench-report-github.md"
         for rows in ("| ArgMinMaxScalar | ArgMinMax | 4 us |\n",

@@ -253,7 +253,7 @@ public class WideDispatchTests
     [InlineData(1)]
     [InlineData(17)]
     [InlineData(1024)]
-    public void OffsetExtremaPreserveEdgesAndGuardBothReads(int distance)
+    public void OffsetMinPreservesEdgesAndMatchesScalar(int distance)
     {
         const int start = 3, end = 65542;
         int[] input = [.. Enumerable.Range(0, end + distance).Select(i => unchecked(i * 837981))];
@@ -263,15 +263,6 @@ public class WideDispatchTests
         WideKernels.OffsetMin_ParallelSimd(input, parallel, distance, start, end, 128);
         Assert.Equal(expected, actual);
         Assert.Equal(expected, parallel);
-
-        int stop = SimdDispatch.OffsetExtremum(input, actual, distance, start, end, true);
-        Assert.InRange(stop, end - VInt.LaneCount + 1, end);
-        for (int i = start; i < stop; i++)
-            Assert.Equal(Math.Max(input[i], input[i + distance]), actual[i]);
-        Assert.Equal(start, SimdDispatch.OffsetExtremum(input, input, distance, start, end, true));
-        Assert.Equal(start, SimdDispatch.OffsetExtremum(input, actual, -1, start, end, false));
-        Assert.Equal(start, SimdDispatch.OffsetExtremum(input, actual, int.MaxValue, start, end, false));
-        Assert.Equal(start, SimdDispatch.OffsetExtremum(input, actual, distance + 1, start, end, false));
     }
 
     [Fact]

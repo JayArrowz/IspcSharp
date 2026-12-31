@@ -67,6 +67,28 @@ public class FeatureTests
     }
 
     [Fact]
+    public void TrigFoldingPreservesBothSignsAcrossQuadrantBoundaries()
+    {
+        float[] angles = [0f, -0f, MathF.BitDecrement(MathF.PI / 2), MathF.PI / 2,
+            MathF.BitIncrement(MathF.PI / 2), MathF.PI, 1.75f, 2.5f];
+        var input = new float[VFloat.LaneCount];
+        for (int i = 0; i < angles.Length * 2; i += input.Length)
+        {
+            for (int j = 0; j < input.Length; j++)
+                input[j] = angles[((i + j) / 2) % angles.Length] * (j % 2 == 0 ? 1 : -1);
+            var x = VFloat.Load(input, 0);
+            var sin = VectorMath.Sin(x);
+            var product = VectorMath.SinCosProduct(x);
+            for (int j = 0; j < input.Length; j++)
+            {
+                float expected = MathF.Sin(input[j]);
+                Assert.InRange(MathF.Abs(sin.GetLane(j) - expected), 0f, 0.000004f);
+                Assert.InRange(MathF.Abs(product.GetLane(j) - (expected * MathF.Cos(input[j]))), 0f, 0.000004f);
+            }
+        }
+    }
+
+    [Fact]
     public void ReducedTrigProductMatchesScalar()
     {
         foreach (float x in new[] { -100000f, -MathF.PI, -0.5f, 0f, 1f, MathF.PI / 2, 2 * MathF.PI, 12345f })
@@ -379,6 +401,14 @@ public class FeatureTests
         Assert.Equal(expected, actual);
         Array.Clear(actual);
         FeatureKernels.TileCountdown_ParallelSimd(counts, actual, width, height, 1);
+        Assert.Equal(expected, actual);
+
+        // A live counter must preserve even the original negative values.
+        FeatureKernels.TileLiveCounter(counts, expected, width, height);
+        FeatureKernels.TileLiveCounter_Simd(counts, actual, width, height);
+        Assert.Equal(expected, actual);
+        Array.Clear(actual);
+        FeatureKernels.TileLiveCounter_ParallelSimd(counts, actual, width, height, 1);
         Assert.Equal(expected, actual);
 
         // An extra counter write invalidates the one-step bound.

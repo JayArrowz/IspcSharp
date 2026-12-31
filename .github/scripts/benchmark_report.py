@@ -169,6 +169,13 @@ def parse_report(path: Path, runner: Runner) -> None:
     sd_i = header.index("StdDev") if "StdDev" in header else None
     # Columns between Method and Mean are the [Params] — except the job-description ones.
     param_cols = [(i, n) for i, n in enumerate(header[1:mean_i], start=1) if n not in JOB_COLUMNS]
+    # In single-category LaneFeature rechecks, BenchmarkDotNet moves the
+    # category from the table to the common job settings above it.
+    common = ()
+    if bench == "LaneFeature" and "Categories" not in header:
+        category = re.search(r"\bCategories=(\w+)\b", "\n".join(lines[:start]))
+        if category:
+            common = (("Categories", category.group(1)),)
     iter_i = header.index("IterationCount") if "IterationCount" in header[:mean_i] else None
 
     job_cols = [i for i, name in enumerate(header[:mean_i]) if name in JOB_COLUMNS]
@@ -184,7 +191,7 @@ def parse_report(path: Path, runner: Runner) -> None:
             raise ValueError(f"Missing time for {cells[0]} in {path}")
         sd = parse_time(cells[sd_i]) if sd_i is not None and sd_i < len(cells) else None
         error = parse_time(cells[error_i]) if error_i is not None and error_i < len(cells) else None
-        params = tuple((n, cells[i]) for i, n in param_cols)
+        params = common + tuple((n, cells[i]) for i, n in param_cols)
         # The same benchmark measured by two jobs: keep the one with more iterations
         # ("Default" is BenchmarkDotNet's adaptive count, more than any short job).
         rank = 0.0

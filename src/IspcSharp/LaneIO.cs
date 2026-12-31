@@ -49,30 +49,6 @@ internal static class LaneIO
         }
     }
 
-    // Long shuffles and rotations use the same offset for both arrays. A
-    // signed check lets the AVX2 JIT reuse the sign test across the accesses.
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool LongArrayFits(int length, int offset)
-        => SimdDispatch.Avx2Gang()
-            ? offset >= 0 && offset <= length - Vector<long>.Count
-            : Fits<long>(length, offset);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector<long> Load(long[] source, int offset)
-    {
-        if (!LongArrayFits(source.Length, offset))
-            ThrowGangOutOfRange();
-        return Vector.LoadUnsafe(ref MemoryMarshal.GetArrayDataReference(source), (uint)offset);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void Store(Vector<long> value, long[] destination, int offset)
-    {
-        if (!LongArrayFits(destination.Length, offset))
-            ThrowGangOutOfRange();
-        value.StoreUnsafe(ref MemoryMarshal.GetArrayDataReference(destination), (uint)offset);
-    }
-
     /// <summary>
     /// Array flavour of <see cref="Load{T}(ReadOnlySpan{T}, int)"/>: a kernel that was handed an
     /// array reads its length and data directly, instead of building a span (null test, pointer,

@@ -51,7 +51,7 @@ printf '%s\n' "$previous" "$(git rev-parse HEAD)" > "$results/revisions.txt"
 # Keep diagnostics separate from the timing processes. Each revision gets a
 # fresh JIT with the job's ISA settings and the same tiering policy as above.
 dump_jit() {
-    DOTNET_TieredCompilation=0 DOTNET_JitDisasm='*_Simd *WideProducts* *_ParallelSimd* LaneShiftSimd RotateSimd ShuffleSimd TopKSimd Pack64Auto WidenSimd NarrowSimd MaskWalk SimdVByte SimdVShort Full64Simd Pack32Simd ArgMinMaxSimd Separate Plain TopK Pack PackGreaterThan SumBytes LookupIndependent PackedStoreActive' \
+    DOTNET_TieredCompilation=0 DOTNET_JitDisasm='*_Simd *WideProducts* *_ParallelSimd* LaneShiftSimd RotateSimd ShuffleSimd TopKSimd Pack64Auto WidenSimd NarrowSimd MaskWalk SimdVByte SimdVShort Full64Simd Pack32Simd ArgMinMaxSimd Separate Plain TopK Pack PackGreaterThan SumBytes Lookup LookupIndependent PackedStoreActive AnyGuards *__TryRows PackDense WalkSparse' \
         dotnet "$artifacts/jit/JitDump.dll" "$1/bin/Release/net10.0/IspcSharp.Benchmarks.dll" > "$2"
     grep -q 'Assembly listing for method .*:IntMix_Simd(' "$2"
 }

@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
@@ -20,11 +21,8 @@ public static partial class Lanes
             var halves = Avx2.Shuffle(indices.V.AsVector256().AsInt32(), 0xA0);
             var offsets = Avx2.Add(halves, halves) | Vector256.Create(0x100000000L).AsInt32();
             var selected = Avx2.PermuteVar8x32(value.V.AsVector256().AsInt32(), offsets);
-            // Only 0..3 have all upper 62 bits clear. A logical shift also
-            // rejects negative indices without an unsigned comparison.
-            var high = Avx2.ShiftRightLogical(indices.V.AsVector256(), 2);
-            var valid = Avx2.CompareEqual(high, Vector256<long>.Zero);
-            return new((selected.AsInt64() & valid).AsVector());
+            var valid = Vector.LessThan(Vector.AsVectorUInt64(indices.V), new Vector<ulong>(4));
+            return new(selected.AsInt64().AsVector() & Vector.AsVectorInt64(valid));
         }
 
         if (VLong.LaneCount == 4)

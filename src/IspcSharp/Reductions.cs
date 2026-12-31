@@ -309,7 +309,7 @@ public static partial class Reduce
         long sum = 0;
         ref byte start = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source);
         // A span has no gang width. Use the remaining full 256-bit block before the tail.
-        if (SimdDispatch.CanUseAvx512BW() && source.Length >= 64)
+        if (SimdDispatch.UseWideByteSum() && source.Length >= 64)
         {
             var acc = Vector512<ulong>.Zero;
             var second = Vector512<ulong>.Zero;
@@ -337,21 +337,11 @@ public static partial class Reduce
             if (i == source.Length)
                 return sum;
             var acc = Vector256<ulong>.Zero;
-            var second = Vector256<ulong>.Zero;
-            for (; i <= source.Length - 64; i += 64)
+            // Keep the tight single-accumulator VPSADBW loop on Xeon.
+            for (; i <= source.Length - 32; i += 32)
             {
                 acc += Avx2.SumAbsoluteDifferences(
                     Vector256.LoadUnsafe(ref start, (uint)i), Vector256<byte>.Zero).AsUInt64();
-                second += Avx2.SumAbsoluteDifferences(
-                    Vector256.LoadUnsafe(ref start, (uint)i + 32u), Vector256<byte>.Zero).AsUInt64();
-            }
-
-            acc += second;
-            if (i <= source.Length - 32)
-            {
-                acc += Avx2.SumAbsoluteDifferences(
-                    Vector256.LoadUnsafe(ref start, (uint)i), Vector256<byte>.Zero).AsUInt64();
-                i += 32;
             }
 
             sum += (long)Vector256.Sum(acc);
@@ -365,7 +355,7 @@ public static partial class Reduce
                     Vector128.LoadUnsafe(ref start, (uint)i), Vector128<byte>.Zero).AsUInt64();
             }
 
-            sum = (long)Vector128.Sum(acc);
+            sum += (long)Vector128.Sum(acc);
         }
         else if (SimdDispatch.HasAdvSimdArm64())
         {

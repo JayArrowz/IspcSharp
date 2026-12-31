@@ -261,14 +261,14 @@ public static partial class Memory
                 return Compress512(src, target, threshold, i, end, dst);
 #endif
             int batch = 64;
-            int block = wide ? 16 : 8;
-            while (i <= end - block)
+            int last = end - (wide ? 16 : 8);
+            while (i <= last)
             {
                 // Recheck after each dense batch. A single burst shouldn't
                 // force the rest of a sparse input through masked stores.
                 int probe = i;
                 (i, dst) = WalkSparse(src, target, threshold, i, end, dst);
-                if (i > end - block)
+                if (i > last)
                     break;
                 if (probe != i)
                     batch = 64;

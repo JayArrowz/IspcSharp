@@ -1,9 +1,7 @@
 global using IspcSharp.CompilerServices;
-using System;
 using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.Wasm;
@@ -17,42 +15,6 @@ namespace IspcSharp.CompilerServices;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static partial class SimdDispatch
 {
-    /// <summary>Compare each integer with a later element of the same input.
-    /// Return the first unprocessed index. The generated loop handles aliases and tails.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int OffsetExtremum(ReadOnlySpan<int> input, Span<int> output, int distance,
-        int start, int end, bool maximum)
-    {
-        if (start < 0 || end <= start || end > input.Length || end > output.Length ||
-            (uint)distance > (uint)(input.Length - end) || input.Overlaps(output))
-        {
-            return start;
-        }
-
-        ref int a = ref MemoryMarshal.GetReference(input);
-        ref int b = ref Unsafe.Add(ref a, distance);
-        ref int dst = ref MemoryMarshal.GetReference(output);
-        int i = start;
-        if (UseWideStreams())
-        {
-            for (; i <= end - Vector512<int>.Count; i += Vector512<int>.Count)
-            {
-                var x = Vector512.LoadUnsafe(ref a, (uint)i);
-                var y = Vector512.LoadUnsafe(ref b, (uint)i);
-                (maximum ? Vector512.Max(x, y) : Vector512.Min(x, y)).StoreUnsafe(ref dst, (uint)i);
-            }
-        }
-
-        for (; i <= end - Vector<int>.Count; i += Vector<int>.Count)
-        {
-            var x = Vector.LoadUnsafe(ref a, (uint)i);
-            var y = Vector.LoadUnsafe(ref b, (uint)i);
-            (maximum ? Vector.Max(x, y) : Vector.Min(x, y)).StoreUnsafe(ref dst, (uint)i);
-        }
-
-        return i;
-    }
-
     /// <summary>Can the loop combine complete gangs into a 512-bit block?</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanWiden512<T>(int lanes) where T : unmanaged
@@ -87,6 +49,10 @@ public static partial class SimdDispatch
     /// <summary>Generated radix expansion can unpack eight digits with SSE2.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanExpandDigits() => HasSse2();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool UseWideByteSum()
+        => CanUseAvx512BW() && (!CanUseAvx2() || !ProcessorPolicy.Settings.Prefer256BitByteSum);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool UseWideStreams() => Vector512.IsHardwareAccelerated && !ProcessorPolicy.Settings.Prefer256BitStreams;
@@ -413,7 +379,7 @@ public static partial class SimdDispatch
         // Cache cost hints once. All instruction dispatch still checks
         // the runtime's ISA support, including when features are disabled.
         internal readonly record struct Hints(int Samples, int MixedPer64, bool Prefer256BitStreams = false,
-            bool SparseWalk = false, bool Prefer256BitProducts = false);
+            bool SparseWalk = false, bool Prefer256BitProducts = false, bool Prefer256BitByteSum = false);
 
         internal static readonly Hints Settings = Select();
 
@@ -431,8 +397,9 @@ public static partial class SimdDispatch
                 ecx == 0x6c65746e && (X86Base.CpuId(7, 0).Ebx & (1 << 16)) != 0)
             {
                 // The Xeon multiply chains are faster at 256 bits, even
-                // though compression and byte arithmetic benefit from 512.
-                return new(32, 0, Prefer256BitProducts: true);
+                // though compression and saturating byte arithmetic benefit
+                // from 512. The SAD reduction also ran faster with YMM.
+                return new(32, 0, Prefer256BitProducts: true, Prefer256BitByteSum: true);
             }
 
             // Zen 3 reaches break-even near 90% sharing. Use the family

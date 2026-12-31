@@ -27,10 +27,11 @@ foreach (var type in assembly.GetTypes())
         if (method.IsAbstract || method.ContainsGenericParameters)
             continue;
         if (method.Name.EndsWith("_Simd", StringComparison.Ordinal) ||
+            method.Name.EndsWith("__TryRows", StringComparison.Ordinal) ||
             (method.Name.Contains("_ParallelSimd>", StringComparison.Ordinal) && !method.Name.Contains("__WideProducts", StringComparison.Ordinal)) ||
             method.Name is "TopKSimd" or "Pack64Auto" or "WidenSimd" or "NarrowSimd" or "MaskWalk" or "SimdVByte" or
                 "LaneShiftSimd" or "RotateSimd" or "ShuffleSimd" or "SimdVShort" or "Full64Simd" or "Pack32Simd" or
-                "ArgMinMaxSimd" or "Separate" or "Plain" ||
+                "ArgMinMaxSimd" or "Separate" or "Plain" or "AnyGuards" ||
             (Vector512.IsHardwareAccelerated && method.Name.Contains("__WideProducts512", StringComparison.Ordinal)) ||
             (Vector256.IsHardwareAccelerated && method.Name.Contains("__WideProducts256", StringComparison.Ordinal)))
         {
@@ -46,7 +47,10 @@ foreach (var (typeName, methodName) in new[]
 {
     ("IspcSharp.Reduce", "TopK"),
     ("IspcSharp.Reduce", "SumBytes"),
+    ("IspcSharp.Memory", "Lookup"),
     ("IspcSharp.Memory", "LookupIndependent"),
+    ("IspcSharp.Memory", "PackDense"),
+    ("IspcSharp.Memory", "WalkSparse"),
     ("IspcSharp.Memory", "PackedStoreActive"),
     ("IspcSharp.BitPacking", "Pack"),
     ("IspcSharp.Memory", "PackGreaterThan")
