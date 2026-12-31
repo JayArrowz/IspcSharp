@@ -229,6 +229,16 @@ public readonly struct VLong : IEquatable<VLong>
         if (SimdDispatch.AdvSimdArm64Gang())
             return new(AdvSimd.ShiftArithmetic(value.V.AsVector128(), -(counts & 63).V.AsVector128()).AsVector());
 
+        // AVX2 has no VPSRAVQ. Keep the sign mask and the logical shift
+        // in the same vector expression, without another shift dispatch.
+        if (SimdDispatch.Avx2Gang())
+        {
+            var x = value.V.AsVector256();
+            var negative = Avx2.CompareGreaterThan(Vector256<long>.Zero, x);
+            var n = counts.V.AsVector256().AsUInt64() & Vector256.Create(63UL);
+            return new((Avx2.ShiftRightLogicalVariable(x ^ negative, n) ^ negative).AsVector());
+        }
+
         // Negative values become positive before the logical shift. Complement
         // them again afterwards to restore the replicated sign bits.
         var sign = new VLong(Vector.LessThan(value.V, Vector<long>.Zero));

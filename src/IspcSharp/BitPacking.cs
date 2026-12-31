@@ -41,13 +41,17 @@ public static class BitPacking
     public static int Pack(ReadOnlySpan<ulong> values, ReadOnlySpan<byte> widths, Span<byte> destination,
         BitOrder order = BitOrder.MostSignificantFirst, bool useSimd = true)
     {
-        Validate(values, widths, destination, order, 64);
+        // The all-64 test proves the widths valid. Avoid a second pass
+        // over the widths for the copy and byte-swap paths.
+        bool full = useSimd && SimdDispatch.AcceleratesVector() && values.Length >= VInt.LaneCount &&
+            !widths.ContainsAnyExcept((byte)64);
+        Validate(values, widths, destination, order, 64, full);
         var writer = new Writer(destination, order);
         int i = 0;
         if (useSimd && SimdDispatch.AcceleratesVector() && values.Length >= VInt.LaneCount)
         {
             // Full-width streams only need a copy or a vector byte swap.
-            if (!widths.ContainsAnyExcept((byte)64))
+            if (full)
             {
                 var words = MemoryMarshal.Cast<byte, ulong>(destination);
                 if (BitConverter.IsLittleEndian == (order == BitOrder.LeastSignificantFirst))
@@ -76,13 +80,13 @@ public static class BitPacking
     }
 
     private static void Validate<T>(ReadOnlySpan<T> values, ReadOnlySpan<byte> widths,
-        Span<byte> destination, BitOrder order, byte limit) where T : unmanaged
+        Span<byte> destination, BitOrder order, byte limit, bool widthsValidated = false) where T : unmanaged
     {
         if ((uint)order > 1)
             throw new ArgumentOutOfRangeException(nameof(order));
         if (values.Length != widths.Length)
             throw new ArgumentException("Expected one width per value.", nameof(widths));
-        if (widths.ContainsAnyExceptInRange((byte)0, limit))
+        if (!widthsValidated && widths.ContainsAnyExceptInRange((byte)0, limit))
             throw new ArgumentOutOfRangeException(nameof(widths));
         if (widths.Overlaps(destination) || MemoryMarshal.AsBytes(values).Overlaps(destination))
             throw new ArgumentException("Input and output overlap.", nameof(destination));

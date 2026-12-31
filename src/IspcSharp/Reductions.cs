@@ -343,9 +343,37 @@ public static partial class Reduce
 
             sum = (long)Vector128.Sum(acc);
         }
+        else if (SimdDispatch.HasAdvSimdArm64())
+        {
+            // UADALP accumulates byte pairs without moving each vector sum
+            // to a scalar register. At most 128 * 2 * 255 fits in a ushort.
+            while (i <= source.Length - 64)
+            {
+                int blocks = Math.Min(128, (source.Length - i) / 64);
+                int end = i + (blocks * 64);
+                var a = Vector128<ushort>.Zero;
+                var b = Vector128<ushort>.Zero;
+                var c = Vector128<ushort>.Zero;
+                var d = Vector128<ushort>.Zero;
+                do
+                {
+                    a = AdvSimd.AddPairwiseWideningAndAdd(a, Vector128.LoadUnsafe(ref start, (uint)i));
+                    b = AdvSimd.AddPairwiseWideningAndAdd(b, Vector128.LoadUnsafe(ref start, (uint)(i + 16)));
+                    c = AdvSimd.AddPairwiseWideningAndAdd(c, Vector128.LoadUnsafe(ref start, (uint)(i + 32)));
+                    d = AdvSimd.AddPairwiseWideningAndAdd(d, Vector128.LoadUnsafe(ref start, (uint)(i + 48)));
+                    i += 64;
+                } while (i < end);
+
+                var ab = AdvSimd.AddPairwiseWideningAndAdd(AdvSimd.AddPairwiseWidening(a), b);
+                var cd = AdvSimd.AddPairwiseWideningAndAdd(AdvSimd.AddPairwiseWidening(c), d);
+                sum += AdvSimd.Arm64.AddAcross(ab + cd).ToScalar();
+            }
+
+            for (; i <= source.Length - 16; i += 16)
+                sum += AdvSimd.Arm64.AddAcrossWidening(Vector128.LoadUnsafe(ref start, (uint)i)).ToScalar();
+        }
         else
         {
-            // Includes ARM64's single-instruction widening horizontal add.
             for (; i <= source.Length - VByte.LaneCount; i += VByte.LaneCount)
                 sum += Add(VByte.Load(source, i));
         }
@@ -365,10 +393,15 @@ public static partial class Reduce
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Add(VByte v)
     {
-#if NET8_0_OR_GREATER
         if (SimdDispatch.AdvSimdArm64Gang())
-            return System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.AddAcrossWidening(Vector128.AsVector128(v.V)).ToScalar();
+            return AdvSimd.Arm64.AddAcrossWidening(v.V.AsVector128()).ToScalar();
 
+        return AddBytes(v);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int AddBytes(VByte v)
+    {
         if (SimdDispatch.Avx512BWGang())
         {
             var sad = System.Runtime.Intrinsics.X86.Avx512BW.SumAbsoluteDifferences(
@@ -389,7 +422,7 @@ public static partial class Reduce
                 Vector128.AsVector128(v.V), Vector128<byte>.Zero);
             return (int)Vector128.Sum(sad.AsUInt64());
         }
-#endif
+
         int sum = 0;
         for (int l = 0; l < VByte.LaneCount; l++)
             sum += v.V[l];

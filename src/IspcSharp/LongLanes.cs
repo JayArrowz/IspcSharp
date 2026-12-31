@@ -15,22 +15,11 @@ public static partial class Lanes
             return new(Vector512.Shuffle(value.V.AsVector512(), indices.V.AsVector512()).AsVector());
         if (SimdDispatch.Avx2Gang())
         {
-            // Keep index preparation and bounds testing separate from the
-            // permutation so the JIT can hoist them out of repeated shuffles.
-            // Each index selects two adjacent 32-bit halves. Check the full
-            // 64-bit indices since VPERMD uses only the low three bits.
-            var keys = indices.V.AsVector256().AsInt32();
-#if NET10_0_OR_GREATER
-            var halves = Vector256.Shuffle(keys, Vector256.Create(0, 0, 2, 2, 4, 4, 6, 6));
-#else
-            var halves = Avx2.Shuffle(keys, 0xA0);
-#endif
-            var offsets = (halves + halves) | Vector256.Create(0x100000000L).AsInt32();
-#if NET10_0_OR_GREATER
-            var selected = Vector256.ShuffleNative(value.V.AsVector256().AsInt32(), offsets);
-#else
+            // VPERMD selects 32-bit halves. Duplicate each low index, then
+            // select both halves in order. Reject invalid full-width indices.
+            var halves = Avx2.Shuffle(indices.V.AsVector256().AsInt32(), 0xA0);
+            var offsets = Avx2.Add(halves, halves) | Vector256.Create(0x100000000L).AsInt32();
             var selected = Avx2.PermuteVar8x32(value.V.AsVector256().AsInt32(), offsets);
-#endif
             var valid = Vector.LessThan(Vector.AsVectorUInt64(indices.V), new Vector<ulong>(4));
             return new(selected.AsInt64().AsVector() & Vector.AsVectorInt64(valid));
         }
@@ -46,14 +35,14 @@ public static partial class Lanes
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VLong Rotate(VLong value, int offset)
     {
-        if (VLong.LaneCount == 4)
+        if (SimdDispatch.Avx2Gang())
         {
             var v = value.V.AsVector256();
             return (offset & 3) switch
             {
-                1 => new(Vector256.Shuffle(v, Vector256.Create(1L, 2, 3, 0)).AsVector()),
-                2 => new(Vector256.Shuffle(v, Vector256.Create(2L, 3, 0, 1)).AsVector()),
-                3 => new(Vector256.Shuffle(v, Vector256.Create(3L, 0, 1, 2)).AsVector()),
+                1 => new(Avx2.Permute4x64(v, 0x39).AsVector()),
+                2 => new(Avx2.Permute4x64(v, 0x4e).AsVector()),
+                3 => new(Avx2.Permute4x64(v, 0x93).AsVector()),
                 _ => value,
             };
         }

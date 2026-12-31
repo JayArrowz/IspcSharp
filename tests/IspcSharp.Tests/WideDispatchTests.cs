@@ -10,6 +10,20 @@ namespace IspcSharp.Tests;
 internal static partial class WideKernels
 {
     [Spmd]
+    public static void ProductChain(uint[] input, uint[] output, int start, int end)
+    {
+        foreach (int i in Spmd.Range(start, end))
+        {
+            uint x = input[i];
+            x ^= x >> 13;
+            x *= 1234567u;
+            x ^= x >> 11;
+            x *= 7654321u;
+            output[i] = x ^ (x >> 16);
+        }
+    }
+
+    [Spmd]
     public static void Mix(ReadOnlySpan<int> input, Span<int> output, int start, int end)
     {
         foreach (int i in Spmd.Range(start, end))
@@ -83,6 +97,19 @@ public class WideDispatchTests
         Assert.Contains("Memory.AddBlocks", Kernel("Sum"));
         Assert.DoesNotContain("CanWiden", Kernel("Sum"));
         Assert.DoesNotContain("CanWiden", Kernel("Fold"));
+    }
+
+    [Fact]
+    public void ProductChainsKeepOffsetsAndTailsInPlace()
+    {
+        uint[] input = [.. Enumerable.Range(0, 263).Select(i => (uint)i * 0xf13767u)];
+        foreach (int length in new[] { 0, 7, 15, 31, 32, 33, 63, 64, 65, 79, 80, 129, 257 })
+        {
+            uint[] expected = [.. input], actual = [.. input];
+            WideKernels.ProductChain(input, expected, 3, 3 + length);
+            WideKernels.ProductChain_Simd(actual, actual, 3, 3 + length);
+            Assert.Equal(expected, actual);
+        }
     }
 
     [Fact]

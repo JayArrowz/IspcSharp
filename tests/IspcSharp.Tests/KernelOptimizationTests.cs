@@ -120,6 +120,24 @@ internal static partial class OptimizedKernels
 
 public class KernelOptimizationTests
 {
+    [Theory]
+    [InlineData(15)]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(8191)]
+    [InlineData(8192)]
+    [InlineData(8193)]
+    [InlineData(16447)]
+    public void ByteSumsWidenBeforeOverflow(int length)
+    {
+        byte[] bytes = new byte[length + 2];
+        Array.Fill(bytes, byte.MaxValue, 1, length);
+        Assert.Equal(255L * length, Reduce.SumBytes(bytes.AsSpan(1, length)));
+        for (int i = 1; i <= length; i++)
+            bytes[i] = (byte)(i * 31);
+        Assert.Equal(bytes.Sum(b => (long)b), Reduce.SumBytes(bytes.AsSpan(1, length)));
+    }
+
     [Fact]
     public void SkippedLanes_DoNotDivideOrGather()
     {

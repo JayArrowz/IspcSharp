@@ -120,9 +120,8 @@ public static partial class Memory
         nuint width = (uint)w;
         do
         {
-            StoreFour<TOp>(ref x, ref y, ref dst, scale);
-            StoreFour<TOp>(ref Unsafe.Add(ref x, 4 * width), ref Unsafe.Add(ref y, 4 * width),
-                ref Unsafe.Add(ref dst, 4 * width), scale);
+            StoreFour<TOp>(ref x, ref y, ref dst, scale, 0);
+            StoreFour<TOp>(ref x, ref y, ref dst, scale, 4 * width);
             x = ref Unsafe.Add(ref x, 8 * width);
             y = ref Unsafe.Add(ref y, 8 * width);
             dst = ref Unsafe.Add(ref dst, 8 * width);
@@ -133,18 +132,18 @@ public static partial class Memory
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void StoreFour<TOp>(ref float x, ref float y, ref float dst, Vector<float> gain)
+    private static void StoreFour<TOp>(ref float x, ref float y, ref float dst, Vector<float> gain, nuint offset)
         where TOp : struct, IFloatOperation
     {
         nuint w = (uint)Vector<float>.Count;
-        var v0 = TOp.Apply(Vector.LoadUnsafe(ref x), gain, Vector.LoadUnsafe(ref y));
-        var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, w), gain, Vector.LoadUnsafe(ref y, w));
-        var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, 2 * w), gain, Vector.LoadUnsafe(ref y, 2 * w));
-        var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, 3 * w), gain, Vector.LoadUnsafe(ref y, 3 * w));
-        v0.StoreUnsafe(ref dst);
-        v1.StoreUnsafe(ref dst, w);
-        v2.StoreUnsafe(ref dst, 2 * w);
-        v3.StoreUnsafe(ref dst, 3 * w);
+        var v0 = TOp.Apply(Vector.LoadUnsafe(ref x, offset), gain, Vector.LoadUnsafe(ref y, offset));
+        var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + w), gain, Vector.LoadUnsafe(ref y, offset + w));
+        var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + (2 * w)), gain, Vector.LoadUnsafe(ref y, offset + (2 * w)));
+        var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + (3 * w)), gain, Vector.LoadUnsafe(ref y, offset + (3 * w)));
+        v0.StoreUnsafe(ref dst, offset);
+        v1.StoreUnsafe(ref dst, offset + w);
+        v2.StoreUnsafe(ref dst, offset + (2 * w));
+        v3.StoreUnsafe(ref dst, offset + (3 * w));
     }
 
     /// <summary>Add large disjoint float streams and return the first unprocessed index.</summary>

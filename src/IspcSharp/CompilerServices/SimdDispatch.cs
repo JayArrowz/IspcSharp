@@ -312,6 +312,12 @@ public static partial class SimdDispatch
             return (left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector();
         }
 
+        return ShiftNarrowUInt64(value, counts, left);
+    }
+
+    // Keep the 128-bit and software cases out of the AVX2 inlining budget.
+    private static Vector<ulong> ShiftNarrowUInt64(Vector<ulong> value, Vector<ulong> counts, bool left)
+    {
         if (Vector<ulong>.Count == 2)
         {
             var x = value.AsVector128();
@@ -322,8 +328,18 @@ public static partial class SimdDispatch
                 return (left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector();
         }
 
-        return UnsignedLanes.ShiftPortable(value, amount, left);
+        return UnsignedLanes.ShiftPortable(value, counts, left);
     }
+
+    // The fixed 64-byte tile dot pays for a horizontal reduction for every
+    // output. Keep the AVX2 path on AVX-512BW machines without signed VNNI.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool UseAvx2Tile()
+#if NET10_0_OR_GREATER
+        => Avx2.IsSupported && !AvxVnniInt8.IsSupported;
+#else
+        => Avx2.IsSupported;
+#endif
 
     internal static class ProcessorPolicy
     {

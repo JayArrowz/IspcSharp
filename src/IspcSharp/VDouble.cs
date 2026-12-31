@@ -1,11 +1,9 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-#if !NET9_0_OR_GREATER
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
-#endif
 
 namespace IspcSharp;
 
@@ -198,12 +196,6 @@ public readonly struct VDouble : IEquatable<VDouble>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VDouble MulAdd(VDouble a, VDouble b, VDouble c)
-#if NET9_0_OR_GREATER
-        // On ARM64 even the software MultiplyAddEstimate can fuse the scalar lanes.
-        => SimdDispatch.AcceleratesVector()
-            ? new(Vector.MultiplyAddEstimate(a.V, b.V, c.V))
-            : (a * b) + c;
-#else
     {
         if (SimdDispatch.Avx512FGang())
             return new(Avx512F.FusedMultiplyAdd(a.V.AsVector512(), b.V.AsVector512(), c.V.AsVector512()).AsVector());
@@ -215,7 +207,6 @@ public readonly struct VDouble : IEquatable<VDouble>
             return new(AdvSimd.Arm64.FusedMultiplyAdd(c.V.AsVector128(), a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return (a * b) + c;
     }
-#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VDouble Sqrt(VDouble x) => new(Vector.SquareRoot(x.V));

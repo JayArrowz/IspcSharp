@@ -27,6 +27,29 @@ public static class PackedMath
         => Avx2.ConvertToVector256Int16(Vector128.LoadUnsafe(ref source, (nuint)i));
 #endif
 
+    // MatrixTile has validated both 16x64 inputs and the disjoint output.
+    // Hoist the four signed extensions of the left row out of the column loop.
+    internal static void MultiplyTileAvx2(ReadOnlySpan<sbyte> left, ReadOnlySpan<sbyte> right, Span<int> output)
+    {
+        ref sbyte a = ref MemoryMarshal.GetReference(left);
+        ref sbyte b = ref MemoryMarshal.GetReference(right);
+        for (int row = 0; row < 16; row++)
+        {
+            var x0 = Widen(ref a, row * 64);
+            var x1 = Widen(ref a, (row * 64) + 16);
+            var x2 = Widen(ref a, (row * 64) + 32);
+            var x3 = Widen(ref a, (row * 64) + 48);
+            for (int col = 0; col < 16; col++)
+            {
+                var p0 = Avx2.MultiplyAddAdjacent(x0, Widen(ref b, col * 64));
+                var p1 = Avx2.MultiplyAddAdjacent(x1, Widen(ref b, (col * 64) + 16));
+                var p2 = Avx2.MultiplyAddAdjacent(x2, Widen(ref b, (col * 64) + 32));
+                var p3 = Avx2.MultiplyAddAdjacent(x3, Widen(ref b, (col * 64) + 48));
+                output[(row * 16) + col] = Vector256.Sum(p0 + p1 + (p2 + p3));
+            }
+        }
+    }
+
     // Both byte forms need exact signed 32-bit accumulation. The byte form of
     // MultiplyAddAdjacent saturates, so widen 32 elements before multiplying.
     private static int DotBytes512<T>(ref T a, ref sbyte b, int length) where T : unmanaged

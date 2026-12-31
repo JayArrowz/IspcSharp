@@ -9,6 +9,13 @@ namespace IspcSharp.Tests;
 internal static partial class PackingKernels
 {
     [Spmd]
+    public static void SignedShifts(long[] values, long[] counts, long[] result, int n)
+    {
+        foreach (int i in Spmd.Range(n))
+            result[i] = (values[i] << (int)counts[i]) ^ (values[i] >> (int)counts[i]);
+    }
+
+    [Spmd]
     public static void LongShift(long[] a, long[] counts, long[] result, int n)
     {
         foreach (int i in Spmd.Range(n))
@@ -35,6 +42,11 @@ public class PackingTests
         var a = Enumerable.Range(0, 109).Select(i => (i % 2 == 0 ? long.MinValue : 0) + i * 377777779L).ToArray();
         var counts = a.Select((_, i) => shifts[i % shifts.Length]).ToArray();
         var result = new long[a.Length];
+        var reference = new long[a.Length];
+        PackingKernels.SignedShifts(a, counts, reference, a.Length);
+        PackingKernels.SignedShifts_Simd(a, counts, result, a.Length);
+        Assert.Equal(reference, result);
+
         PackingKernels.LongShift_Simd(a, counts, result, a.Length);
         for (int i = 0; i < a.Length; i++)
         {

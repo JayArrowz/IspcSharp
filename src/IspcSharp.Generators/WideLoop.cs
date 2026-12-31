@@ -19,6 +19,7 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
     private const string Fixed = "global::System.Runtime.Intrinsics.Vector";
     private readonly HashSet<string> _locals = [];
     private int _version = 8;
+    private int _intProducts;
 
     public static string? TryEmit(ContiguousLoop plan, string fast, List<ParamInfo> parameters)
     {
@@ -107,9 +108,27 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
             string count = $"{vector}<{element}>.Count";
             _ = result.AppendLine($"if (global::IspcSharp.CompilerServices.SimdDispatch.CanWiden{bits}<{element}>(__w){guard})");
             _ = result.AppendLine("{");
+            string code = body.ToString().Replace(Fixed + "WIDTH", vector);
+            // The regular gang loop overlaps independent integer multiply chains.
+            // Preserve that scheduling when a wider loop consumes the whole range.
+            if (_intProducts >= 2)
+            {
+                _ = result.AppendLine($"    for (; __i <= __end - 4 * {count}; __i += 4 * {count})");
+                _ = result.AppendLine("    {");
+                for (int k = 0; k < 4; k++)
+                {
+                    _ = result.AppendLine("        {");
+                    string offset = $"((nuint)(uint)__i + {k} * (nuint){count})";
+                    _ = result.Append(code.Replace("(uint)__i", offset).Replace("        ", "            "));
+                    _ = result.AppendLine("        }");
+                }
+
+                _ = result.AppendLine("    }");
+            }
+
             _ = result.AppendLine($"    for (; __i <= __end - {count}; __i += {count})");
             _ = result.AppendLine("    {");
-            _ = result.Append(body.ToString().Replace(Fixed + "WIDTH", vector));
+            _ = result.Append(code);
             _ = result.AppendLine("    }");
             _ = result.AppendLine("}");
         }
@@ -149,6 +168,8 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                     return $"({left} {op} {bin.Right})";
                 if (Value(bin.Right) is not { } right)
                     return null;
+                if (op == "*" && element is "int" or "uint")
+                    _intProducts++;
                 if (op is "+" or "-" or "*" or "&" or "|" or "^" || (op == "/" && element is "float" or "double"))
                     return $"({left} {op} {right})";
                 string? comparison = op switch

@@ -122,6 +122,12 @@ public static class MatrixTile
             return;
         }
 
+        if (SimdDispatch.UseAvx2Tile())
+        {
+            PackedMath.MultiplyTileAvx2(left, right, output);
+            return;
+        }
+
         for (int i = 0; i < 16; i++)
         {
             for (int j = 0; j < 16; j++)
