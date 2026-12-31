@@ -1,0 +1,370 @@
+global using IspcSharp.CompilerServices;
+using System.ComponentModel;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
+using System.Runtime.Intrinsics.X86;
+
+namespace IspcSharp.CompilerServices;
+
+/// <summary>CPU dispatch shared by the runtime and generated CPU kernels.</summary>
+/// <remarks>Keep feature probes inlinable so the JIT can discard unsupported paths.
+/// Only the processor-specific cost model needs a one-time initialization.</remarks>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public static partial class SimdDispatch
+{
+    /// <summary>Can the loop combine complete gangs into a 512-bit block?</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanWiden512<T>(int lanes) where T : unmanaged
+        => Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported && lanes < Vector512<T>.Count;
+
+    /// <summary>Can the loop combine complete gangs into a 256-bit block?</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanWiden256<T>(int lanes) where T : unmanaged
+        => Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported && lanes < Vector256<T>.Count;
+
+    /// <summary>Generated radix expansion can unpack eight digits with SSE2.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanExpandDigits() => HasSse2();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool UseWideStreams() => Vector512.IsHardwareAccelerated && !ProcessorPolicy.Settings.Prefer256BitStreams;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanDivideInt32()
+        => Avx512FGang() || (Sse2.IsSupported && Vector<byte>.Count is 32 or 16) || AdvSimdArm64Gang();
+
+    // A gang must match the register size exactly. Use bytes to express this
+    // once for all element types. Split gathers are the AVX2 exception at 512 bits.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool AdvSimdArm64Gang() => AdvSimd.Arm64.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool AdvSimdGang() => AdvSimd.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx2Gang() => Avx2.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx2Gang128() => Avx2.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanSplitGather512() => Avx2.IsSupported && Vector<byte>.Count == 64;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512BWGang() => Avx512BW.IsSupported && Vector<byte>.Count == 64;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512CDGang() => Avx512CD.IsSupported && Vector<byte>.Count == 64;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512CDVLGang() => Avx512CD.VL.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512FGang() => Avx512F.IsSupported && Vector<byte>.Count == 64;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512FVLGang() => Avx512F.VL.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool AvxGang() => Avx.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool FmaGang128() => Fma.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool FmaGang256() => Fma.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Sse2Gang() => Sse2.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Sse41Gang() => Sse41.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Ssse3Gang() => Ssse3.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool WasmGang() => PackedSimd.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool RdmGang() => Rdm.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512VbmiGang() => Avx512Vbmi.IsSupported && Vector<byte>.Count == 64;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512VbmiVLGang() => Avx512Vbmi.VL.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasPackedSimd() => PackedSimd.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512DQGang()
+        => (Avx512DQ.IsSupported && Vector<byte>.Count == 64) ||
+           (Avx512DQ.VL.IsSupported && Vector<byte>.Count is 16 or 32);
+
+    // Fixed-size blocks and instructions that don't depend on the gang width.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool AcceleratesVector() => Vector.IsHardwareAccelerated;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool AcceleratesVector128() => Vector128.IsHardwareAccelerated;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool AcceleratesVector256() => Vector256.IsHardwareAccelerated;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanStream() => Sse.IsSupported || AdvSimd.Arm64.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanUseAvx() => Vector256.IsHardwareAccelerated && Avx.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanUseAvx2() => Vector256.IsHardwareAccelerated && Avx2.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanUseAvx512BW() => Vector512.IsHardwareAccelerated && Avx512BW.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanUseAvx512F() => Vector512.IsHardwareAccelerated && Avx512F.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAdvSimd() => AdvSimd.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAdvSimdArm64() => AdvSimd.Arm64.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx2() => Avx2.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx512BW() => Avx512BW.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx512F() => Avx512F.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasBmi2() => Bmi2.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasBmi2X64() => Bmi2.X64.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasDp() => Dp.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasFastMultiplyAdd() => Fma.IsSupported || AdvSimd.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasFma() => Fma.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasPclmulqdq() => Pclmulqdq.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasSse() => Sse.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasSse2() => Sse2.IsSupported;
+
+#if NET9_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvxVnni() => AvxVnni.IsSupported;
+#endif
+
+#if NET10_0_OR_GREATER
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvxVnniInt8() => AvxVnniInt8.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvxVnniInt16() => AvxVnniInt16.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanUseAvxVnniInt16V512() => Vector512.IsHardwareAccelerated && AvxVnniInt16.V512.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx10v1() => Avx10v1.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx10v2() => Avx10v2.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx10v2V512() => Avx10v2.V512.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanPackInt32() => (Avx512F.VL.IsSupported || HasAvx10v1()) && Vector<byte>.Count is 16 or 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512Vbmi2Gang() => Avx512Vbmi2.IsSupported && Vector<byte>.Count == 64;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512Vbmi2VLGang128() => Avx512Vbmi2.VL.IsSupported && Vector<byte>.Count == 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool Avx512Vbmi2VLGang256() => Avx512Vbmi2.VL.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvx512Vbmi2VL() => Avx512Vbmi2.VL.IsSupported;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasAvxVnniInt8V512() => AvxVnniInt8.V512.IsSupported;
+#else
+    internal static bool HasAvx10v2() => false;
+    internal static bool HasAvx10v2V512() => false;
+#endif
+
+    /// <summary>Signed Q15 multiply-add with rounding and final saturation for generated short kernels.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static VShort MultiplyAddQ15(VShort acc, VShort a, VShort b)
+    {
+#if NET10_0_OR_GREATER
+        if (Sve2Gang())
+            return new(SveMultiplyAddQ15(acc.V, a.V, b.V));
+#endif
+        if (RdmGang())
+        {
+            return new(Rdm.MultiplyRoundedDoublingAndAddSaturateHigh(
+                acc.V.AsVector128(), a.V.AsVector128(), b.V.AsVector128()).AsVector());
+        }
+
+        if (Avx512BWGang())
+            return AddRounded(acc, Avx512BW.MultiplyHighRoundScale(a.V.AsVector512(), b.V.AsVector512()).AsVector());
+        if (Avx2Gang())
+            return AddRounded(acc, Avx2.MultiplyHighRoundScale(a.V.AsVector256(), b.V.AsVector256()).AsVector());
+        if (Ssse3Gang())
+            return AddRounded(acc, Ssse3.MultiplyHighRoundScale(a.V.AsVector128(), b.V.AsVector128()).AsVector());
+
+        static VShort AddRounded(VShort c, Vector<short> product)
+        {
+            // PMULHRSW wraps +32768 to -32768 only for MinValue * MinValue.
+            // Add that positive carry before saturation, even for negative c.
+            var sign = new Vector<short>(short.MinValue);
+            var overflow = Vector.Equals(product, sign);
+            var corrected = Vector.Min(c.V, new Vector<short>(-1)) ^ sign;
+            var normal = VShort.AddSaturate(c, new VShort(product));
+            return new(Vector.ConditionalSelect(overflow, corrected, normal.V));
+        }
+
+        static Vector<int> Compute(Vector<int> c, Vector<int> x, Vector<int> y)
+        {
+            var sum = c + (((x * y) + new Vector<int>(16384)) >> 15);
+            return Vector.Min(Vector.Max(sum, new Vector<int>(short.MinValue)), new Vector<int>(short.MaxValue));
+        }
+
+        return new(Vector.Narrow(
+            Compute(Vector.WidenLower(acc.V), Vector.WidenLower(a.V), Vector.WidenLower(b.V)),
+            Compute(Vector.WidenUpper(acc.V), Vector.WidenUpper(a.V), Vector.WidenUpper(b.V))));
+    }
+
+    // The inline feature check lets the JIT branch on the comparison directly.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool AllEqual(Vector<int> value, int shared)
+    {
+        // Broadcast lane zero directly. The equality check and the scalar
+        // table index can then be computed independently. Vector256.Shuffle
+        // with zero indices uses VPERMD and slows mostly shared lookups.
+        if (Avx2.IsSupported && Vector<int>.Count == 8)
+        {
+            var keys = value.AsVector256();
+            return keys == Avx2.BroadcastScalarToVector256(keys.GetLower());
+        }
+
+        return Vector.EqualsAll(value, new Vector<int>(shared));
+    }
+
+    // Folding these checks early lets the .NET 11 JIT hoist constant shift
+    // counts and biases out of generated loops.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector<long> ShiftRightInt64(Vector<long> value, int count)
+    {
+        // AVX2 has no arithmetic shift for 64-bit lanes. Bias the sign
+        // bit before a logical shift and remove the shifted bias afterwards.
+        if (Avx2.IsSupported && !Avx512F.VL.IsSupported && Vector<long>.Count == 4)
+        {
+            count &= 63;
+            var bias = new Vector<long>(long.MinValue);
+            return Vector.ShiftRightLogical(value ^ bias, count) - new Vector<long>(long.MinValue >>> count);
+        }
+
+        return Vector.ShiftRightArithmetic(value, count);
+    }
+
+    // Keep the probes together with these instructions. Splitting them across
+    // inlined helpers makes the AVX2 variable-shift loop spill both operands.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector<ulong> ShiftUInt64(Vector<ulong> value, Vector<ulong> amount, bool left)
+    {
+        var counts = amount & new Vector<ulong>(63);
+        if (Avx512F.IsSupported && Vector<ulong>.Count == 8)
+        {
+            var x = value.AsVector512();
+            var n = counts.AsVector512();
+            return (left ? Avx512F.ShiftLeftLogicalVariable(x, n) : Avx512F.ShiftRightLogicalVariable(x, n)).AsVector();
+        }
+
+        if (Avx2.IsSupported && Vector<ulong>.Count == 4)
+        {
+            var x = value.AsVector256();
+            var n = counts.AsVector256();
+            return (left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector();
+        }
+
+        if (Vector<ulong>.Count == 2)
+        {
+            var x = value.AsVector128();
+            var n = counts.AsVector128();
+            if (AdvSimd.Arm64.IsSupported)
+                return AdvSimd.ShiftLogical(x, left ? n.AsInt64() : -n.AsInt64()).AsVector();
+            if (Avx2.IsSupported)
+                return (left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector();
+        }
+
+        return UnsignedLanes.ShiftPortable(value, amount, left);
+    }
+
+    internal static class ProcessorPolicy
+    {
+        // Cache cost hints once. All instruction dispatch still checks
+        // the runtime's ISA support, including when features are disabled.
+        internal static readonly (int Samples, int MixedPer64, bool Prefer256BitStreams) Settings = Select();
+
+        private static (int, int, bool) Select()
+        {
+            if (VInt.LaneCount == 4 && !Vector512.IsHardwareAccelerated)
+                return (32, 0, false);
+            if (!X86Base.IsSupported)
+                return (16, 10, false);
+
+            var (maxLeaf, ebx, ecx, edx) = X86Base.CpuId(0, 0);
+            // "GenuineIntel" in EBX, EDX, ECX. Query hardware even when
+            // the runtime disables AVX-512 in a comparison run.
+            if (maxLeaf >= 7 && ebx == 0x756e6547 && edx == 0x49656e69 &&
+                ecx == 0x6c65746e && (X86Base.CpuId(7, 0).Ebx & (1 << 16)) != 0)
+            {
+                return (32, 0, false);
+            }
+
+            // Zen 3 reaches break-even near 90% sharing. Use the family
+            // and model ranges from LLVM compiler-rt's x86 CPU model.
+            if (maxLeaf >= 1 && ebx == 0x68747541 && edx == 0x69746e65 && ecx == 0x444d4163)
+            {
+                int signature = X86Base.CpuId(1, 0).Eax;
+                int family = ((signature >> 8) & 15) + ((signature >> 20) & 255);
+                int model = ((signature >> 4) & 15) | ((signature >> 12) & 240);
+                if (family == 0x19 && model is <= 0x0f or (>= 0x20 and <= 0x5f))
+                    return (16, 6, false);
+
+                // On AVX-512 family 19h (Zen 4), use 256-bit operations
+                // for the two bandwidth-bound streams. Keep the wider
+                // arithmetic path on family 1Ah and the other targets.
+                if (family == 0x19 && Avx512F.IsSupported)
+                    return (64, 10, true);
+            }
+
+            return Avx512F.IsSupported ? (64, 10, false) : (16, 10, false);
+        }
+    }
+}

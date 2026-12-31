@@ -218,26 +218,33 @@ public class PerformanceFeatureTests
     public void PackedDotsHandleTailsExtremesAndOverflow()
     {
         var rng = new Random(124);
-        foreach (int n in new[] { 0, 1, 7, 16, 31, 32, 35, 131079 })
+        foreach (int n in new[] { 0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 35, 47, 48, 63, 64, 65, 95, 96, 111, 127, 129, 131079 })
         {
             byte[] a = new byte[n];
             rng.NextBytes(a);
             sbyte[] b = [.. a.Select((v, i) => i < 40 ? sbyte.MinValue : (sbyte)v)];
             short[] c = [.. a.Select((v, i) => i < 40 ? short.MinValue : (short)(v * 251))];
             Array.Fill(a, byte.MaxValue, 0, Math.Min(n, 40));
-            int unsigned = 0, signed = 0, wide = 0;
+            ushort[] d = [.. a.Select(v => (ushort)(v * 257))];
+            sbyte[] reversed = [.. b.Reverse()];
+            int unsigned = 0, signed = 0, wide = 0, mixed = 0, cross = 0;
             for (int i = 0; i < n; i++)
             {
                 unsigned += a[i] * b[i];
                 signed += b[i] * b[i];
+                cross = unchecked(cross + (b[i] * reversed[i]));
                 wide += c[i] * c[i];
+                mixed = unchecked(mixed + (d[i] * c[i]));
             }
 
             Assert.Equal(unsigned, PackedMath.Dot(a, b));
             Assert.Equal(signed, PackedMath.Dot(b, b));
+            Assert.Equal(cross, PackedMath.Dot(b, reversed));
             Assert.Equal(wide, PackedMath.Dot(c, c));
+            Assert.Equal(mixed, PackedMath.Dot(d, c));
         }
 
+        _ = Assert.Throws<ArgumentException>(() => PackedMath.Dot(new ushort[1], new short[2]));
         _ = Assert.Throws<ArgumentException>(() => PackedMath.Dot(new short[1], new short[2]));
     }
 

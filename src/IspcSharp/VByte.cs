@@ -1,9 +1,10 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-#if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
-#endif
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
+using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
 
@@ -168,37 +169,21 @@ public readonly struct VByte : IEquatable<VByte>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VByte AddSaturate(VByte a, VByte b)
+#if NET10_0_OR_GREATER
+        => new(Vector.AddSaturate(a.V, b.V));
+#else
     {
-#if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && LaneCount == 64)
-        {
-            return new VByte(Vector512.AsVector(System.Runtime.Intrinsics.X86.Avx512BW.AddSaturate(
-                Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && LaneCount == 32)
-        {
-            return new VByte(Vector256.AsVector(System.Runtime.Intrinsics.X86.Avx2.AddSaturate(
-                Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && LaneCount == 16)
-        {
-            return new VByte(Vector128.AsVector(System.Runtime.Intrinsics.X86.Sse2.AddSaturate(
-                Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported && LaneCount == 16)
-        {
-            return new VByte(Vector128.AsVector(System.Runtime.Intrinsics.Arm.AdvSimd.AddSaturate(
-                Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
-        }
-#endif
+        if (SimdDispatch.Avx512BWGang())
+            return new(Avx512BW.AddSaturate(a.V.AsVector512(), b.V.AsVector512()).AsVector());
+        if (SimdDispatch.Avx2Gang())
+            return new(Avx2.AddSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
+        if (SimdDispatch.Sse2Gang())
+            return new(Sse2.AddSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
+        if (SimdDispatch.AdvSimdGang())
+            return new(AdvSimd.AddSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return AddSaturatePortable(a, b);
     }
 
-    /// <summary>Portable fallback, kept out of line: <c>stackalloc</c> emits <c>localloc</c>,
-    /// which makes the enclosing method un-inlinable no matter what path actually runs.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static VByte AddSaturatePortable(VByte a, VByte b)
     {
@@ -207,6 +192,7 @@ public readonly struct VByte : IEquatable<VByte>
             tmp[l] = (byte)Math.Min(a.V[l] + b.V[l], byte.MaxValue);
         return new VByte(new Vector<byte>(tmp));
     }
+#endif
 
     /// <summary>
     /// Saturating subtract: lanes clamp to 0 instead of wrapping (the pixel-darken primitive).
@@ -214,37 +200,21 @@ public readonly struct VByte : IEquatable<VByte>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VByte SubtractSaturate(VByte a, VByte b)
+#if NET10_0_OR_GREATER
+        => new(Vector.SubtractSaturate(a.V, b.V));
+#else
     {
-#if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && LaneCount == 64)
-        {
-            return new VByte(Vector512.AsVector(System.Runtime.Intrinsics.X86.Avx512BW.SubtractSaturate(
-                Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && LaneCount == 32)
-        {
-            return new VByte(Vector256.AsVector(System.Runtime.Intrinsics.X86.Avx2.SubtractSaturate(
-                Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && LaneCount == 16)
-        {
-            return new VByte(Vector128.AsVector(System.Runtime.Intrinsics.X86.Sse2.SubtractSaturate(
-                Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
-        }
-
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported && LaneCount == 16)
-        {
-            return new VByte(Vector128.AsVector(System.Runtime.Intrinsics.Arm.AdvSimd.SubtractSaturate(
-                Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
-        }
-#endif
+        if (SimdDispatch.Avx512BWGang())
+            return new(Avx512BW.SubtractSaturate(a.V.AsVector512(), b.V.AsVector512()).AsVector());
+        if (SimdDispatch.Avx2Gang())
+            return new(Avx2.SubtractSaturate(a.V.AsVector256(), b.V.AsVector256()).AsVector());
+        if (SimdDispatch.Sse2Gang())
+            return new(Sse2.SubtractSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
+        if (SimdDispatch.AdvSimdGang())
+            return new(AdvSimd.SubtractSaturate(a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return SubtractSaturatePortable(a, b);
     }
 
-    /// <summary>Portable fallback, kept out of line: <c>stackalloc</c> emits <c>localloc</c>,
-    /// which makes the enclosing method un-inlinable no matter what path actually runs.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static VByte SubtractSaturatePortable(VByte a, VByte b)
     {
@@ -253,6 +223,7 @@ public readonly struct VByte : IEquatable<VByte>
             tmp[l] = (byte)Math.Max(a.V[l] - b.V[l], 0);
         return new VByte(new Vector<byte>(tmp));
     }
+#endif
 
     /// <summary>
     /// Per-lane average rounded up: (a[l] + b[l] + 1) / 2, without intermediate overflow.
@@ -263,29 +234,32 @@ public readonly struct VByte : IEquatable<VByte>
     public static VByte Average(VByte a, VByte b)
     {
 #if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx512BW.IsSupported && LaneCount == 64)
+        if (SimdDispatch.Avx512BWGang())
         {
-            return new VByte(Vector512.AsVector(System.Runtime.Intrinsics.X86.Avx512BW.Average(
+            return new VByte(Vector512.AsVector(Avx512BW.Average(
                 Vector512.AsVector512(a.V), Vector512.AsVector512(b.V))));
         }
 
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported && LaneCount == 32)
+        if (SimdDispatch.Avx2Gang())
         {
-            return new VByte(Vector256.AsVector(System.Runtime.Intrinsics.X86.Avx2.Average(
+            return new VByte(Vector256.AsVector(Avx2.Average(
                 Vector256.AsVector256(a.V), Vector256.AsVector256(b.V))));
         }
 
-        if (System.Runtime.Intrinsics.X86.Sse2.IsSupported && LaneCount == 16)
+        if (SimdDispatch.Sse2Gang())
         {
-            return new VByte(Vector128.AsVector(System.Runtime.Intrinsics.X86.Sse2.Average(
+            return new VByte(Vector128.AsVector(Sse2.Average(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
         }
 
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported && LaneCount == 16)
+        if (SimdDispatch.AdvSimdGang())
         {
-            return new VByte(Vector128.AsVector(System.Runtime.Intrinsics.Arm.AdvSimd.FusedAddRoundedHalving(
+            return new VByte(Vector128.AsVector(AdvSimd.FusedAddRoundedHalving(
                 Vector128.AsVector128(a.V), Vector128.AsVector128(b.V))));
         }
+
+        if (SimdDispatch.WasmGang())
+            return new VByte(PackedSimd.AverageRounded(a.V.AsVector128(), b.V.AsVector128()).AsVector());
 #endif
         return AveragePortable(a, b);
     }

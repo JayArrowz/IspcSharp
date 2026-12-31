@@ -88,24 +88,13 @@ public readonly struct VMask(Vector<int> bits) : IEquatable<VMask>
     /// reach for this when you need the lane <i>positions</i>, not just whether any exist.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ulong ToBitmask()
-    {
-#if NET8_0_OR_GREATER
-        if (LaneCount == 16)
-            return Vector512.AsVector512(Bits).ExtractMostSignificantBits();
-        if (LaneCount == 8)
-            return Vector256.AsVector256(Bits).ExtractMostSignificantBits();
-        if (LaneCount == 4)
-            return Vector128.AsVector128(Bits).ExtractMostSignificantBits();
-#endif
-        return ToBitmaskPortable();
-    }
+    public ulong ToBitmask() => LaneBits.ToBitmask(Bits);
 
     /// <summary>Concatenate four masks in iteration order, first gang in the low bits.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong CombineBits(VMask a, VMask b, VMask c, VMask d)
     {
-        if (LaneCount == 4 && System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
+        if (SimdDispatch.AdvSimdGang())
         {
             // NEON lacks a direct movemask. Each lane is 0 or -1, so it
             // survives narrowing and all 16 signs can be extracted together.
@@ -116,30 +105,6 @@ public readonly struct VMask(Vector<int> bits) : IEquatable<VMask>
 
         return a.ToBitmask() | (b.ToBitmask() << LaneCount) |
             (c.ToBitmask() << (2 * LaneCount)) | (d.ToBitmask() << (3 * LaneCount));
-    }
-
-    /// <summary>
-    /// Any gang width without a movemask instruction, including one wider than this build knows
-    /// about. <c>ulong</c> is the widest bitmask there is, so past 64 lanes this throws rather
-    /// than silently wrapping the shift — C# masks a shift count to 63, which would fold lane 64
-    /// onto bit 0 and return a plausible-looking wrong answer. Not reachable while
-    /// <c>Vector&lt;T&gt;</c> tops out at 512 bits; the check is here so that if it ever is, it
-    /// fails loudly.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private ulong ToBitmaskPortable()
-    {
-        if (LaneCount > 64)
-            throw new NotSupportedException($"ToBitmask needs <= 64 lanes, gang is {LaneCount}");
-
-        ulong m = 0;
-        for (int l = 0; l < LaneCount; l++)
-        {
-            if (Bits[l] != 0)
-                m |= 1UL << l;
-        }
-
-        return m;
     }
 
     /// <summary>

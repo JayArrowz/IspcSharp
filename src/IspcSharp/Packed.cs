@@ -28,12 +28,16 @@ public static partial class Memory
         {
             fixed (byte* ptr = prefix)
             {
-                if (Avx512Vbmi2.VL.IsSupported && VByte.LaneCount == 32)
-                    Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
-                else if (Avx512Vbmi2.IsSupported && VByte.LaneCount == 64)
+                if (SimdDispatch.Avx512Vbmi2Gang())
                     Avx512Vbmi2.CompressStore(ptr, mask.Bits.AsVector512(), values.V.AsVector512());
-                else if (Avx512Vbmi2.VL.IsSupported && VByte.LaneCount == 16)
+                else if (SimdDispatch.Avx512Vbmi2VLGang256())
+                    Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                else if (SimdDispatch.Avx512Vbmi2VLGang128())
                     Avx512Vbmi2.VL.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
+                else if (SimdDispatch.HasAvx10v1() && VByte.LaneCount == 32)
+                    Avx10v1.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                else if (SimdDispatch.HasAvx10v1() && VByte.LaneCount == 16)
+                    Avx10v1.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
                 else
                     PackBytes(prefix, values, mask, bits);
             }
@@ -47,7 +51,7 @@ public static partial class Memory
     private static void PackBytes(Span<byte> prefix, VByte values, VMaskB mask, ulong bits)
     {
         int at = 0;
-        if (Bmi2.X64.IsSupported && prefix.Length >= 4)
+        if (SimdDispatch.HasBmi2X64() && prefix.Length >= 4)
         {
             // Each true lane selects all eight bits. Overlap the partial words in
             // scratch so even a tightly sized destination is safe.
@@ -91,6 +95,16 @@ public static partial class Memory
     {
         internal static readonly Vector256<int>[] Pack = Build(expand: false);
         internal static readonly Vector256<int>[] Expand = Build(expand: true);
+
+        // Only called on AVX2. Pack indices carry a sign bit for MaskStore,
+        // so we need the native low-three-bit semantics even on newer runtimes.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector256<int> Apply(Vector256<int> values, Vector256<int> indices)
+#if NET10_0_OR_GREATER
+            => Vector256.ShuffleNative(values, indices);
+#else
+            => Avx2.PermuteVar8x32(values, indices);
+#endif
 
         private static Vector256<int>[] Build(bool expand)
         {
@@ -140,9 +154,37 @@ public static partial class Memory
         {
             prefix[0] = values.V[BitOperations.TrailingZeroCount(bits)];
         }
-        else if (Avx2.IsSupported && VInt.LaneCount == 8)
+#if NET10_0_OR_GREATER
+        else if (SimdDispatch.Avx512FGang())
         {
-            var packed = Avx2.PermuteVar8x32(values.V.AsVector256(), Permutations.Pack[bits]);
+            fixed (int* ptr = prefix)
+                Avx512F.CompressStore(ptr, mask.Bits.AsVector512(), values.V.AsVector512());
+        }
+        else if (SimdDispatch.CanPackInt32())
+        {
+            fixed (int* ptr = prefix)
+            {
+                if (SimdDispatch.HasAvx10v1())
+                {
+                    if (VInt.LaneCount == 8)
+                        Avx10v1.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                    else
+                        Avx10v1.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
+                }
+                else if (VInt.LaneCount == 8)
+                {
+                    Avx512F.VL.CompressStore(ptr, mask.Bits.AsVector256(), values.V.AsVector256());
+                }
+                else
+                {
+                    Avx512F.VL.CompressStore(ptr, mask.Bits.AsVector128(), values.V.AsVector128());
+                }
+            }
+        }
+#endif
+        else if (SimdDispatch.Avx2Gang())
+        {
+            var packed = Permutations.Apply(values.V.AsVector256(), Permutations.Pack[bits]);
             fixed (int* ptr = prefix)
                 Avx2.MaskStore(ptr, PrefixMask(count), packed);
         }
@@ -163,7 +205,12 @@ public static partial class Memory
     {
         // The caller retains its ordinary exact-store path for short destinations,
         // other widths and the tail. Even an all-match batch must fit.
-        if (!Avx2.IsSupported || VFloat.LaneCount != 8 || start < 0 || end <= start ||
+#if NET10_0_OR_GREATER
+        bool wide = SimdDispatch.CanUseAvx512F();
+#else
+        bool wide = false;
+#endif
+        if ((!wide && !SimdDispatch.CanUseAvx2()) || start < 0 || end <= start ||
             end > input.Length || (uint)written > (uint)output.Length || end - start > output.Length - written)
         {
             return (start, written);
@@ -178,6 +225,21 @@ public static partial class Memory
             if (target + dst > src + start && target + dst < src + end)
                 return (start, written);
 
+#if NET10_0_OR_GREATER
+            if (wide)
+            {
+                var limit = Vector512.Create(threshold);
+                for (; i <= end - 16; i += 16)
+                {
+                    var values = Vector512.Load(src + i);
+                    var mask = Vector512.GreaterThan(values, limit);
+                    Avx512F.CompressStore(target + dst, mask, values);
+                    dst += BitOperations.PopCount(mask.ExtractMostSignificantBits());
+                }
+
+                return (i, dst);
+            }
+#endif
             int batch = 64;
             while (i <= end - 8)
             {
@@ -203,10 +265,10 @@ public static partial class Memory
         var limit = Vector256.Create(threshold);
         // Eight gangs fit in a single bit walk. Only visit lanes that passed.
         static uint Matches(float* p, Vector256<float> limit)
-            => unchecked((uint)(Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p))) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 8))) << 8) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 16))) << 16) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 24))) << 24)));
+            => Vector256.LessThan(limit, Vector256.Load(p)).ExtractMostSignificantBits() |
+                (Vector256.LessThan(limit, Vector256.Load(p + 8)).ExtractMostSignificantBits() << 8) |
+                (Vector256.LessThan(limit, Vector256.Load(p + 16)).ExtractMostSignificantBits() << 16) |
+                (Vector256.LessThan(limit, Vector256.Load(p + 24)).ExtractMostSignificantBits() << 24);
 
         for (; i <= end - 64; i += 64)
         {
@@ -231,19 +293,19 @@ public static partial class Memory
         ref var pack = ref MemoryMarshal.GetArrayDataReference(Permutations.Pack);
         // For almost-full output, the single-gang loop can use regular stores
         // for each full mask, even when a nearby gang drops a lane.
-        if (i <= end - 32 && BitOperations.PopCount((uint)Avx.MoveMask(
-            Avx.CompareGreaterThan(Avx.LoadVector256(src + i), limit))) < 7)
+        if (i <= end - 32 && BitOperations.PopCount(
+            Vector256.GreaterThan(Vector256.Load(src + i), limit).ExtractMostSignificantBits()) < 7)
         {
             for (; i <= end - 32; i += 32)
             {
-                var a = Avx.LoadVector256(src + i);
-                var b = Avx.LoadVector256(src + i + 8);
-                var c = Avx.LoadVector256(src + i + 16);
-                var d = Avx.LoadVector256(src + i + 24);
-                int ma = Avx.MoveMask(Avx.CompareGreaterThan(a, limit));
-                int mb = Avx.MoveMask(Avx.CompareGreaterThan(b, limit));
-                int mc = Avx.MoveMask(Avx.CompareGreaterThan(c, limit));
-                int md = Avx.MoveMask(Avx.CompareGreaterThan(d, limit));
+                var a = Vector256.Load(src + i);
+                var b = Vector256.Load(src + i + 8);
+                var c = Vector256.Load(src + i + 16);
+                var d = Vector256.Load(src + i + 24);
+                int ma = (int)Vector256.GreaterThan(a, limit).ExtractMostSignificantBits();
+                int mb = (int)Vector256.GreaterThan(b, limit).ExtractMostSignificantBits();
+                int mc = (int)Vector256.GreaterThan(c, limit).ExtractMostSignificantBits();
+                int md = (int)Vector256.GreaterThan(d, limit).ExtractMostSignificantBits();
                 dst += StoreMatches(target + dst, a, ma, ref pack);
                 dst += StoreMatches(target + dst, b, mb, ref pack);
                 dst += StoreMatches(target + dst, c, mc, ref pack);
@@ -253,11 +315,11 @@ public static partial class Memory
 
         for (; i <= end - 8; i += 8)
         {
-            var values = Avx.LoadVector256(src + i);
-            int bits = Avx.MoveMask(Avx.CompareGreaterThan(values, limit));
+            var values = Vector256.Load(src + i);
+            int bits = (int)Vector256.GreaterThan(values, limit).ExtractMostSignificantBits();
             if (bits == 255)
             {
-                Avx.Store(target + dst, values);
+                values.Store(target + dst);
                 dst += 8;
                 continue;
             }
@@ -271,9 +333,9 @@ public static partial class Memory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static unsafe int StoreMatches(float* dest, Vector256<float> values, int bits, ref Vector256<int> pack)
     {
-        // MoveMask returns exactly eight bits and the table has 256 entries.
+        // ExtractMostSignificantBits returns exactly eight bits and the table has 256 entries.
         var lanes = Unsafe.Add(ref pack, bits);
-        Avx.MaskStore(dest, lanes.AsSingle(), Avx2.PermuteVar8x32(values, lanes));
+        Avx.MaskStore(dest, lanes.AsSingle(), Permutations.Apply(values.AsInt32(), lanes).AsSingle());
         return BitOperations.PopCount((uint)bits);
     }
 
@@ -292,12 +354,36 @@ public static partial class Memory
         var prefix = source.Slice(offset, count);
         if (count == VInt.LaneCount)
             return new VInt(new Vector<int>(prefix));
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+#if NET10_0_OR_GREATER
+        if (SimdDispatch.Avx512FGang())
+        {
+            fixed (int* ptr = prefix)
+                return new VInt(Avx512F.ExpandLoad(ptr, mask.Bits.AsVector512(), Vector512<int>.Zero).AsVector());
+        }
+
+        if (SimdDispatch.CanPackInt32())
+        {
+            fixed (int* ptr = prefix)
+            {
+                if (SimdDispatch.HasAvx10v1())
+                {
+                    return VInt.LaneCount == 8
+                        ? new(Avx10v1.ExpandLoad(ptr, mask.Bits.AsVector256(), Vector256<int>.Zero).AsVector())
+                        : new(Avx10v1.ExpandLoad(ptr, mask.Bits.AsVector128(), Vector128<int>.Zero).AsVector());
+                }
+
+                return VInt.LaneCount == 8
+                    ? new(Avx512F.VL.ExpandLoad(ptr, mask.Bits.AsVector256(), Vector256<int>.Zero).AsVector())
+                    : new(Avx512F.VL.ExpandLoad(ptr, mask.Bits.AsVector128(), Vector128<int>.Zero).AsVector());
+            }
+        }
+#endif
+        if (SimdDispatch.Avx2Gang())
         {
             fixed (int* ptr = prefix)
             {
                 var packed = Avx2.MaskLoad(ptr, PrefixMask(count));
-                return new VInt(Avx2.PermuteVar8x32(packed, Permutations.Expand[bits]).AsVector() & mask.Bits);
+                return new VInt(Permutations.Apply(packed, Permutations.Expand[bits]).AsVector() & mask.Bits);
             }
         }
 

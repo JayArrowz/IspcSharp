@@ -1,8 +1,10 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+#if !NET9_0_OR_GREATER
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
+#endif
 
 namespace IspcSharp;
 
@@ -36,8 +38,25 @@ public static class VectorMath
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VFloat Sqrt(VFloat x) => new(Vector.SquareRoot(x.V));
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VFloat Abs(VFloat x) => new(Vector.Abs(x.V));
+#if NET9_0_OR_GREATER
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VFloat Min(VFloat a, VFloat b) => new(Vector.Min(a.V, b.V));
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VFloat Max(VFloat a, VFloat b) => new(Vector.Max(a.V, b.V));
+#else
+    // .NET 8 native min/max can discard NaNs and choose the wrong zero on
+    // ties. Match Math.Min/Max for the ordinary gang, including scalar tails.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector<T> FloatingExtremum<T>(Vector<T> a, Vector<T> b, bool maximum) where T : struct
+    {
+        var better = maximum ? Vector.GreaterThan(a, b) : Vector.LessThan(a, b);
+        var ordered = Vector.ConditionalSelect(better, a, b);
+        var ties = maximum ? a & b : a | b;
+        var value = Vector.ConditionalSelect(Vector.Equals(a, b), ties, ordered);
+        return Vector.ConditionalSelect(Vector.Equals(a, a), value, a);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VFloat Min(VFloat a, VFloat b) => new(FloatingExtremum(a.V, b.V, false));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VFloat Max(VFloat a, VFloat b) => new(FloatingExtremum(a.V, b.V, true));
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VInt Abs(VInt x) => new(Vector.Abs(x.V));
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VInt Min(VInt a, VInt b) => new(Vector.Min(a.V, b.V));
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VInt Max(VInt a, VInt b) => new(Vector.Max(a.V, b.V));
@@ -53,10 +72,14 @@ public static class VectorMath
     public static VFloat ClampOrdered(VFloat x, VFloat lo, VFloat hi)
     {
         // MAXPS and MINPS return the second operand for NaNs and signed-zero ties.
-        if (Avx.IsSupported && VFloat.LaneCount == 8)
+        if (SimdDispatch.AvxGang())
         {
+#if NET9_0_OR_GREATER
+            return new(Vector.MinNative(hi.V, Vector.MaxNative(lo.V, x.V)));
+#else
             var lower = Avx.Max(lo.V.AsVector256(), x.V.AsVector256());
             return new(Avx.Min(hi.V.AsVector256(), lower).AsVector());
+#endif
         }
 
         return VFloat.Select(x < lo, lo, VFloat.Select(x > hi, hi, x));
@@ -346,7 +369,7 @@ public static class VectorMath
     {
         // sin(x) cos(x) = sin(2x) / 2. With FMA the split reduction
         // retains its precision over the documented range even after doubling.
-        if (System.Runtime.Intrinsics.X86.Fma.IsSupported || System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported)
+        if (SimdDispatch.HasFastMultiplyAdd())
             return Sin(x + x) * new VFloat(0.5f);
 
         // Without FMA, reduce before doubling to keep the products exact.
@@ -484,6 +507,16 @@ public static class VectorMath
     private const double RoundMagicD = 6755399441055744.0;   // 2^52 + 2^51
     private static readonly Vector<long> RoundMagicBits =
         new(BitConverter.DoubleToInt64Bits(RoundMagicD));
+
+    // These small integer exponents convert exactly. Keep the bias trick
+    // where the JIT would scalarize a packed int64-to-double conversion.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static VDouble ExponentToDouble(Vector<long> exponent)
+    {
+        if (SimdDispatch.Avx512DQGang())
+            return new VDouble(Vector.ConvertToDouble(exponent));
+        return new VDouble(Vector.AsVectorDouble(exponent + RoundMagicBits)) - new VDouble(RoundMagicD);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VDouble Sqrt(VDouble x) => VDouble.Sqrt(x);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] public static VDouble Abs(VDouble x) => VDouble.Abs(x);
@@ -652,9 +685,7 @@ public static class VectorMath
         var tooBig = m > new VDouble(1.4142135623730951);
         m = VDouble.Select(tooBig, m * new VDouble(0.5), m);
         var eAdj = Vector.ConditionalSelect(tooBig.Bits, e + Vector<long>.One, e);
-        // int64 exponent → double via the reverse magic-number trick (no ConvertToDouble, which
-        // scalarizes without AVX-512DQ): reinterpret (eAdj + magicBits) then subtract the magic.
-        var ef = new VDouble(Vector.AsVectorDouble(eAdj + RoundMagicBits)) - new VDouble(RoundMagicD);
+        var ef = ExponentToDouble(eAdj);
 
         // log(m) via atanh identity: log(m) = 2*atanh(t), t = (m-1)/(m+1), |t| <= 0.1716.
         var t = (m - VDouble.One) / (m + VDouble.One);

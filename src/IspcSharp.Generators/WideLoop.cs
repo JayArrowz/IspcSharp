@@ -1,0 +1,224 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using IspcSharp.Generators.Models;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace IspcSharp.Generators;
+
+/// <summary>
+/// Specialize the already lowered contiguous body, preserving the emitter's choices
+/// of promotions, fused products and saturating arithmetic. Accept only a closed
+/// set of lane-local operations, ending in a single store. Anything else (notably
+/// lane IDs, calls, gathers and masks with cross-lane effects) keeps the gang loop.
+/// </summary>
+internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, string element, string wrapper)
+{
+    private const string Numerics = "global::System.Numerics.Vector";
+    private const string Fixed = "global::System.Runtime.Intrinsics.Vector";
+    private readonly HashSet<string> _locals = [];
+    private int _version = 8;
+
+    public static string? TryEmit(ContiguousLoop plan, string fast, List<ParamInfo> parameters)
+    {
+        var buffer = plan.Buffers.Values.First();
+        if (plan.Buffers.Values.Any(p => p.ElemKind != buffer.ElemKind || p.IsUnsigned != buffer.IsUnsigned ||
+            (p.IsUnsigned && p.UnsignedType != buffer.UnsignedType)))
+        {
+            return null;
+        }
+
+        string element = buffer.IsUnsigned ? buffer.UnsignedType : SpmdGenerator.ElemTypeName(buffer.ElemKind);
+        string wrapper = buffer.IsUnsigned ? $"{Numerics}<{element}>" : element switch
+        {
+            "float" => "VFloat",
+            "double" => "VDouble",
+            "int" => "VInt",
+            "long" => "VLong",
+            "byte" => "VByte",
+            "short" => "VShort",
+            _ => ""
+        };
+        if (SyntaxFactory.ParseStatement("{" + fast + "}") is not BlockSyntax block || block.ContainsDiagnostics)
+            return null;
+        return new WideLoop(plan, parameters, element, wrapper).Emit(block);
+    }
+
+    private string? Emit(BlockSyntax block)
+    {
+        var body = new StringBuilder();
+        string? output = null;
+        foreach (var statement in block.Statements)
+        {
+            if (output != null)
+                return null;
+            if (statement is LocalDeclarationStatementSyntax { Declaration: var decl } &&
+                decl.Type.ToString() == wrapper && decl.Variables.Count == 1 &&
+                decl.Variables[0] is { Identifier.Text: var local, Initializer.Value: var init } &&
+                Value(init) is { } initial)
+            {
+                _ = _locals.Add(local);
+                _ = body.AppendLine($"        var {local} = {initial};");
+            }
+            else if (statement is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax assignment } &&
+                assignment is { Left: IdentifierNameSyntax id, OperatorToken.Text: "=", Right: var rhs } &&
+                _locals.Contains(id.Identifier.Text) && Value(rhs) is { } assigned)
+            {
+                _ = body.AppendLine($"        {id} = {assigned};");
+            }
+            else if (statement is ExpressionStatementSyntax { Expression: InvocationExpressionSyntax store } &&
+                store.Expression.ToString() == Numerics + ".StoreUnsafe" && store.ArgumentList.Arguments is { Count: 3 } args &&
+                args[2].Expression.ToString() == "(uint)__i" && plan.Buffers.ContainsKey(args[1].Expression.ToString()) &&
+                Value(args[0].Expression) is { } value)
+            {
+                output = args[1].Expression.ToString();
+                _ = body.AppendLine($"        {Fixed}WIDTH.StoreUnsafe({value}, ref {output}, (uint)__i);");
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        if (output == null)
+            return null;
+
+        // Two arrays are disjoint or start at the same index. A span may instead
+        // alias a later gang. Do not change load/store order in that case.
+        var dst = plan.Buffers[output];
+        var guard = new StringBuilder();
+        foreach (var input in plan.Buffers.Values)
+        {
+            if (input.Name != dst.Name && (input.IsSpan || dst.IsSpan))
+            {
+                string x = input.Is2D ? input.FlatName : input.Name;
+                string y = dst.Is2D ? dst.FlatName : dst.Name;
+                _ = guard.Append($" && !global::System.MemoryExtensions.Overlaps<{element}>({x}, {y})");
+            }
+        }
+
+        var result = new StringBuilder();
+        if (_version > 8)
+            _ = result.AppendLine($"#if NET{_version}_0_OR_GREATER");
+        foreach (int bits in new[] { 512, 256 })
+        {
+            string vector = Fixed + bits;
+            string count = $"{vector}<{element}>.Count";
+            _ = result.AppendLine($"if (global::IspcSharp.CompilerServices.SimdDispatch.CanWiden{bits}<{element}>(__w){guard})");
+            _ = result.AppendLine("{");
+            _ = result.AppendLine($"    for (; __i <= __end - {count}; __i += {count})");
+            _ = result.AppendLine("    {");
+            _ = result.Append(body.ToString().Replace(Fixed + "WIDTH", vector));
+            _ = result.AppendLine("    }");
+            _ = result.AppendLine("}");
+        }
+
+        if (_version > 8)
+            _ = result.AppendLine("#endif");
+        return result.ToString();
+    }
+
+    private string? Value(ExpressionSyntax e)
+    {
+        const string V = Fixed + "WIDTH";
+        switch (e)
+        {
+            case ParenthesizedExpressionSyntax p:
+                return Value(p.Expression);
+            case MemberAccessExpressionSyntax { Name.Identifier.Text: "V" } member:
+                return Value(member.Expression);
+            case IdentifierNameSyntax id:
+                if (_locals.Contains(id.Identifier.Text))
+                    return id.Identifier.Text;
+                if (plan.Broadcasts.TryGetValue(id.Identifier.Text, out var b) && b.Type == wrapper)
+                    return $"{V}.Create<{element}>({b.Value})";
+                return null;
+            case ObjectCreationExpressionSyntax creation when creation.Type.ToString() == wrapper &&
+                creation.ArgumentList?.Arguments.Count == 1:
+                var arg = creation.ArgumentList.Arguments[0].Expression;
+                if (arg is InvocationExpressionSyntax)
+                    return Value(arg);
+                return Scalar(arg) ? $"{V}.Create<{element}>({arg})" : null;
+            case PrefixUnaryExpressionSyntax unary when unary.OperatorToken.Text is "-" or "~" &&
+                Value(unary.Operand) is { } operand:
+                return $"({unary.OperatorToken.Text}{operand})";
+            case BinaryExpressionSyntax bin when Value(bin.Left) is { } left:
+                string op = bin.OperatorToken.Text;
+                if (op is "<<" or ">>" or ">>>" && bin.Right is LiteralExpressionSyntax)
+                    return $"({left} {op} {bin.Right})";
+                if (Value(bin.Right) is not { } right)
+                    return null;
+                if (op is "+" or "-" or "*" or "&" or "|" or "^" || (op == "/" && element is "float" or "double"))
+                    return $"({left} {op} {right})";
+                string? comparison = op switch
+                {
+                    "<" => "LessThan",
+                    ">" => "GreaterThan",
+                    "<=" => "LessThanOrEqual",
+                    ">=" => "GreaterThanOrEqual",
+                    _ => null
+                };
+                return comparison == null ? null : $"{V}.{comparison}({left}, {right})";
+            case InvocationExpressionSyntax call when call.Expression is MemberAccessExpressionSyntax method:
+                string owner = method.Expression.ToString();
+                string name = method.Name.Identifier.Text;
+                var args = call.ArgumentList.Arguments;
+                if (owner == Numerics && name == "LoadUnsafe" && args.Count == 2 &&
+                    plan.Buffers.ContainsKey(args[0].Expression.ToString()) && args[1].Expression.ToString() == "(uint)__i")
+                {
+                    return $"{V}.LoadUnsafe{call.ArgumentList}";
+                }
+
+                string?[] values = [.. args.Select(a => Value(a.Expression))];
+                if (values.Any(v => v == null))
+                    return null;
+                if (owner == "VectorMath" && name == "ClampOrdered" && values.Length == 3 && element == "float")
+                {
+                    string x = values[0]!, lo = values[1]!, hi = values[2]!;
+                    return $"{V}.ConditionalSelect({V}.LessThan({x}, {lo}), {lo}, {V}.ConditionalSelect({V}.GreaterThan({x}, {hi}), {hi}, {x}))";
+                }
+
+                if (owner != wrapper && owner != Numerics && owner != "VectorMath")
+                    return null;
+                switch (name)
+                {
+                    case "MulAdd":
+                        _version = System.Math.Max(_version, 9);
+                        name = "MultiplyAddEstimate";
+                        break;
+                    case "AddSaturate" or "SubtractSaturate":
+                        _version = 10;
+                        break;
+                    case "Select":
+                        name = "ConditionalSelect";
+                        break;
+                    case "Eq":
+                        name = "Equals";
+                        break;
+                    case "Min" or "Max":
+                        if (element is "float" or "double")
+                            _version = System.Math.Max(_version, 9);
+                        break;
+                    case "ConditionalSelect" or "GreaterThan" or "LessThan" or "LessThanOrEqual" or "GreaterThanOrEqual" or "Equals":
+                    case "Abs" or "Sqrt" when element is "float" or "double":
+                        break;
+                    default:
+                        return null;
+                }
+
+                return $"{V}.{name}({string.Join(", ", values)})";
+            default:
+                return null;
+        }
+    }
+
+    private bool Scalar(ExpressionSyntax e) => e switch
+    {
+        LiteralExpressionSyntax => true,
+        IdentifierNameSyntax id => parameters.Any(p => !p.IsBuffer && p.Name == id.Identifier.Text),
+        CastExpressionSyntax cast => Scalar(cast.Expression),
+        CheckedExpressionSyntax check => Scalar(check.Expression),
+        _ => false
+    };
+}

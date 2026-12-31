@@ -2,6 +2,9 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+#if !NET9_0_OR_GREATER
+using System.Runtime.Intrinsics.Arm;
+#endif
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -79,48 +82,12 @@ public readonly struct VFloat : IEquatable<VFloat>
     public void Store(Span<float> destination, int offset) => LaneIO.Store(V, destination, offset);
 
     /// <summary>
-    /// Non-temporal (streaming) store: bypasses the cache when the target is 32-byte aligned,
+    /// Non-temporal (streaming) store: bypasses the cache when the target is vector-aligned,
     /// else falls back to an ordinary store. Weakly ordered, pair with <see cref="Memory.StoreFence"/>
     /// after the loop. See <see cref="SpmdAttribute.Streaming"/>.
     /// </summary>
-    public unsafe void StoreNonTemporal(Span<float> destination, int offset = 0)
-    {
-        // The streaming instructions write through a raw pointer, so the whole gang has to be
-        // inside the buffer before anything else happens.
-        if (!LaneIO.Fits<float>(destination.Length, offset))
-            LaneIO.ThrowGangOutOfRange();
-#if NET8_0_OR_GREATER
-        fixed (float* start = destination)
-        {
-            float* p = start + offset;
-            if (System.Runtime.Intrinsics.X86.Avx.IsSupported && LaneCount == 8)
-            {
-                if (((nuint)p & 31u) == 0)
-                {
-                    System.Runtime.Intrinsics.X86.Avx.StoreAlignedNonTemporal(p, System.Runtime.Intrinsics.Vector256.AsVector256(V));
-                    return;
-                }
-            }
-            else if (System.Runtime.Intrinsics.X86.Avx512F.IsSupported && LaneCount == 16)
-            {
-                if (((nuint)p & 63u) == 0)
-                {
-                    System.Runtime.Intrinsics.X86.Avx512F.StoreAlignedNonTemporal(p, System.Runtime.Intrinsics.Vector512.AsVector512(V));
-                    return;
-                }
-            }
-            else if (System.Runtime.Intrinsics.X86.Sse.IsSupported && LaneCount == 4)
-            {
-                if (((nuint)p & 15u) == 0)
-                {
-                    System.Runtime.Intrinsics.X86.Sse.StoreAlignedNonTemporal(p, System.Runtime.Intrinsics.Vector128.AsVector128(V));
-                    return;
-                }
-            }
-        }
-#endif
-        LaneIO.StoreUnchecked(V, destination, offset);
-    }
+    public void StoreNonTemporal(Span<float> destination, int offset = 0)
+        => LaneIO.StoreNonTemporal(V, destination, offset);
 
     /// <summary>
     /// Masked store: only active lanes write. Safe at buffer tails.
@@ -172,47 +139,21 @@ public readonly struct VFloat : IEquatable<VFloat>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat MulAdd(VFloat a, VFloat b, VFloat c)
+#if NET9_0_OR_GREATER
+        => new(Vector.MultiplyAddEstimate(a.V, b.V, c.V));
+#else
     {
-#if NET8_0_OR_GREATER
-        if (System.Runtime.Intrinsics.X86.Avx512F.IsSupported && Vector<float>.Count == 16)
-        {
-            var r = System.Runtime.Intrinsics.X86.Avx512F.FusedMultiplyAdd(
-                System.Runtime.Intrinsics.Vector512.AsVector512(a.V),
-                System.Runtime.Intrinsics.Vector512.AsVector512(b.V),
-                System.Runtime.Intrinsics.Vector512.AsVector512(c.V));
-            return new VFloat(System.Runtime.Intrinsics.Vector512.AsVector(r));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Fma.IsSupported && Vector<float>.Count == 8)
-        {
-            var r = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(
-                System.Runtime.Intrinsics.Vector256.AsVector256(a.V),
-                System.Runtime.Intrinsics.Vector256.AsVector256(b.V),
-                System.Runtime.Intrinsics.Vector256.AsVector256(c.V));
-            return new VFloat(System.Runtime.Intrinsics.Vector256.AsVector(r));
-        }
-
-        if (System.Runtime.Intrinsics.X86.Fma.IsSupported && Vector<float>.Count == 4)
-        {
-            var r = System.Runtime.Intrinsics.X86.Fma.MultiplyAdd(
-                System.Runtime.Intrinsics.Vector128.AsVector128(a.V),
-                System.Runtime.Intrinsics.Vector128.AsVector128(b.V),
-                System.Runtime.Intrinsics.Vector128.AsVector128(c.V));
-            return new VFloat(System.Runtime.Intrinsics.Vector128.AsVector(r));
-        }
-
-        if (System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported && Vector<float>.Count == 4)
-        {
-            // NEON fmla computes addend + left*right (one instruction, one rounding).
-            var r = System.Runtime.Intrinsics.Arm.AdvSimd.FusedMultiplyAdd(
-                System.Runtime.Intrinsics.Vector128.AsVector128(c.V),
-                System.Runtime.Intrinsics.Vector128.AsVector128(a.V),
-                System.Runtime.Intrinsics.Vector128.AsVector128(b.V));
-            return new VFloat(System.Runtime.Intrinsics.Vector128.AsVector(r));
-        }
-#endif
+        if (SimdDispatch.Avx512FGang())
+            return new(Avx512F.FusedMultiplyAdd(a.V.AsVector512(), b.V.AsVector512(), c.V.AsVector512()).AsVector());
+        if (SimdDispatch.FmaGang256())
+            return new(Fma.MultiplyAdd(a.V.AsVector256(), b.V.AsVector256(), c.V.AsVector256()).AsVector());
+        if (SimdDispatch.FmaGang128())
+            return new(Fma.MultiplyAdd(a.V.AsVector128(), b.V.AsVector128(), c.V.AsVector128()).AsVector());
+        if (SimdDispatch.AdvSimdGang())
+            return new(AdvSimd.FusedMultiplyAdd(c.V.AsVector128(), a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return (a * b) + c;
     }
+#endif
 
     /// <summary>
     /// Bitcast: reinterpret the 32 bits of each lane as an int (no conversion).
@@ -225,7 +166,9 @@ public readonly struct VFloat : IEquatable<VFloat>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat Select(VMask mask, VFloat ifTrue, VFloat ifFalse)
-        => Avx.IsSupported && LaneCount == 8
+        // A precomputed mask lowers to three logical operations with
+        // ConditionalSelect on AVX2. Keep the single blend for divergent loops.
+        => SimdDispatch.AvxGang()
             ? new(Avx.BlendVariable(ifFalse.V.AsVector256(), ifTrue.V.AsVector256(), mask.Bits.AsVector256().AsSingle()).AsVector())
             : new(Vector.ConditionalSelect(mask.Bits, ifTrue.V, ifFalse.V));
 

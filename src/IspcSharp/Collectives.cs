@@ -17,15 +17,7 @@ public static partial class Reduce
     public static bool Equal(VInt value, out int shared)
     {
         shared = value.V[0];
-        // Broadcast lane zero directly. The equality check and the scalar
-        // table index can then be computed independently.
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
-        {
-            var keys = value.V.AsVector256();
-            return keys == Avx2.BroadcastScalarToVector256(keys.GetLower());
-        }
-
-        return Vector.EqualsAll(value.V, new Vector<int>(shared));
+        return SimdDispatch.AllEqual(value.V, shared);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -202,7 +194,7 @@ public static partial class Memory
     {
         if (Reduce.Equal(keys, out int key))
             return new Vector<int>(source[key]);
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             CheckGatherIndices(keys, VMask.All, source.Length);
             return Avx2.GatherVector256(ptr, keys.V.AsVector256(), 4).AsVector();
@@ -228,49 +220,6 @@ public static partial class Memory
         }
     }
 
-    private static class ProcessorPolicy
-    {
-        // Cache cost hints once. All instruction dispatch still checks
-        // the runtime's ISA support, including when features are disabled.
-        internal static readonly (int Samples, int MixedPer64, bool Prefer256BitStreams) Settings = Select();
-
-        private static (int, int, bool) Select()
-        {
-            if (VInt.LaneCount == 4)
-                return (32, 0, false);
-            if (!X86Base.IsSupported)
-                return (16, 10, false);
-
-            var (maxLeaf, ebx, ecx, edx) = X86Base.CpuId(0, 0);
-            // "GenuineIntel" in EBX, EDX, ECX. Query hardware even when
-            // the runtime disables AVX-512 in a comparison run.
-            if (maxLeaf >= 7 && ebx == 0x756e6547 && edx == 0x49656e69 &&
-                ecx == 0x6c65746e && (X86Base.CpuId(7, 0).Ebx & (1 << 16)) != 0)
-            {
-                return (32, 0, false);
-            }
-
-            // Zen 3 reaches break-even near 90% sharing. Use the family
-            // and model ranges from LLVM compiler-rt's x86 CPU model.
-            if (maxLeaf >= 1 && ebx == 0x68747541 && edx == 0x69746e65 && ecx == 0x444d4163)
-            {
-                int signature = X86Base.CpuId(1, 0).Eax;
-                int family = ((signature >> 8) & 15) + ((signature >> 20) & 255);
-                int model = ((signature >> 4) & 15) | ((signature >> 12) & 240);
-                if (family == 0x19 && model is <= 0x0f or (>= 0x20 and <= 0x5f))
-                    return (16, 6, false);
-
-                // On AVX-512 family 19h (Zen 4), use 256-bit operations
-                // for the two bandwidth-bound streams. Keep the wider
-                // arithmetic path on family 1Ah and the other targets.
-                if (family == 0x19 && Avx512F.IsSupported)
-                    return (64, 10, true);
-            }
-
-            return Avx512F.IsSupported ? (64, 10, false) : (16, 10, false);
-        }
-    }
-
     // The caller validated the complete range and rounded it to full gangs.
     // This is only a dispatch decision. The broadcast loop rechecks every key.
     private static bool MostlyShared(ref int input, int start, int stop)
@@ -292,7 +241,7 @@ public static partial class Memory
         // Four lanes save fewer reads per broadcast, so require more sharing.
         // With fast AVX-512 gathers a larger sample avoids rejecting
         // nearly uniform blocks by chance.
-        var (samples, mixedPer64, _) = ProcessorPolicy.Settings;
+        var (samples, mixedPer64, _) = SimdDispatch.ProcessorPolicy.Settings;
         int half = Math.Min(samples, count / 2);
         int budget = half * mixedPer64 / 32;
         for (int j = 0; j < half; j++)
@@ -342,24 +291,45 @@ public static partial class Lanes
         => Shuffle(a, indices) | Shuffle(b, indices - (short)VShort.LaneCount);
 
     public static VByte Shuffle(VByte a, VByte b, VByte indices)
-        => Shuffle(a, indices) | Shuffle(b, indices - (byte)VByte.LaneCount);
+    {
+        if (SimdDispatch.Avx512VbmiGang())
+        {
+            var idx = indices.V.AsVector512();
+            var data = Avx512Vbmi.PermuteVar64x8x2(a.V.AsVector512(), idx, b.V.AsVector512());
+            return new VByte((data & Vector512.LessThan(idx, Vector512.Create((byte)128))).AsVector());
+        }
+
+        if (SimdDispatch.Avx512VbmiVLGang())
+        {
+            var idx = indices.V.AsVector256();
+            var data = Avx512Vbmi.VL.PermuteVar32x8x2(a.V.AsVector256(), idx, b.V.AsVector256());
+            return new VByte((data & Vector256.LessThan(idx, Vector256.Create((byte)64))).AsVector());
+        }
+
+        return Shuffle(a, indices) | Shuffle(b, indices - (byte)VByte.LaneCount);
+    }
 
     public static VInt ExclusiveScanAdd(VInt value, VMask mask)
         => ExclusiveScanAdd(VInt.Select(mask, value, VInt.Zero));
 
     public static VInt ExclusiveScanAdd(VInt value)
     {
-        if (Avx2.IsSupported && VInt.LaneCount == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             // Scan each 128-bit half, then carry lane 3 into the upper half.
             var x = value.V.AsVector256();
             var sums = x + Avx2.ShiftLeftLogical128BitLane(x.AsByte(), 4).AsInt32();
             sums += Avx2.ShiftLeftLogical128BitLane(sums.AsByte(), 8).AsInt32();
             var carry = Avx2.Permute2x128(sums, sums, 0x08);
-            return new VInt((sums - x + Avx2.Shuffle(carry, 0xff)).AsVector());
+#if NET10_0_OR_GREATER
+            var broadcast = Vector256.Shuffle(carry, Vector256.Create(3, 3, 3, 3, 7, 7, 7, 7));
+#else
+            var broadcast = Avx2.Shuffle(carry, 0xff);
+#endif
+            return new VInt((sums - x + broadcast).AsVector());
         }
 
-        if (Avx512F.IsSupported && VInt.LaneCount == 16)
+        if (SimdDispatch.Avx512FGang())
         {
             var v = value.V.AsVector512();
             var zero = Vector512<int>.Zero;
@@ -370,7 +340,7 @@ public static partial class Lanes
             return new VInt((sums - v).AsVector());
         }
 
-        if (VInt.LaneCount == 4 && Sse2.IsSupported)
+        if (SimdDispatch.Sse2Gang())
         {
             var v = value.V.AsVector128();
             var sums = v + Sse2.ShiftLeftLogical128BitLane(v.AsByte(), 4).AsInt32();
@@ -378,7 +348,7 @@ public static partial class Lanes
             return new VInt((sums - v).AsVector());
         }
 
-        if (VInt.LaneCount == 4 && AdvSimd.IsSupported)
+        if (SimdDispatch.AdvSimdGang())
         {
             var v = value.V.AsVector128();
             var zero = Vector128<int>.Zero;

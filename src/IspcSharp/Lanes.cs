@@ -1,5 +1,8 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Wasm;
+using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
 
@@ -244,6 +247,24 @@ public static partial class Lanes
     public static VByte Shuffle(VByte v, VByte indices)
     {
 #if NET8_0_OR_GREATER
+        // VPERMB wraps indices. Clear invalid lanes to match Vector.Shuffle.
+        if (SimdDispatch.Avx512VbmiGang())
+        {
+            var idx = indices.V.AsVector512();
+            var data = Avx512Vbmi.PermuteVar64x8(v.V.AsVector512(), idx);
+            return new VByte((data & Vector512.LessThan(idx, Vector512.Create((byte)64))).AsVector());
+        }
+
+        if (SimdDispatch.Avx512VbmiVLGang())
+        {
+            var idx = indices.V.AsVector256();
+            var data = Avx512Vbmi.VL.PermuteVar32x8(v.V.AsVector256(), idx);
+            return new VByte((data & Vector256.LessThan(idx, Vector256.Create((byte)32))).AsVector());
+        }
+
+        if (SimdDispatch.WasmGang())
+            return new VByte(PackedSimd.Swizzle(v.V.AsVector128(), indices.V.AsVector128()).AsVector());
+
         if (VByte.LaneCount == 64)
         {
             return new VByte(System.Runtime.Intrinsics.Vector512.AsVector(

@@ -95,7 +95,7 @@ internal sealed partial class RuntimeExample
                     pair + "using var z = gpu.Allocate<int>(256); KERNEL_Gpu(gpu,a,b,z); return z.Download();");
                 break;
             case ("PackedMath", "Dot"):
-                string other = element == "byte" ? "sbyte" : element;
+                string other = element switch { "byte" => "sbyte", "ushort" => "short", _ => element };
                 Bulk($"int K({element}[] x, {other}[] y) => PackedMath.Dot(x,y)",
                     $"var x = Enumerable.Range(0,513).Select(i => ({element})(i-37)).ToArray(); var y = x.Select(i => ({other})(3-i)).ToArray();",
                     "int", "return [HOST_Simd(x,y)];", pair + "return [KERNEL_Gpu(gpu,a,b)];");

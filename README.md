@@ -45,6 +45,18 @@ public static partial class Kernels
 
 The result is `-4, 0, 2, 6, 10, 16, 26, 42, 68`. Use `Scale` to debug the scalar loop, `Scale_Simd` for one thread or `Scale_ParallelSimd` for larger independent batches.
 
+### SIMD width
+
+For independent contiguous operations, generated CPU loops can process several gangs together. They check hardware acceleration for 512 bits first, then 256 bits, and use the ordinary gang loop and scalar tail for the remainder. The runtime can accelerate these fixed widths even when `System.Numerics.Vector<T>` is narrower. The runtime and generated code share [SimdDispatch](src/IspcSharp/CompilerServices/SimdDispatch.cs) for CPU feature checks. Use matching versions of the runtime and source generator.
+
+Bulk operations retain their tuned dispatch, including the 256-bit preference for bandwidth-bound float and short streams on Zen 4.
+
+`Spmd.LaneCount` and the manual SIMD types still follow `Vector<T>`. Operations that depend on gang boundaries, such as lane indexing, masked control flow, shifted overlaps and floating-point sums, keep their existing grouping.
+
+CPU kernels select instructions by operation. For example, packed dots use VNNI, ARM dot products or WebAssembly SIMD where applicable. `PackedMath.Dot(ReadOnlySpan<ushort>, ReadOnlySpan<short>)` multiplies unsigned samples by signed coefficients with wrapping 32-bit accumulation. Signed Q15 loops of the form `dst[i] = (short)Math.Clamp(acc[i] + (((x[i] * y[i]) + 16384) >> 15), short.MinValue, short.MaxValue)` round before saturating the final sum.
+
+On .NET 10 and later, experimental ARM SVE and SVE2 paths require the active vector length to match the gang. Other widths keep the existing fallbacks. Run `dotnet run -c Release --project benchmarks/IspcSharp.Benchmarks -- --filter '*InstructionSetBench*'` to check these kernels on a target machine. The benchmark banner reports available CPU features.
+
 ### Manual SIMD loops
 
 In a static `[Spmd]` method, keep your existing inline callback and call the generated companion for the optimized loop.

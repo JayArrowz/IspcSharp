@@ -2,6 +2,8 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.Wasm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -9,11 +11,40 @@ namespace IspcSharp;
 /// <summary>Integer bit operations. Counts stay in their original lane width.</summary>
 public static class LaneBits
 {
+    // Vector<T> lacks a generic ExtractMostSignificantBits. Choose by
+    // vector size so all four mask types share the same JIT-folded path.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong ToBitmask<T>(Vector<T> bits) where T : struct
+    {
+        if (Vector<byte>.Count == 64)
+            return bits.AsVector512().ExtractMostSignificantBits();
+        if (Vector<byte>.Count == 32)
+            return bits.AsVector256().ExtractMostSignificantBits();
+        if (Vector<byte>.Count == 16)
+            return bits.AsVector128().ExtractMostSignificantBits();
+        return ToBitmaskPortable(bits);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ulong ToBitmaskPortable<T>(Vector<T> bits) where T : struct
+    {
+        if (Vector<T>.Count > 64)
+            throw new NotSupportedException($"ToBitmask needs <= 64 lanes, gang is {Vector<T>.Count}");
+        ulong mask = 0;
+        for (int i = 0; i < Vector<T>.Count; i++)
+        {
+            if (!bits[i].Equals(default(T)))
+                mask |= 1UL << i;
+        }
+
+        return mask;
+    }
+
     /// <summary>Bit i is the parity of input bits 0 through i, inclusive.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong PrefixXor(ulong bits)
     {
-        if (Pclmulqdq.IsSupported)
+        if (SimdDispatch.HasPclmulqdq())
         {
             // Each coefficient of this polynomial product is one prefix parity.
             return Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(bits),
@@ -47,7 +78,7 @@ public static class LaneBits
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VInt PopCount(VInt x)
     {
-        if (Avx2.IsSupported && Vector<int>.Count == 8)
+        if (SimdDispatch.Avx2Gang())
         {
             var input = x.V.AsVector256().AsByte();
             // Each half of VPSHUFB needs its own copy of the 4-bit population counts.
@@ -61,6 +92,22 @@ public static class LaneBits
             return new(Avx2.MultiplyAddAdjacent(pairs, Vector256.Create((short)1)).AsVector());
         }
 
+#if NET10_0_OR_GREATER
+        if (SimdDispatch.SveGang())
+            return new(SimdDispatch.SvePopCount(x.V));
+#endif
+        if (SimdDispatch.AdvSimdGang())
+        {
+            var bytes = AdvSimd.PopCount(x.V.AsVector128().AsByte());
+            return new(AdvSimd.AddPairwiseWidening(AdvSimd.AddPairwiseWidening(bytes)).AsInt32().AsVector());
+        }
+
+        if (SimdDispatch.WasmGang())
+        {
+            var bytes = PackedSimd.PopCount(x.V.AsVector128().AsByte());
+            return new(PackedSimd.AddPairwiseWidening(PackedSimd.AddPairwiseWidening(bytes)).AsInt32().AsVector());
+        }
+
         var v = Vector.AsVectorUInt32(x.V);
         v -= (v >> 1) & new Vector<uint>(0x55555555);
         v = (v & new Vector<uint>(0x33333333)) + ((v >> 2) & new Vector<uint>(0x33333333));
@@ -70,6 +117,10 @@ public static class LaneBits
 
     public static VInt LeadingZeros(VInt x)
     {
+        if (SimdDispatch.Avx512CDGang())
+            return new(Avx512CD.LeadingZeroCount(x.V.AsVector512()).AsVector());
+        if (SimdDispatch.Avx512CDVLGang())
+            return new(Avx512CD.VL.LeadingZeroCount(x.V.AsVector256()).AsVector());
         var v = Vector.AsVectorUInt32(x.V);
         v |= v >> 1;
         v |= v >> 2;
@@ -81,15 +132,15 @@ public static class LaneBits
 
     public static VInt TrailingZeros(VInt x) => PopCount(new VInt(~x.V & (x.V - Vector<int>.One)));
 
-    public static uint Deposit(uint x, uint mask) => Bmi2.IsSupported
+    public static uint Deposit(uint x, uint mask) => SimdDispatch.HasBmi2()
         ? Bmi2.ParallelBitDeposit(x, mask) : (uint)Deposit((ulong)x, mask);
 
-    public static uint Extract(uint x, uint mask) => Bmi2.IsSupported
+    public static uint Extract(uint x, uint mask) => SimdDispatch.HasBmi2()
         ? Bmi2.ParallelBitExtract(x, mask) : (uint)Extract((ulong)x, mask);
 
     public static ulong Deposit(ulong x, ulong mask)
     {
-        if (Bmi2.X64.IsSupported)
+        if (SimdDispatch.HasBmi2X64())
             return Bmi2.X64.ParallelBitDeposit(x, mask);
         ulong result = 0;
         while (mask != 0)
@@ -105,7 +156,7 @@ public static class LaneBits
 
     public static ulong Extract(ulong x, ulong mask)
     {
-        if (Bmi2.X64.IsSupported)
+        if (SimdDispatch.HasBmi2X64())
             return Bmi2.X64.ParallelBitExtract(x, mask);
         ulong result = 0;
         for (ulong bit = 1; mask != 0; bit <<= 1)

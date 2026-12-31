@@ -192,6 +192,7 @@ host	M:IspcSharp.Mismatch.ToString
 kernel	M:IspcSharp.PackedMath.Dot(System.ReadOnlySpan{System.Byte},System.ReadOnlySpan{System.SByte})
 kernel	M:IspcSharp.PackedMath.Dot(System.ReadOnlySpan{System.Int16},System.ReadOnlySpan{System.Int16})
 kernel	M:IspcSharp.PackedMath.Dot(System.ReadOnlySpan{System.SByte},System.ReadOnlySpan{System.SByte})
+kernel	M:IspcSharp.PackedMath.Dot(System.ReadOnlySpan{System.UInt16},System.ReadOnlySpan{System.Int16})
 probe	M:IspcSharp.Reduce.Add(IspcSharp.VByte)
 probe	M:IspcSharp.Reduce.Add(IspcSharp.VByte,IspcSharp.VMaskB)
 probe	M:IspcSharp.Reduce.Add(IspcSharp.VDouble)

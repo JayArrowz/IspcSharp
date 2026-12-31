@@ -114,10 +114,16 @@ public static class Program
         Console.WriteLine($"Vector<short>    : Count={System.Numerics.Vector<short>.Count}");
         Console.WriteLine($"Vector<byte>     : Count={System.Numerics.Vector<byte>.Count}");
 #if NET8_0_OR_GREATER
-        bool x = System.Runtime.Intrinsics.X86.Avx2.IsSupported;
         Console.WriteLine($"x86 ISA          : SSE2={System.Runtime.Intrinsics.X86.Sse2.IsSupported} AVX2={System.Runtime.Intrinsics.X86.Avx2.IsSupported} " +
                           $"AVX-512F={System.Runtime.Intrinsics.X86.Avx512F.IsSupported} AVX-512DQ={System.Runtime.Intrinsics.X86.Avx512DQ.IsSupported} FMA={System.Runtime.Intrinsics.X86.Fma.IsSupported}");
-        Console.WriteLine($"ARM ISA          : AdvSimd(NEON)={System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported}");
+        Console.WriteLine($"AVX-512 subsets  : BW={System.Runtime.Intrinsics.X86.Avx512BW.IsSupported} VBMI={System.Runtime.Intrinsics.X86.Avx512Vbmi.IsSupported} VBMI2={System.Runtime.Intrinsics.X86.Avx512Vbmi2.IsSupported}");
+        Console.WriteLine($"AVX-VNNI         : Base={System.Runtime.Intrinsics.X86.AvxVnni.IsSupported} INT8={System.Runtime.Intrinsics.X86.AvxVnniInt8.IsSupported} INT16={System.Runtime.Intrinsics.X86.AvxVnniInt16.IsSupported}");
+        Console.WriteLine($"AVX10            : v1={System.Runtime.Intrinsics.X86.Avx10v1.IsSupported} v2={System.Runtime.Intrinsics.X86.Avx10v2.IsSupported}");
+        Console.WriteLine($"ARM ISA          : AdvSimd(NEON)={System.Runtime.Intrinsics.Arm.AdvSimd.IsSupported} Dp={System.Runtime.Intrinsics.Arm.Dp.IsSupported} Rdm={System.Runtime.Intrinsics.Arm.Rdm.IsSupported}");
+#pragma warning disable SYSLIB5003
+        Console.WriteLine($"ARM scalable SIMD: SVE={System.Runtime.Intrinsics.Arm.Sve.IsSupported} SVE2={System.Runtime.Intrinsics.Arm.Sve2.IsSupported}");
+#pragma warning restore SYSLIB5003
+        Console.WriteLine($"Wasm SIMD        : PackedSimd={System.Runtime.Intrinsics.Wasm.PackedSimd.IsSupported}");
 #endif
         string? pref = Environment.GetEnvironmentVariable("DOTNET_PreferredVectorBitWidth");
         Console.WriteLine($"PreferredVectorBitWidth env : {(string.IsNullOrEmpty(pref) ? "(unset, JIT default)" : pref)}");

@@ -23,6 +23,39 @@ internal static partial class StreamKernels
 
 public class FloatStreamTests
 {
+    [Fact]
+    public void MulAddPreservesHardwareRoundingForBothPrecisions()
+    {
+        // A separately rounded product becomes exactly one.
+        float ef = MathF.BitIncrement(1f) - 1f;
+        double ed = Math.BitIncrement(1d) - 1d;
+        bool fused = System.Runtime.Intrinsics.X86.Fma.IsSupported ||
+            System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported;
+        var floats = VFloat.MulAdd(1f + ef, 1f - ef, -1f);
+        var doubles = VDouble.MulAdd(1d + ed, 1d - ed, -1d);
+        Assert.Equal(new Vector<float>(fused ? -ef * ef : 0f), floats.V);
+        Assert.Equal(new Vector<double>(fused ? -ed * ed : 0d), doubles.V);
+    }
+
+    [Fact]
+    public void StreamingStoresWriteExactlyOneVectorAtEveryAlignment()
+    {
+        var floats = new float[3 * VFloat.LaneCount];
+        var doubles = new double[3 * VDouble.LaneCount];
+        for (int offset = 1; offset <= VFloat.LaneCount; offset++)
+        {
+            Array.Fill(floats, -1f);
+            Array.Fill(doubles, -1d);
+            VInt.ProgramIndex.ToFloat().StoreNonTemporal(floats, offset);
+            VDouble.One.StoreNonTemporal(doubles, offset);
+            Memory.StoreFence();
+            for (int i = 0; i < floats.Length; i++)
+                Assert.Equal((uint)(i - offset) < VFloat.LaneCount ? i - offset : -1f, floats[i]);
+            for (int i = 0; i < doubles.Length; i++)
+                Assert.Equal((uint)(i - offset) < VDouble.LaneCount ? 1d : -1d, doubles[i]);
+        }
+    }
+
     [Theory]
     [InlineData(1024)]
     [InlineData(1 << 21)]
