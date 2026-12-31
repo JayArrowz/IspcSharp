@@ -120,6 +120,30 @@ public class FloatStreamTests
     }
 
     [Fact]
+    public void StreamingSumPreservesPeelPairsAndTail()
+    {
+        const int end = 32767;
+        float[] a = new float[end], b = new float[end], expected = new float[end], dst = new float[1 << 21];
+        for (int i = 0; i < end; i++)
+        {
+            a[i] = i;
+            b[i] = i * 2;
+            expected[i] = i * 3;
+        }
+
+        for (int start = 0; start < 16; start++)
+        {
+            Array.Fill(dst, -1f, 0, end + 1);
+            int next = Memory.AddBlocks(a, b, dst, start, end);
+            if (System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported)
+                Assert.Equal(end - ((end - start) % VFloat.LaneCount), next);
+            Assert.False(dst.AsSpan(0, start).ContainsAnyExcept(-1f));
+            Assert.True(dst.AsSpan(start, next - start).SequenceEqual(expected.AsSpan(start, next - start)));
+            Assert.False(dst.AsSpan(next, end + 1 - next).ContainsAnyExcept(-1f));
+        }
+    }
+
+    [Fact]
     public void ShiftedOverlapRetainsOriginalVectorBoundaries()
     {
         const int N = 1027;

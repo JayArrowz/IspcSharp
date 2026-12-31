@@ -247,6 +247,20 @@ public static partial class Memory
                         value.StoreAligned(dst + i);
                 }
             }
+            else if (SimdDispatch.AdvSimdArm64Gang() && typeof(TOp) == typeof(Sum))
+            {
+                // Load and store a cache line in pairs. Keep the aligned peel,
+                // fence and overlapping last vector shared with the other streams.
+                for (; i <= stop - 16; i += 16)
+                {
+                    var (a0, a1) = AdvSimd.Arm64.LoadPairVector128(x + i);
+                    var (b0, b1) = AdvSimd.Arm64.LoadPairVector128(y + i);
+                    var (a2, a3) = AdvSimd.Arm64.LoadPairVector128(x + i + 8);
+                    var (b2, b3) = AdvSimd.Arm64.LoadPairVector128(y + i + 8);
+                    AdvSimd.Arm64.StorePairNonTemporal(dst + i, a0 + b0, a1 + b1);
+                    AdvSimd.Arm64.StorePairNonTemporal(dst + i + 8, a2 + b2, a3 + b3);
+                }
+            }
             else
             {
                 for (; i <= stop - (4 * w); i += 4 * w)

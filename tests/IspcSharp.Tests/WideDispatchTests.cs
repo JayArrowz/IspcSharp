@@ -93,9 +93,11 @@ public class WideDispatchTests
     public void StreamCostModelDoesNotDisableUnrelatedWideOperations()
     {
         bool prefer256 = false;
+        bool intel = false;
         if (Avx512F.IsSupported)
         {
             var (_, ebx, ecx, edx) = X86Base.CpuId(0, 0);
+            intel = ebx == 0x756e6547 && edx == 0x49656e69 && ecx == 0x6c65746e;
             int signature = X86Base.CpuId(1, 0).Eax;
             int family = ((signature >> 8) & 15) + ((signature >> 20) & 255);
             prefer256 = ebx == 0x68747541 && edx == 0x69746e65 && ecx == 0x444d4163 && family == 0x19;
@@ -103,6 +105,9 @@ public class WideDispatchTests
 
         bool wide = Vector512.IsHardwareAccelerated;
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<float>(8));
+        Assert.Equal(wide && !prefer256 && !intel, SimdDispatch.CanWidenOffset512(8));
+        Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenOffset512(4));
+        Assert.False(SimdDispatch.CanWidenOffset512(16));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<byte>(32));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<short>(16));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenStream512<uint>(8));
@@ -123,7 +128,14 @@ public class WideDispatchTests
                 public static void Map(ReadOnlySpan<float> x, Span<float> y, int n)
                 {
                     foreach (int i in Spmd.Range(n))
-                        y[i] = x[i] * 2f;
+                        y[i] = (x[i] + 1f) * 2f;
+                }
+
+                [Spmd]
+                public static void Offset(float[] x, float[] y, int n)
+                {
+                    foreach (int i in Spmd.Range(n))
+                        y[i] = x[i] + 1f;
                 }
 
                 [Spmd]
@@ -185,6 +197,9 @@ public class WideDispatchTests
         Assert.Contains("Vector512.LoadUnsafe", map);
         Assert.Contains("Vector256.LoadUnsafe", map);
         Assert.Contains("!global::System.MemoryExtensions.Overlaps<float>", map);
+        Assert.Contains("CanWidenOffset512(__w)", Kernel("Offset"));
+        Assert.DoesNotContain("CanWidenOffset512", map);
+        Assert.Contains("Vector256.LoadUnsafe", Kernel("Offset"));
         Assert.Contains("Memory.AddBlocks", Kernel("Sum"));
         Assert.DoesNotContain("CanWiden", Kernel("Sum"));
         Assert.DoesNotContain("CanWiden", Kernel("Fold"));

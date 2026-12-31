@@ -51,6 +51,7 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
     {
         var body = new StringBuilder();
         string? output = null;
+        bool offsetOnly = false;
         foreach (var statement in block.Statements)
         {
             if (output != null)
@@ -75,6 +76,7 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                 Value(args[0].Expression) is { } value)
             {
                 output = args[1].Expression.ToString();
+                offsetOnly = element == "float" && block.Statements.Count == 1 && IsOffset(args[0].Expression);
                 _ = body.AppendLine($"        {Fixed}WIDTH.StoreUnsafe({value}, ref {output}, (uint)__i);");
             }
             else
@@ -122,6 +124,7 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
 
             string probe = bits switch
             {
+                512 when offsetOnly => "CanWidenOffset512",
                 512 when _variableShifts => "CanWidenShifts512",
                 512 when _intProducts >= 2 => $"CanWidenProducts512<{element}>",
                 512 => $"CanWidenStream512<{element}>",
@@ -169,6 +172,28 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
             _ = result.AppendLine("#endif");
         return result.ToString();
     }
+
+    // Look through the wrapper of the stored value only. A nested add in
+    // a more expensive expression should retain the ordinary stream policy.
+    private bool IsOffset(ExpressionSyntax e) => e switch
+    {
+        ParenthesizedExpressionSyntax p => IsOffset(p.Expression),
+        MemberAccessExpressionSyntax { Name.Identifier.Text: "V" } v => IsOffset(v.Expression),
+        BinaryExpressionSyntax { OperatorToken.Text: "+", Left: var x, Right: var y }
+            => (IsFloatLoad(x) && IsBroadcast(y)) || (IsBroadcast(x) && IsFloatLoad(y)),
+        _ => false
+    };
+
+    private static bool IsFloatLoad(ExpressionSyntax e)
+        => e is ObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: 1 } args } &&
+            args[0].Expression is InvocationExpressionSyntax call && call.Expression.ToString() == Numerics + ".LoadUnsafe";
+
+    private bool IsBroadcast(ExpressionSyntax e) => e switch
+    {
+        IdentifierNameSyntax id => plan.Broadcasts.ContainsKey(id.Identifier.Text),
+        ObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: 1 } args } => Scalar(args[0].Expression),
+        _ => false
+    };
 
     private static void EmitFour(StringBuilder result, string count, string code, string indent)
     {

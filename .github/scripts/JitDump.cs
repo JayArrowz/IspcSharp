@@ -31,7 +31,8 @@ foreach (var type in assembly.GetTypes())
             (method.Name.Contains("_ParallelSimd>", StringComparison.Ordinal) && !method.Name.Contains("__WideProducts", StringComparison.Ordinal)) ||
             method.Name is "TopKSimd" or "Pack64Auto" or "WidenSimd" or "NarrowSimd" or "MaskWalk" or "SimdVByte" or
                 "LaneShiftSimd" or "RotateSimd" or "ShuffleSimd" or "SimdVShort" or "Full64Simd" or "Pack32Simd" or
-                "ArgMinMaxSimd" or "Separate" or "Plain" or "AnyGuards" ||
+                "ArgMinMaxSimd" or "Separate" or "Plain" or "AnyGuards" or "WalkDense" or "WalkBatches" ||
+            method.Name == "SparseTableLevel_ParallelSimd" ||
             (Vector512.IsHardwareAccelerated && method.Name.Contains("__WideProducts512", StringComparison.Ordinal)) ||
             (Vector256.IsHardwareAccelerated && method.Name.Contains("__WideProducts256", StringComparison.Ordinal)))
         {
@@ -48,6 +49,9 @@ foreach (var (typeName, methodName) in new[]
     ("IspcSharp.Reduce", "TopK"),
     ("IspcSharp.Reduce", "SumBytes"),
     ("IspcSharp.Memory", "Lookup"),
+    ("IspcSharp.Memory", "MostlyShared"),
+    ("IspcSharp.Memory+IntLookup", "IsLogTable"),
+    ("IspcSharp.HalfMath", "Apply"),
     ("IspcSharp.Memory", "LookupIndependent"),
     ("IspcSharp.Memory", "PackDense"),
     ("IspcSharp.Memory", "WalkSparse"),
@@ -62,5 +66,17 @@ foreach (var (typeName, methodName) in new[]
     {
         if (method.Name == methodName && !method.ContainsGenericParameters)
             RuntimeHelpers.PrepareMethod(method.MethodHandle);
+    }
+}
+
+// Large disjoint streams bypass the cached loop in the generated method.
+// Prepare both value-type specializations without executing either kernel.
+if (runtime.GetType("IspcSharp.Memory") is { } memory &&
+    memory.GetMethod("AlignedBlocks", Flags) is { IsGenericMethodDefinition: true } blocks)
+{
+    foreach (string operation in new[] { "Sum", "ScaledSum" })
+    {
+        if (memory.GetNestedType(operation, BindingFlags.NonPublic) is { } op)
+            RuntimeHelpers.PrepareMethod(blocks.MakeGenericMethod(op).MethodHandle);
     }
 }

@@ -25,6 +25,11 @@ public static partial class SimdDispatch
     public static bool CanWidenStream512<T>(int lanes) where T : unmanaged
         => CanWiden512<T>(lanes) && (Unsafe.SizeOf<T>() > 4 || !ProcessorPolicy.Settings.Prefer256BitStreams);
 
+    /// <summary>Keep float offset maps at gang width where wider stores lost bandwidth.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanWidenOffset512(int lanes)
+        => CanWidenStream512<float>(lanes) && (lanes != 8 || !ProcessorPolicy.Settings.Prefer256BitOffsets);
+
     /// <summary>Keep dependent 32-bit integer products at gang width on Intel AVX-512.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanWidenProducts512<T>(int lanes) where T : unmanaged
@@ -95,6 +100,12 @@ public static partial class SimdDispatch
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool AvxGang() => Avx.IsSupported && Vector<byte>.Count == 32;
+
+    // The two comparisons won on Windows AVX2. Keep the signed-pi fold
+    // on Linux and wider targets where it shortened both trig loops.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool UseSplitTrigFold()
+        => System.OperatingSystem.IsWindows() && Avx2Gang() && !Avx512F.IsSupported;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Sse2Gang() => Sse2.IsSupported && Vector<byte>.Count == 16;
@@ -379,7 +390,8 @@ public static partial class SimdDispatch
         // Cache cost hints once. All instruction dispatch still checks
         // the runtime's ISA support, including when features are disabled.
         internal readonly record struct Hints(int Samples, int MixedPer64, bool Prefer256BitStreams = false,
-            bool SparseWalk = false, bool Prefer256BitProducts = false, bool Prefer256BitByteSum = false);
+            bool SparseWalk = false, bool Prefer256BitProducts = false, bool Prefer256BitByteSum = false,
+            bool Prefer256BitOffsets = false);
 
         internal static readonly Hints Settings = Select();
 
@@ -398,8 +410,8 @@ public static partial class SimdDispatch
             {
                 // The Xeon multiply chains are faster at 256 bits, even
                 // though compression and saturating byte arithmetic benefit
-                // from 512. The SAD reduction also ran faster with YMM.
-                return new(32, 0, Prefer256BitProducts: true, Prefer256BitByteSum: true);
+                // from 512. SAD and single-add float maps also won at 256.
+                return new(32, 0, Prefer256BitProducts: true, Prefer256BitByteSum: true, Prefer256BitOffsets: true);
             }
 
             // Zen 3 reaches break-even near 90% sharing. Use the family

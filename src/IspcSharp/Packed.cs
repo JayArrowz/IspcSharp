@@ -3,7 +3,6 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -131,28 +130,6 @@ public static partial class Memory
     private static Vector256<int> PrefixMask(int count)
         => Vector256.GreaterThan(Vector256.Create(count), Vector256.Create(0, 1, 2, 3, 4, 5, 6, 7));
 
-    // TBL selects bytes, so each active 32-bit lane contributes four indices.
-    private static class NeonPack
-    {
-        internal static readonly Vector128<byte>[] Indices = Build();
-
-        private static Vector128<byte>[] Build()
-        {
-            var table = new Vector128<byte>[16];
-            for (int bits = 1; bits < table.Length; bits++)
-            {
-                int index = 0;
-                foreach (int lane in new ActiveLanes((ulong)bits))
-                {
-                    for (int b = 0; b < 4; b++)
-                        table[bits] = table[bits].WithElement(index++, (byte)((lane * 4) + b));
-                }
-            }
-
-            return table;
-        }
-    }
-
     /// <summary>Write exactly the selected elements in lane order and return the count.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int PackedStoreActive(Span<float> destination, int offset, VFloat values, VMask mask)
@@ -211,16 +188,10 @@ public static partial class Memory
             fixed (int* ptr = prefix)
                 Avx2.MaskStore(ptr, PrefixMask(count), packed);
         }
-        else if (SimdDispatch.AdvSimdArm64Gang())
-        {
-            // The empty, single and full masks have already returned or stored.
-            var packed = AdvSimd.Arm64.VectorTableLookup(values.V.AsVector128().AsByte(), NeonPack.Indices[bits]).AsInt32();
-            packed.GetLower().StoreUnsafe(ref MemoryMarshal.GetReference(prefix));
-            if (count == 3)
-                prefix[2] = packed.GetElement(2);
-        }
         else
         {
+            // On NEON only two or three lanes remain. Walking the bits
+            // avoids a table load and a variable-length store after TBL.
             int i = 0;
             foreach (int lane in new ActiveLanes(bits))
                 prefix[i++] = values.V[lane];

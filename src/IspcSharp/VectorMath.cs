@@ -155,7 +155,13 @@ public static class VectorMath
     {
         // Beyond these the result is already +Inf / 0; clamping keeps k inside the range the
         // two-step scaling below can represent, and turns ±Inf into ordinary lanes.
+        // Both bounds are nonzero and the final select restores NaN inputs.
+        // Native min/max can therefore skip the IEEE tie and NaN fixups.
+#if NET9_0_OR_GREATER
+        var xc = new VFloat(Vector.MinNative(Vector.MaxNative(x.V, new Vector<float>(-104f)), new Vector<float>(89f)));
+#else
         var xc = Clamp(x, new VFloat(-104.0f), new VFloat(89.0f));
+#endif
 
         // k = round(x * log2e) without a float→int→float round trip: adding 1.5*2^23 lands in
         // [2^23, 2^24) where the spacing is 1, so the FPU rounds to an integer for us.
@@ -177,7 +183,12 @@ public static class VectorMath
         // 2^k as 2^k1 * 2^k2 (k1 + k2 = k): one factor cannot hold 2^128 (the exponent field
         // would read as Inf even where the result is still finite) or anything below 2^-126.
         // kb = k + 2*127 is positive, so the halves are valid biased exponents as they stand.
+#if NET9_0_OR_GREATER
+        // Every contributing lane is an exact integer in [-150, 128].
+        var kb = new VInt(Vector.ConvertToInt32Native(k.V)) + 254;
+#else
         var kb = VInt.FromFloatTruncate(k) + 254;
+#endif
         var k1 = kb >> 1;
         var k2 = kb - k1;
         var result = p * (k1 << 23).AsFloat() * (k2 << 23).AsFloat();
@@ -330,9 +341,20 @@ public static class VectorMath
         // Fold to [-π/2, π/2] for polynomial accuracy.
         //   sin(r) = sin(π - r)   for r in [π/2, π]
         //   sin(r) = sin(-π - r)  for r in [-π, -π/2]
-        // Copy the sign bit so both halves use one comparison and one subtraction.
-        var signedPi = new VFloat(new Vector<float>(Pi) | (r.V & new Vector<float>(-0.0f)));
-        r = VFloat.Select(Abs(r) > new VFloat(Pi * 0.5f), signedPi - r, r);
+        var halfPi = new VFloat(Pi * 0.5f);
+        if (SimdDispatch.UseSplitTrigFold())
+        {
+            var pi = new VFloat(Pi);
+            var foldHigh = r > halfPi;
+            var foldLow = r < -halfPi;
+            var folded = VFloat.Select(foldHigh, pi - r, -pi - r);
+            r = VFloat.Select(foldHigh | foldLow, folded, r);
+        }
+        else
+        {
+            var signedPi = new VFloat(new Vector<float>(Pi) | (r.V & new Vector<float>(-0.0f)));
+            r = VFloat.Select(Abs(r) > halfPi, signedPi - r, r);
+        }
 
         var r2 = r * r;
         var p = new VFloat(2.6019031e-6f);       // ~ +x⁹/9!

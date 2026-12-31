@@ -106,6 +106,34 @@ public class VectorMathTests
     }
 
     [Fact]
+    public void ExpPreservesExceptionalLanesAndExponentLimits()
+    {
+        float nan = BitConverter.Int32BitsToSingle(unchecked((int)0xffc12345));
+        float[] inputs = [nan, float.NegativeInfinity, float.PositiveInfinity, -0f,
+            -104f, -103f, -90f, 0f, 88f, 89f, float.MaxValue, float.MinValue];
+        for (int start = 0; start < inputs.Length; start += VFloat.LaneCount)
+        {
+            var lanes = new float[VFloat.LaneCount];
+            Array.Copy(inputs, start, lanes, 0, Math.Min(lanes.Length, inputs.Length - start));
+            var result = VectorMath.Exp(VFloat.Load(lanes, 0));
+            for (int i = 0; i < lanes.Length; i++)
+            {
+                float expected = float.IsNaN(lanes[i]) ? lanes[i] : MathF.Exp(lanes[i]);
+                float actual = result.GetLane(i);
+                if (!float.IsFinite(expected) || expected == 0 || expected == 1)
+                {
+                    Assert.Equal(BitConverter.SingleToInt32Bits(expected), BitConverter.SingleToInt32Bits(actual));
+                }
+                else
+                {
+                    Assert.InRange(Math.Abs((long)BitConverter.SingleToInt32Bits(expected) -
+                        BitConverter.SingleToInt32Bits(actual)), 0, 32);
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void Log_MatchesMathF()
     {
         VFloat x = Range(0.1f, 1f, VFloat.LaneCount);
