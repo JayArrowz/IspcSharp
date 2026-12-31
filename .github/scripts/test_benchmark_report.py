@@ -39,7 +39,8 @@ class BenchmarkReportTests(unittest.TestCase):
         save(self.runner, [100, 100, 100, 100])
         self.assertEqual(filters(self.runner), [])
         save(self.runner, [120, 110, 125, 101])
-        self.assertEqual(filters(self.runner), ["*ExampleBench.GeneratedSimd*", "*ExampleBench.Scalar*"])
+        self.assertEqual(filters(self.runner), ["IspcSharp.Benchmarks.ExampleBench.GeneratedSimd",
+                                                "IspcSharp.Benchmarks.ExampleBench.Scalar"])
         save(self.runner / "recheck" / "previous", [100, 100, 100, 100])
         save(self.runner / "recheck", [116, 80, 101, 190])
         runners = report.load(self.root)

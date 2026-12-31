@@ -66,23 +66,4 @@ python_cmd=python3
 if [[ ${RUNNER_OS:-} == Windows ]]; then
     python_cmd=python
 fi
-"$python_cmd" .github/scripts/recheck.py "$results" > "$artifacts/recheck-filters.txt"
-filters=()
-while IFS= read -r pattern; do
-    filters+=("${pattern%$'\r'}")
-done < "$artifacts/recheck-filters.txt"
-if [[ -s "$artifacts/recheck-filters.txt" ]]; then
-    echo "Rechecking flagged methods, current revision first"
-    dotnet run -c Release --no-build --project "$project" -- \
-        --filter "${filters[@]}" "${options[@]}" --artifacts "$artifacts/recheck"
-    (
-        cd -P "$baseline"
-        dotnet run -c Release --no-build --project "$project" \
-            -p:MinVerSkip=true -p:EnableSourceControlManagerQueries=false \
-            -p:EnableSourceLink=false -p:NoWarn=1591 -- \
-            --filter "${filters[@]}" "${options[@]}" --artifacts recheck
-    )
-    mkdir -p "$results/recheck/previous"
-    cp "$artifacts/recheck/results/"*-report-github.md "$results/recheck/"
-    cp "$baseline/recheck/results/"*-report-github.md "$results/recheck/previous/"
-fi
+"$python_cmd" .github/scripts/recheck.py "$results" "$baseline" "$project" "${options[@]}"

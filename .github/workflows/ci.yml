@@ -191,7 +191,9 @@ jobs:
         shell: bash
         run: bash .github/scripts/run_benchmarks.sh
 
+      # Preserve the completed primary comparison even if a reverse-order check fails.
       - name: Upload benchmark results
+        if: success() || (failure() && hashFiles('BenchmarkDotNet.Artifacts/results/revisions.txt') != '')
         uses: actions/upload-artifact@v7
         with:
           name: benchmark-results-${{ matrix.label }}
@@ -234,7 +236,9 @@ jobs:
         run: bash .github/scripts/run_benchmarks.sh BenchmarkDotNet.Artifacts.NoAvx512
 
       - name: Upload benchmark results (AVX-512 disabled)
-        if: steps.isa.outputs.avx512 == 'true'
+        if: >-
+          steps.isa.outputs.avx512 == 'true' &&
+          (success() || (failure() && hashFiles('BenchmarkDotNet.Artifacts.NoAvx512/results/revisions.txt') != ''))
         uses: actions/upload-artifact@v7
         with:
           name: benchmark-results-${{ matrix.label }}-no-avx512
