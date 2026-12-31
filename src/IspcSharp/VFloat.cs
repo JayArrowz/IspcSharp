@@ -2,9 +2,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
-#if !NET9_0_OR_GREATER
 using System.Runtime.Intrinsics.Arm;
-#endif
 using System.Runtime.Intrinsics.X86;
 
 namespace IspcSharp;
@@ -139,24 +137,19 @@ public readonly struct VFloat : IEquatable<VFloat>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat MulAdd(VFloat a, VFloat b, VFloat c)
-#if NET9_0_OR_GREATER
-        // On ARM64 even the software MultiplyAddEstimate can fuse the scalar lanes.
-        => SimdDispatch.AcceleratesVector()
-            ? new(Vector.MultiplyAddEstimate(a.V, b.V, c.V))
-            : (a * b) + c;
-#else
     {
-        if (SimdDispatch.Avx512FGang())
+        // Keep FMA explicit. MultiplyAddEstimate can expand to scalar calls
+        // when the runtime compiles the surrounding vector polynomial.
+        if (Vector<float>.Count == 16 && SimdDispatch.HasAvx512F())
             return new(Avx512F.FusedMultiplyAdd(a.V.AsVector512(), b.V.AsVector512(), c.V.AsVector512()).AsVector());
-        if (SimdDispatch.FmaGang256())
+        if (Vector<float>.Count == 8 && SimdDispatch.HasFma())
             return new(Fma.MultiplyAdd(a.V.AsVector256(), b.V.AsVector256(), c.V.AsVector256()).AsVector());
-        if (SimdDispatch.FmaGang128())
+        if (Vector<float>.Count == 4 && SimdDispatch.HasFma())
             return new(Fma.MultiplyAdd(a.V.AsVector128(), b.V.AsVector128(), c.V.AsVector128()).AsVector());
-        if (SimdDispatch.AdvSimdGang())
+        if (Vector<float>.Count == 4 && SimdDispatch.HasAdvSimd())
             return new(AdvSimd.FusedMultiplyAdd(c.V.AsVector128(), a.V.AsVector128(), b.V.AsVector128()).AsVector());
         return (a * b) + c;
     }
-#endif
 
     /// <summary>
     /// Bitcast: reinterpret the 32 bits of each lane as an int (no conversion).

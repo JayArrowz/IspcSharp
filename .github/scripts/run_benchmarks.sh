@@ -47,3 +47,15 @@ DOTNET_TieredCompilation=0 dotnet run -c Release --no-build --project "$project"
 mkdir -p "$results/previous"
 cp "$baseline/BenchmarkDotNet.Artifacts/results/"*-report-github.md "$results/previous/"
 printf '%s\n' "$previous" "$(git rev-parse HEAD)" > "$results/revisions.txt"
+
+# Keep diagnostics separate from the timing processes. Each revision gets a
+# fresh JIT with the job's ISA settings and the same tiering policy as above.
+dump_jit() {
+    DOTNET_TieredCompilation=0 DOTNET_JitDisasm='*_Simd *WideProducts* *IntMix_ParallelSimd* LaneShiftSimd RotateSimd ShuffleSimd' \
+        dotnet "$artifacts/jit/JitDump.dll" "$1/bin/Release/net10.0/IspcSharp.Benchmarks.dll" > "$2"
+    grep -q 'Assembly listing for method .*:IntMix_Simd(' "$2"
+}
+
+dotnet build .github/scripts/JitDump.cs -c Release -o "$artifacts/jit"
+dump_jit "$baseline/$project" "$results/previous/kernels.asm"
+dump_jit "$project" "$results/kernels.asm"

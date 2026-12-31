@@ -72,7 +72,7 @@ public static partial class Memory
         int w = Vector<float>.Count;
         // For short SSE sums the simple vector loop was faster in testing.
         // Avoid the extra alias checks and unrolled loop setup.
-        if (SimdDispatch.HasSse() && !SimdDispatch.AcceleratesVector256() && w == 4 && typeof(TOp) == typeof(Sum) && end - start < 2048)
+        if (w == 4 && !Vector256.IsHardwareAccelerated && SimdDispatch.HasSse() && typeof(TOp) == typeof(Sum) && end - start < 2048)
             return start;
         if (!SimdDispatch.AcceleratesVector() || start < 0 || end <= start || end - start < 8 * w ||
             end > a.Length || end > b.Length || end > output.Length)
@@ -91,8 +91,12 @@ public static partial class Memory
         bool stream = output.Length >= 1 << 21 && end - start >= 16384 && SimdDispatch.CanStream();
         // Vector<float> can stay at 256 bits even when the CPU supports AVX-512.
         // Use whole cache lines for cached output as well on wide targets.
-        if (stream || SimdDispatch.UseWideStreams() || (SimdDispatch.AcceleratesVector256() && w != 8))
+        // Expose the width constants before importing any wider loop bodies.
+        if (stream || (Vector512.IsHardwareAccelerated && SimdDispatch.UseWideStreams()) ||
+            (w != 8 && Vector256.IsHardwareAccelerated))
+        {
             return AlignedBlocks<TOp>(a, b, output, start, end, gain, stream);
+        }
 
         return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
     }
@@ -112,9 +116,19 @@ public static partial class Memory
         nuint width = (uint)w;
         do
         {
-            StoreFour<TOp>(ref x, ref y, ref dst, scale);
-            StoreFour<TOp>(ref Unsafe.Add(ref x, 4 * width), ref Unsafe.Add(ref y, 4 * width),
-                ref Unsafe.Add(ref dst, 4 * width), scale);
+            StoreFour<TOp>(ref x, ref y, ref dst, scale, 0);
+            // Two pairs of NEON loads can address the second half directly.
+            // On AVX2 a separate base keeps the displacements in one byte.
+            if (w == 4)
+            {
+                StoreFour<TOp>(ref x, ref y, ref dst, scale, 4 * width);
+            }
+            else
+            {
+                StoreFour<TOp>(ref Unsafe.Add(ref x, 4 * width), ref Unsafe.Add(ref y, 4 * width),
+                    ref Unsafe.Add(ref dst, 4 * width), scale, 0);
+            }
+
             x = ref Unsafe.Add(ref x, 8 * width);
             y = ref Unsafe.Add(ref y, 8 * width);
             dst = ref Unsafe.Add(ref dst, 8 * width);
@@ -125,18 +139,18 @@ public static partial class Memory
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void StoreFour<TOp>(ref float x, ref float y, ref float dst, Vector<float> gain)
+    private static void StoreFour<TOp>(ref float x, ref float y, ref float dst, Vector<float> gain, nuint offset)
         where TOp : struct, IFloatOperation
     {
         nuint w = (uint)Vector<float>.Count;
-        var v0 = TOp.Apply(Vector.LoadUnsafe(ref x), gain, Vector.LoadUnsafe(ref y));
-        var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, w), gain, Vector.LoadUnsafe(ref y, w));
-        var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, 2 * w), gain, Vector.LoadUnsafe(ref y, 2 * w));
-        var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, 3 * w), gain, Vector.LoadUnsafe(ref y, 3 * w));
-        v0.StoreUnsafe(ref dst);
-        v1.StoreUnsafe(ref dst, w);
-        v2.StoreUnsafe(ref dst, 2 * w);
-        v3.StoreUnsafe(ref dst, 3 * w);
+        var v0 = TOp.Apply(Vector.LoadUnsafe(ref x, offset), gain, Vector.LoadUnsafe(ref y, offset));
+        var v1 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + w), gain, Vector.LoadUnsafe(ref y, offset + w));
+        var v2 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + (2 * w)), gain, Vector.LoadUnsafe(ref y, offset + (2 * w)));
+        var v3 = TOp.Apply(Vector.LoadUnsafe(ref x, offset + (3 * w)), gain, Vector.LoadUnsafe(ref y, offset + (3 * w)));
+        v0.StoreUnsafe(ref dst, offset);
+        v1.StoreUnsafe(ref dst, offset + w);
+        v2.StoreUnsafe(ref dst, offset + (2 * w));
+        v3.StoreUnsafe(ref dst, offset + (3 * w));
     }
 
     /// <summary>Add large disjoint float streams and return the first unprocessed index.</summary>
@@ -193,7 +207,7 @@ public static partial class Memory
             for (int j = start; j < i; j += w)
                 TOp.Apply(Vector.Load(x + j), scale, Vector.Load(y + j)).Store(dst + j);
 
-            if (SimdDispatch.UseWideStreams())
+            if (Vector512.IsHardwareAccelerated && SimdDispatch.UseWideStreams())
             {
                 var wide = Vector512.Create(gain);
                 if (stream)
@@ -209,7 +223,7 @@ public static partial class Memory
                         TOp.Apply(Vector512.Load(x + i), wide, Vector512.Load(y + i)).StoreAligned(dst + i);
                 }
             }
-            else if (SimdDispatch.AcceleratesVector256() && w != 8)
+            else if (w != 8 && Vector256.IsHardwareAccelerated)
             {
                 // Also honor the Zen 4 stream policy if Vector<T> was set to 512 bits.
                 var mid = Vector256.Create(gain);

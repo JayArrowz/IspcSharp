@@ -113,33 +113,50 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
             _ = result.AppendLine($"if ({vector}.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.{probe}<{element}>(__w){guard})");
             _ = result.AppendLine("{");
             string code = body.ToString().Replace(Fixed + "WIDTH", vector);
-            // The regular gang loop overlaps independent integer multiply chains.
-            // Preserve that scheduling when a wider loop consumes the whole range.
+            // Keep four independent product chains on wide targets. Compile them
+            // separately so a CPU preferring native gangs never imports the extra
+            // copies into its hot loop. Pass the buffer refs explicitly.
             if (_intProducts >= 2)
             {
-                _ = result.AppendLine($"    for (; __i <= __end - 4 * {count}; __i += 4 * {count})");
+                string args = string.Join(", ", plan.Buffers.Keys.Select(n => $"ref {n}"));
+                string refs = string.Join(", ", plan.Buffers.Keys.Select(n => $"ref {element} {n}"));
+                _ = result.AppendLine($"    __i = __WideProducts{bits}(__i, __end, {args});");
+                _ = result.AppendLine($"    int __WideProducts{bits}(int __i, int __end, {refs})");
                 _ = result.AppendLine("    {");
+                _ = result.AppendLine($"        for (; __i <= __end - 4 * {count}; __i += 4 * {count})");
+                _ = result.AppendLine("        {");
                 for (int k = 0; k < 4; k++)
                 {
-                    _ = result.AppendLine("        {");
+                    _ = result.AppendLine("            {");
                     string offset = $"((nuint)(uint)__i + {k} * (nuint){count})";
-                    _ = result.Append(code.Replace("(uint)__i", offset).Replace("        ", "            "));
-                    _ = result.AppendLine("        }");
+                    _ = result.Append(code.Replace("(uint)__i", offset).Replace("        ", "                "));
+                    _ = result.AppendLine("            }");
                 }
 
+                _ = result.AppendLine("        }");
+                EmitLoop(result, count, code, "    ");
+                _ = result.AppendLine("        return __i;");
                 _ = result.AppendLine("    }");
             }
+            else
+            {
+                EmitLoop(result, count, code, "");
+            }
 
-            _ = result.AppendLine($"    for (; __i <= __end - {count}; __i += {count})");
-            _ = result.AppendLine("    {");
-            _ = result.Append(code);
-            _ = result.AppendLine("    }");
             _ = result.AppendLine("}");
         }
 
         if (_version > 8)
             _ = result.AppendLine("#endif");
         return result.ToString();
+    }
+
+    private static void EmitLoop(StringBuilder result, string count, string code, string indent)
+    {
+        _ = result.AppendLine($"{indent}    for (; __i <= __end - {count}; __i += {count})");
+        _ = result.AppendLine($"{indent}    {{");
+        _ = result.Append(code.Replace("        ", indent + "        "));
+        _ = result.AppendLine($"{indent}    }}");
     }
 
     private string? Value(ExpressionSyntax e)

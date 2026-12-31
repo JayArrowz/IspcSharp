@@ -214,19 +214,19 @@ public readonly struct VLong : IEquatable<VLong>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VLong ShiftRightArithmeticVariable(VLong value, VLong counts)
     {
-        if (SimdDispatch.Avx512FGang())
+        if (Vector<long>.Count == 8 && SimdDispatch.HasAvx512F())
         {
             return new(Avx512F.ShiftRightArithmeticVariable(value.V.AsVector512(),
                 (counts & 63).V.AsVector512().AsUInt64()).AsVector());
         }
 
-        if (SimdDispatch.Avx512FVLGang())
+        if (Vector<long>.Count == 4 && SimdDispatch.HasAvx512FVL())
         {
             return new(Avx512F.VL.ShiftRightArithmeticVariable(value.V.AsVector256(),
-                (counts & 63).V.AsVector256().AsUInt64()).AsVector());
+                counts.V.AsVector256().AsUInt64() & Vector256.Create(63UL)).AsVector());
         }
 
-        if (SimdDispatch.AdvSimdArm64Gang())
+        if (Vector<long>.Count == 2 && SimdDispatch.HasAdvSimdArm64())
             return new(AdvSimd.ShiftArithmetic(value.V.AsVector128(), -(counts & 63).V.AsVector128()).AsVector());
 
         // AVX2 has no VPSRAVQ. Keep the sign mask and the logical shift

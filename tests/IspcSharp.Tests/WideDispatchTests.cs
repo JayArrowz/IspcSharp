@@ -24,6 +24,20 @@ internal static partial class WideKernels
     }
 
     [Spmd]
+    public static void SignedChain(int[] input, int[] output, int start, int end, int factor)
+    {
+        foreach (int i in Spmd.Range(start, end))
+        {
+            int x = input[i];
+            x ^= x >> 16;
+            x *= factor;
+            x ^= x >> 16;
+            x *= 0x45d9f3b;
+            output[i] = x ^ (x >> 16);
+        }
+    }
+
+    [Spmd]
     public static void Mix(ReadOnlySpan<int> input, Span<int> output, int start, int end)
     {
         foreach (int i in Spmd.Range(start, end))
@@ -132,7 +146,26 @@ public class WideDispatchTests
         Assert.DoesNotContain("CanWiden", Kernel("Fold"));
         Assert.Contains("Vector512.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.CanWidenProducts512<int>(__w)", Kernel("Products"));
         Assert.Contains("Vector256.IsHardwareAccelerated && global::IspcSharp.CompilerServices.SimdDispatch.CanWiden256<int>(__w)", Kernel("Products"));
+        Assert.Contains("__i = __WideProducts512(__i, __end, ref __base0, ref __base1)", Kernel("Products"));
+        Assert.Contains("__i = __WideProducts256(__i, __end, ref __base0, ref __base1)", Kernel("Products"));
+        Assert.DoesNotContain("__WideProducts", map);
         Assert.DoesNotContain("CanWidenProducts", map);
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(32)]
+    [InlineData(65)]
+    [InlineData(65539)]
+    public void SignedChainsPreserveUniformFactorsAndWorkerRanges(int count)
+    {
+        int[] input = [.. Enumerable.Range(0, count + 9).Select(i => unchecked(i * -123456789))];
+        int[] expected = [.. input], actual = [.. input], parallel = [.. input];
+        WideKernels.SignedChain(input, expected, 3, count + 3, -721);
+        WideKernels.SignedChain_Simd(actual, actual, 3, count + 3, -721);
+        WideKernels.SignedChain_ParallelSimd(parallel, parallel, 3, count + 3, -721, 128);
+        Assert.Equal(expected, actual);
+        Assert.Equal(expected, parallel);
     }
 
     [Fact]

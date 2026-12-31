@@ -76,16 +76,10 @@ public static partial class SimdDispatch
     internal static bool Avx512FGang() => Avx512F.IsSupported && Vector<byte>.Count == 64;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool Avx512FVLGang() => Avx512F.VL.IsSupported && Vector<byte>.Count == 32;
+    internal static bool HasAvx512FVL() => Avx512F.VL.IsSupported;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool AvxGang() => Avx.IsSupported && Vector<byte>.Count == 32;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool FmaGang128() => Fma.IsSupported && Vector<byte>.Count == 16;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool FmaGang256() => Fma.IsSupported && Vector<byte>.Count == 32;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Sse2Gang() => Sse2.IsSupported && Vector<byte>.Count == 16;
@@ -122,9 +116,6 @@ public static partial class SimdDispatch
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool AcceleratesVector128() => Vector128.IsHardwareAccelerated;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool AcceleratesVector256() => Vector256.IsHardwareAccelerated;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool CanStream() => Sse.IsSupported || AdvSimd.Arm64.IsSupported;
@@ -308,6 +299,13 @@ public static partial class SimdDispatch
     internal static Vector<ulong> ShiftUInt64(Vector<ulong> value, Vector<ulong> amount, bool left)
     {
         var counts = amount & new Vector<ulong>(63);
+        // The ARM64 variable-shift loop needs both shifts inlined together.
+        if (Vector<ulong>.Count == 2 && AdvSimd.Arm64.IsSupported)
+        {
+            var n = counts.AsVector128().AsInt64();
+            return AdvSimd.ShiftLogical(value.AsVector128(), left ? n : -n).AsVector();
+        }
+
         if (Avx512F.IsSupported && Vector<ulong>.Count == 8)
         {
             var x = value.AsVector512();
@@ -325,15 +323,13 @@ public static partial class SimdDispatch
         return ShiftNarrowUInt64(value, counts, left);
     }
 
-    // Keep the 128-bit and software cases out of the AVX2 inlining budget.
+    // Keep the remaining narrow and software cases out of the AVX2 inlining budget.
     private static Vector<ulong> ShiftNarrowUInt64(Vector<ulong> value, Vector<ulong> counts, bool left)
     {
         if (Vector<ulong>.Count == 2)
         {
             var x = value.AsVector128();
             var n = counts.AsVector128();
-            if (AdvSimd.Arm64.IsSupported)
-                return AdvSimd.ShiftLogical(x, left ? n.AsInt64() : -n.AsInt64()).AsVector();
             if (Avx2.IsSupported)
                 return (left ? Avx2.ShiftLeftLogicalVariable(x, n) : Avx2.ShiftRightLogicalVariable(x, n)).AsVector();
         }

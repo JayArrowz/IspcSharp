@@ -698,7 +698,9 @@ public static partial class Memory
     private static void CheckFullGather(Vector256<uint> index, int length)
     {
         var bound = Vector256.Create((uint)length);
-        if (Vector256.GreaterThanOrEqualAny(index, bound))
+        // All callers have checked AVX2. Keep the unsigned max and equality
+        // test together so a gather loop can reuse the bound across iterations.
+        if (Avx2.CompareEqual(Avx2.Max(index, bound), index) != Vector256<uint>.Zero)
             ThrowGatherIndexOutOfRange();
     }
 
@@ -708,6 +710,8 @@ public static partial class Memory
         private readonly ReadOnlySpan<int> _source;
         private readonly bool _log;
 
+        // Keep the one-time table validation out of the generated gather loop.
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public IntLookup(ReadOnlySpan<int> source, Span<int> output, int count)
         {
             _source = source;
@@ -756,13 +760,13 @@ public static partial class Memory
             var a = first.V.AsVector256();
             var b = second.V.AsVector256();
             // The larger unsigned index covers both bounds, including negatives.
-            var largest = Vector256.Max(a.AsUInt32(), b.AsUInt32());
+            var largest = Avx2.Max(a.AsUInt32(), b.AsUInt32());
             CheckFullGather(largest, source.Length);
             fixed (int* ptr = &MemoryMarshal.GetReference(source))
             {
                 var x = Avx2.GatherVector256(ptr, a, 4);
                 var y = Avx2.GatherVector256(ptr, b, 4);
-                return new VInt((maximum ? Vector256.Max(x, y) : Vector256.Min(x, y)).AsVector());
+                return new VInt((maximum ? Avx2.Max(x, y) : Avx2.Min(x, y)).AsVector());
             }
         }
 

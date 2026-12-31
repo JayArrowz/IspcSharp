@@ -57,19 +57,17 @@ public static partial class Lanes
     {
         if (SimdDispatch.Avx2Gang())
         {
-            // Fold constant shifts directly. A two-lane shift can zero
-            // the vacated half in the permute itself.
-            var v = value.V.AsVector256();
+            var rotated = Rotate(value, offset).V.AsVector256().AsInt32();
             var zero = Vector256<int>.Zero;
             var result = offset switch
             {
-                -3 => Avx2.Blend(zero, Avx2.Permute4x64(v, 0x39).AsInt32(), 0xc0),
-                -2 => Avx2.Permute2x128(v, v, 0x08).AsInt32(),
-                -1 => Avx2.Blend(zero, Avx2.Permute4x64(v, 0x93).AsInt32(), 0xfc),
-                0 => v.AsInt32(),
-                1 => Avx2.Blend(zero, Avx2.Permute4x64(v, 0x39).AsInt32(), 0x3f),
-                2 => Avx2.Permute2x128(v, v, 0x81).AsInt32(),
-                3 => Avx2.Blend(zero, Avx2.Permute4x64(v, 0x93).AsInt32(), 0x03),
+                -3 => Avx2.Blend(zero, rotated, 0xc0),
+                -2 => Avx2.Blend(zero, rotated, 0xf0),
+                -1 => Avx2.Blend(zero, rotated, 0xfc),
+                0 => rotated,
+                1 => Avx2.Blend(zero, rotated, 0x3f),
+                2 => Avx2.Blend(zero, rotated, 0x0f),
+                3 => Avx2.Blend(zero, rotated, 0x03),
                 _ => zero,
             };
             return new(result.AsInt64().AsVector());
