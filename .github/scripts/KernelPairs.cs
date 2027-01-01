@@ -61,16 +61,19 @@ foreach (int padding in new[] { 0, 1, 2, 3, 4, 8, 16, 32, 128, 256 })
 
 // These large working sets are sensitive to host load. Share the initialized
 // arrays across revisions and alternate the order to expose time drift.
-foreach (var (type, method, calls) in new[]
+foreach (var (type, method, parameter, value, calls) in new[]
 {
-    ("ByteSumBench", "SimdVByte", 16),
-    ("ShortSaturateMixBench", "SimdVShort", 4),
-    ("RmqBuildBench", "GeneratedSimd", 1)
+    ("ByteSumBench", "SimdVByte", "N", 1 << 22, 16),
+    ("ShortSaturateMixBench", "SimdVShort", "N", 1 << 22, 4),
+    ("ShortSaturateMixBench", "GeneratedParallelSimd", "N", 1 << 22, 16),
+    ("ClampScaleBench", "GeneratedSimd", "N", 1 << 16, 512),
+    ("PackedFilterBench", "Packed", "MatchPercent", 99, 16),
+    ("RmqBuildBench", "GeneratedSimd", "N", 1 << 22, 1)
 })
 {
     var previous = Fixture(baseline, type);
     var current = Fixture(candidate, type);
-    Set(previous, "N", 1 << 22);
+    Set(previous, parameter, value);
     Bind(previous, "Setup")();
     foreach (var field in previous.GetType().GetFields(Fields))
         Set(current, field.Name, field.GetValue(previous)!);

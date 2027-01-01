@@ -1396,7 +1396,23 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         // The range guard proves the complete block fits. Widen the base once
         // and add constant offsets without truncating back to 32 bits.
         if (stores && k > 0)
+        {
+            // For unrolled clamps and saturated adds, x86 folds a constant
+            // base displacement into [base + index * scale + displacement].
+            // ARM64 can instead reuse base + index with fixed vector offsets.
+            if (body.Contains("VectorMath.ClampOrdered(") || body.Contains("VShort.AddSaturate("))
+            {
+                const string Wide = "global::System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated";
+                string offset = $"{k} * (nuint)__w";
+                string address = $"ref global::System.Runtime.CompilerServices.Unsafe.Add(ref $1, {Wide} ? {offset} : (uint)__i), " +
+                    $"{Wide} ? (uint)__i : {offset}";
+                s = System.Text.RegularExpressions.Regex.Replace(s,
+                    $@"ref (__base\d+), \(uint\)\(__i \+ {k} \* __w\)", address);
+            }
+
             s = s.Replace($"(uint)(__i + {k} * __w)", $"(nuint)(uint)__i + {k} * (nuint)__w");
+        }
+
         foreach (var r in reductions)
         {
             s = System.Text.RegularExpressions.Regex.Replace(

@@ -62,16 +62,19 @@ public static partial class Lanes
     {
         if (SimdDispatch.Avx2Gang())
         {
-            // Four-lane shifts were faster with VPERMQ + VPBLENDD on Xeon
-            // even when AVX-512VL offered VALIGNQ for the same YMM lanes.
+            // Keep the measured VPERMQ + VPBLENDD sequence on AVX-512VL.
+            // On AVX2 the JIT hoists a constant mask out of one-lane shift
+            // loops, leaving VPERMQ + VPAND without a per-iteration zero.
             var rotated = Rotate(value, offset).V.AsVector256().AsInt32();
             var zero = Vector256<int>.Zero;
             var result = offset switch
             {
                 -3 => Avx2.Blend(zero, rotated, 0xc0),
                 -2 => Avx2.Blend(zero, rotated, 0xf0),
+                -1 when !SimdDispatch.HasAvx512FVL() => rotated & Vector256.Create(0L, -1L, -1L, -1L).AsInt32(),
                 -1 => Avx2.Blend(zero, rotated, 0xfc),
                 0 => rotated,
+                1 when !SimdDispatch.HasAvx512FVL() => rotated & Vector256.Create(-1L, -1L, -1L, 0L).AsInt32(),
                 1 => Avx2.Blend(zero, rotated, 0x3f),
                 2 => Avx2.Blend(zero, rotated, 0x0f),
                 3 => Avx2.Blend(zero, rotated, 0x03),

@@ -33,7 +33,7 @@ foreach (var type in assembly.GetTypes())
                 "ShiftSimd" or "LaneShiftSimd" or "RotateSimd" or "ShuffleSimd" or "SimdVShort" or "Full64Simd" or "Pack32Simd" or
                 "ArgMinMaxSimd" or "Separate" or "Plain" or "Hint" or "Streaming" or "Cached" or
                 "AnyGuards" or "WalkDense" or "WalkBatches" ||
-            method.Name == "SparseTableLevel_ParallelSimd" ||
+            method.Name is "SparseTableLevel_ParallelSimd" or "ShortMix_ParallelSimd" ||
             (Vector512.IsHardwareAccelerated && method.Name.Contains("__WideProducts512", StringComparison.Ordinal)) ||
             (Vector256.IsHardwareAccelerated && method.Name.Contains("__WideProducts256", StringComparison.Ordinal)))
         {

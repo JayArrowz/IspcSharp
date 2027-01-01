@@ -10,6 +10,13 @@ namespace IspcSharp.Tests;
 internal static partial class WideKernels
 {
     [Spmd]
+    public static void SaturateRange(short[] x, short[] y, short[] z, int start, int end)
+    {
+        foreach (int i in Spmd.Range(start, end))
+            z[i] = (short)Math.Clamp(x[i] + y[i], short.MinValue, short.MaxValue);
+    }
+
+    [Spmd]
     public static void ProductChain(uint[] input, uint[] output, int start, int end)
     {
         foreach (int i in Spmd.Range(start, end))
@@ -121,6 +128,27 @@ public class WideDispatchTests
         Assert.Equal(wide, SimdDispatch.CanWidenStream512<long>(4));
         Assert.Equal(wide, SimdDispatch.CanWiden512<short>(16));
         Assert.False(SimdDispatch.CanWidenStream512<int>(16));
+    }
+
+    [Fact]
+    public void SaturatingStoresRespectChunkOffsetsTailsAndInPlaceInputs()
+    {
+        int w = VShort.LaneCount;
+        int chunk = 5 * w;
+        foreach (int count in new[] { (4 * w) - 1, 4 * w, (4 * w) + 1, (33 * w) + 3 })
+        {
+            const int Start = 3;
+            int end = Start + count;
+            short[] a = [.. Enumerable.Range(0, end + 5).Select(i => (short)((i * 7919 % 65536) - 32768))];
+            short[] b = [.. Enumerable.Range(0, a.Length).Select(i => (short)(i % 2 == 0 ? 24000 : -24000))];
+            short[] expected = [.. a];
+            WideKernels.SaturateRange(a, b, expected, Start, end);
+            short[] actual = [.. a];
+            WideKernels.SaturateRange_Simd(a, b, actual, Start, end);
+            Assert.Equal(expected, actual);
+            WideKernels.SaturateRange_ParallelSimd(a, b, a, Start, end, chunk);
+            Assert.Equal(expected, a);
+        }
     }
 
     [Fact]
@@ -272,6 +300,13 @@ public class WideDispatchTests
         Assert.DoesNotContain("__end - 4 * global::System.Runtime.Intrinsics.Vector", Kernel("Scale"));
         Assert.Contains("CanWidenUpdate512<float>(__w)", Kernel("Update"));
         Assert.Contains("CanWidenUpdate512<short>(__w)", Kernel("Saturate"));
+        foreach (string name in new[] { "Scale", "Saturate" })
+        {
+            Assert.Contains("Unsafe.Add(ref __base", Kernel(name));
+            Assert.Contains("Vector256.IsHardwareAccelerated ? 3 * (nuint)__w : (uint)__i", Kernel(name));
+            Assert.Contains("Vector256.IsHardwareAccelerated ? (uint)__i : 3 * (nuint)__w", Kernel(name));
+        }
+
         Assert.Contains("!global::System.MemoryExtensions.Overlaps<long>", shifts);
         Assert.Contains("Avx512F.ShiftLeftLogicalVariable", shifts);
         Assert.Contains("Avx512F.ShiftRightArithmeticVariable", shifts);
@@ -420,7 +455,7 @@ public class WideDispatchTests
     }
 
     [Fact]
-    public void NearlyFullPackedPairsPreserveTheUnwrittenSuffix()
+    public void NearlyFullPackedBatchesPreserveTheUnwrittenSuffix()
     {
         for (int missing = 0; missing < 16; missing++)
         {
