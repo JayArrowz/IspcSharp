@@ -65,8 +65,14 @@ foreach (int padding in new[] { 0, 1, 2, 3, 4, 8, 16, 32, 128, 256 })
 
 // These large working sets are sensitive to host load. Share the initialized
 // arrays across revisions and alternate the order to expose time drift.
+CompareFixture("ByteSaturateAddBench", "SimdVByte", 256, ("N", 1 << 16));
+CompareFixture("ByteSaturateAddBench", "GeneratedSimd", 8, ("N", 1 << 22));
 CompareFixture("ByteSumBench", "SimdVByte", 16, ("N", 1 << 22));
 CompareFixture("ByteSumBench", "GeneratedSimd", 16, ("N", 1 << 22));
+CompareFixture("ShortFixedPointBench", "GeneratedSimd", 128, ("N", 1 << 16));
+CompareFixture("ShortFixedPointBench", "GeneratedParallelSimd", 64, ("N", 1 << 16));
+CompareFixture("ShortFixedPointBench", "GeneratedSimd", 4, ("N", 1 << 22));
+CompareFixture("ShortFixedPointBench", "SimdVShort", 4, ("N", 1 << 22));
 CompareFixture("ShortSaturateMixBench", "SimdVShort", 4, ("N", 1 << 22));
 CompareFixture("ShortSaturateMixBench", "GeneratedParallelSimd", 16, ("N", 1 << 22));
 CompareFixture("ClampScaleBench", "GeneratedSimd", 512, ("N", 1 << 16));
@@ -75,13 +81,20 @@ CompareFixture("ClampScaleBench", "GeneratedSimd", 4, ("N", 1 << 22));
 CompareFixture("PackedFilterBench", "Packed", 16, ("MatchPercent", 99));
 CompareFixture("BurstPackedFilterBench", "DenseLast", 16);
 CompareFixture("GeneratedReductionBench", "GeneratedSimd", 32, ("N", 1 << 20));
+CompareFixture("RmqBuildBench", "GeneratedSimd", 256, ("N", 1 << 12));
+CompareFixture("RmqBuildBench", "GeneratedSimd", 8, ("N", 1 << 16));
 CompareFixture("RmqBuildBench", "GeneratedSimd", 1, ("N", 1 << 20));
 CompareFixture("RmqBuildBench", "GeneratedSimd", 1, ("N", 1 << 22));
 CompareFixture("SaxpyBench", "GeneratedSimd", 1, ("N", 1 << 24));
 CompareFixture("SaxpyBench", "GeneratedParallelSimd", 1, ("N", 1 << 24));
+CompareFixture("FftBench", "GeneratedSimd", 4, ("N", 1 << 16));
+CompareFixture("IntMixBench", "GeneratedParallelSimd", 4, ("N", 1 << 22));
+CompareFixture("VectorAddBench", "GeneratedParallelSimd", 1, ("N", 1 << 24));
+CompareFixture("FloatStreamsBench", "GeneratedSimd", 256, ("N", 1 << 16), ("Scale", false));
 CompareFixture("FloatStreamsBench", "GeneratedSimd", 256, ("N", 1 << 16), ("Scale", true));
 CompareFixture("DoubleTonemapBench", "GeneratedSimd", 4, ("N", 1 << 20));
 CompareFixture("DoubleTonemapBench", "GeneratedParallelSimd", 6, ("N", 1 << 20));
+CompareFixture("SpatialWorkBench", "Rows", 2, ("Pattern", "Stripes"));
 CompareFixture("SpatialWorkBench", "Compact", 2, ("Pattern", "Stripes"));
 CompareFixture("CoherentBranchBench", "AnyGuards", 8, ("Grouped", true));
 foreach (int percent in new[] { 0, 10, 25, 50, 75, 90, 100 })

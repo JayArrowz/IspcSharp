@@ -94,6 +94,7 @@ public class FloatStreamTests
 
     [Theory]
     [InlineData(1024)]
+    [InlineData(65536)]
     [InlineData(1 << 21)]
     public void PreserveFusedLanesAndScalarTailAtEveryCacheLineOffset(int size)
     {
@@ -105,7 +106,7 @@ public class FloatStreamTests
         float[] a = new float[size], b = new float[size], dst = new float[size];
         Array.Fill(a, value);
         Array.Fill(b, -1f);
-        int length = Math.Min(size, 32768);
+        int length = size >= 1 << 21 ? 32768 : size;
         for (int start = 0; start < 16; start++)
         {
             int end = length - 1;

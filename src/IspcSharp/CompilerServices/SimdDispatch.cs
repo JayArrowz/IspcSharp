@@ -145,11 +145,12 @@ public static partial class SimdDispatch
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool AvxGang() => Avx.IsSupported && Vector<byte>.Count == 32;
 
-    // The two comparisons won on Windows AVX2. Keep the signed-pi fold
-    // on Linux and wider targets where it shortened both trig loops.
+    // Retain the two-comparison fold on Windows and Intel macOS AVX2.
+    // The signed-pi fold remains in use on Linux and wider targets.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool UseSplitTrigFold()
-        => System.OperatingSystem.IsWindows() && Avx2Gang() && !Avx512F.IsSupported;
+        => (System.OperatingSystem.IsWindows() || System.OperatingSystem.IsMacOS()) &&
+            Avx2Gang() && !Avx512F.IsSupported;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Sse2Gang() => Sse2.IsSupported && Vector<byte>.Count == 16;

@@ -331,8 +331,8 @@ public class WideDispatchTests
         Assert.Contains("SimdDispatch.ClampOrdered(v, __broadcast0.V", Kernel("Scale"));
         Assert.DoesNotContain("Unsafe.Add(ref __base", Kernel("Scale"));
         Assert.Contains("Unsafe.Add(ref __base", Kernel("Saturate"));
-        Assert.Contains("Vector256.IsHardwareAccelerated ? 3 * (nuint)__w : (uint)__i", Kernel("Saturate"));
-        Assert.Contains("Vector256.IsHardwareAccelerated ? (uint)__i : 3 * (nuint)__w", Kernel("Saturate"));
+        Assert.Contains("Vector256.IsHardwareAccelerated ? 0u : (uint)__i", Kernel("Saturate"));
+        Assert.Contains("Vector256.IsHardwareAccelerated ? (nuint)(uint)__i + 3 * (nuint)__w : 3 * (nuint)__w", Kernel("Saturate"));
 
         Assert.Contains("!global::System.MemoryExtensions.Overlaps<long>", shifts);
         Assert.Contains("Avx512F.ShiftLeftLogicalVariable", shifts);

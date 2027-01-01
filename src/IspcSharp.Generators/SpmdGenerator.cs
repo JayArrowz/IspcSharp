@@ -1398,15 +1398,14 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         // and add constant offsets without truncating back to 32 bits.
         if (stores && k > 0)
         {
-            // For saturated adds, x86 folds a constant
-            // base displacement into [base + index * scale + displacement].
-            // ARM64 can instead reuse base + index with fixed vector offsets.
+            // Use the original base + lane offset on x86. ARM64 keeps
+            // the indexed base shared across the four saturated adds.
             if (body.Contains("VShort.AddSaturate("))
             {
                 const string Wide = "global::System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated";
                 string offset = $"{k} * (nuint)__w";
-                string address = $"ref global::System.Runtime.CompilerServices.Unsafe.Add(ref $1, {Wide} ? {offset} : (uint)__i), " +
-                    $"{Wide} ? (uint)__i : {offset}";
+                string address = $"ref global::System.Runtime.CompilerServices.Unsafe.Add(ref $1, {Wide} ? 0u : (uint)__i), " +
+                    $"{Wide} ? (nuint)(uint)__i + {offset} : {offset}";
                 s = System.Text.RegularExpressions.Regex.Replace(s,
                     $@"ref (__base\d+), \(uint\)\(__i \+ {k} \* __w\)", address);
             }

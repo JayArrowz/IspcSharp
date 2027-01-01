@@ -253,14 +253,9 @@ public static partial class Memory
         if (count < 3)
             return false;
 
-        // A zero budget rejects even one mixed gang. In particular,
-        // avoid probing two more gangs on the common Xeon rejection.
-        ref readonly var hints = ref SimdDispatch.ProcessorPolicy.Settings;
-        if (!Shared(ref input, start) && (hints.MixedPer64 == 0 ||
-            (!Shared(ref input, start + width) && !Shared(ref input, start + (2 * width)))))
-        {
+        // Reject random keys before reading the processor policy.
+        if (!Shared(ref input, start) && !Shared(ref input, start + width) && !Shared(ref input, start + (2 * width)))
             return false;
-        }
 
         // Sample both halves so a dense prefix cannot choose the loop for
         // the entire block.
@@ -270,8 +265,10 @@ public static partial class Memory
         // Four lanes save fewer reads per broadcast, so require more sharing.
         // With fast AVX-512 gathers a larger sample avoids rejecting
         // nearly uniform blocks by chance.
-        int half = Math.Min(hints.Samples, count / 2);
-        int budget = half * hints.MixedPer64 / 32;
+        int samples = SimdDispatch.ProcessorPolicy.Settings.Samples;
+        int mixedPer64 = SimdDispatch.ProcessorPolicy.Settings.MixedPer64;
+        int half = Math.Min(samples, count / 2);
+        int budget = half * mixedPer64 / 32;
         for (int j = 0; j < half; j++)
         {
             int offset = j * width;

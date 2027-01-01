@@ -68,7 +68,11 @@ internal sealed class NarrowKernel(string index, List<ParamInfo> parameters, Con
             parameters.Any(a => a.Name == id.Identifier.Text &&
                 a.PKind == (kind == Kind.B ? ParamKind.UniformByte : ParamKind.UniformShort)))
         {
-            return plan?.Broadcast(vt, id.Identifier.Text) ?? $"new {vt}({id})";
+            // Keep the byte operand local to the saturating operation.
+            // The wide lowering can still recognize this scalar constructor.
+            if (kind == Kind.S && plan != null)
+                return plan.Broadcast(vt, id.Identifier.Text);
+            return $"new {vt}({id})";
         }
 
         if (e is LiteralExpressionSyntax { Token.Value: int n } && n >= 0 &&

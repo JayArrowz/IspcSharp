@@ -51,8 +51,9 @@ public static partial class Memory
         public static Vector256<float> Apply(Vector256<float> a, Vector256<float> gain, Vector256<float> b)
             => SimdDispatch.HasFma() ? Fma.MultiplyAdd(a, gain, b) : (a * gain) + b;
         public static Vector512<float> Apply(Vector512<float> a, Vector512<float> gain, Vector512<float> b)
-            // Match the rounding of the ordinary gang, even when FMA is disabled.
-            => SimdDispatch.HasFma() || VFloat.LaneCount == 16
+            // Keep this probe directly on the intrinsic so the JIT can fold the
+            // second stream load into VFMADD213PS. Match the gang's rounding.
+            => Fma.IsSupported || VFloat.LaneCount == 16
                 ? Avx512F.FusedMultiplyAdd(a, gain, b)
                 : (a * gain) + b;
     }
@@ -72,9 +73,9 @@ public static partial class Memory
         int w = Vector<float>.Count;
         // For short SSE sums the simple vector loop was faster in testing.
         // Avoid the extra alias checks and unrolled loop setup.
-        if (w == 4 && !Vector256.IsHardwareAccelerated && SimdDispatch.HasSse() && typeof(TOp) == typeof(Sum) && end - start < 2048)
+        if (Sse.IsSupported && w == 4 && typeof(TOp) == typeof(Sum) && end - start < 2048)
             return start;
-        if (!SimdDispatch.AcceleratesVector() || start < 0 || end <= start || end - start < 8 * w ||
+        if (!Vector.IsHardwareAccelerated || start < 0 || end <= start || end - start < 8 * w ||
             end > a.Length || end > b.Length || end > output.Length)
         {
             return start;
@@ -89,23 +90,15 @@ public static partial class Memory
 
         // A parallel worker may own just one chunk of a much larger output.
         bool stream = output.Length >= 1 << 21 && end - start >= 16384 && SimdDispatch.CanStream();
+        // These streams are disjoint. Use aligned cache lines for both sum
+        // and scaled sum, independently of the in-place update policy.
         if (stream || (w != 8 && Vector256.IsHardwareAccelerated) ||
-            (Vector512.IsHardwareAccelerated && UseAlignedBlocks<TOp>(w, end - start)))
+            (Vector512.IsHardwareAccelerated && SimdDispatch.UseWideStreams()))
         {
             return AlignedBlocks<TOp>(a, b, output, start, end, gain, stream);
         }
 
         return CachedBlocks<TOp>(ref x, ref y, ref dst, start, end, gain);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool UseAlignedBlocks<TOp>(int w, int length) where TOp : struct, IFloatOperation
-    {
-        // Keep longer cached scaled updates at 256 bits on Zen 5.
-        if (w == 8 && typeof(TOp) == typeof(ScaledSum) && length >= 2048)
-            return SimdDispatch.CanWidenUpdate512<float>(w);
-
-        return SimdDispatch.UseWideStreams();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
