@@ -153,11 +153,14 @@ public static partial class Memory
         end -= (end - start) % width;
         ref int input = ref MemoryMarshal.GetReference(keys);
         ref int dest = ref MemoryMarshal.GetReference(output);
+        // On Xeon, fully shared gangs also benefit from a broadcast for
+        // ordinary gathers. Sampling chooses a loop, never a key.
+        bool probe = coherent || SimdDispatch.ProbeSharedGathers();
         int i = start;
         while (i < end)
         {
             int stop = i + Math.Min(32768, end - i);
-            if (coherent && MostlyShared(ref input, i, stop))
+            if (probe && MostlyShared(ref input, i, stop))
             {
                 fixed (int* ptr = source)
                 {
@@ -211,10 +214,10 @@ public static partial class Memory
         // Only sequential accesses have been validated above. Every
         // indirect access still uses the span's own bounds check.
         nint i = start;
-        if (SimdDispatch.HasAdvSimdArm64())
+        if (SimdDispatch.UnrollIndependentReads())
         {
-            // ARM64 has no NEON gather. Keep two independent sets of table
-            // reads in flight and let the JIT pair the adjacent stores.
+            // Keep two independent sets of table reads in flight. ARM64
+            // can also pair the adjacent stores.
             for (; i <= stop - 8; i += 8)
             {
                 int a = source[Unsafe.Add(ref input, i)];

@@ -10,6 +10,13 @@ namespace IspcSharp.Tests;
 internal static partial class WideKernels
 {
     [Spmd]
+    public static void Exposure(double[] input, double[] output, double exposure, int start, int end)
+    {
+        foreach (int i in Spmd.Range(start, end))
+            output[i] = 1.0 - Math.Exp(-input[i] * exposure);
+    }
+
+    [Spmd]
     public static void SaturateRange(short[] x, short[] y, short[] z, int start, int end)
     {
         foreach (int i in Spmd.Range(start, end))
@@ -118,6 +125,9 @@ public class WideDispatchTests
         Assert.Equal(wide && !prefer256 && !intel, SimdDispatch.CanWidenOffset512(8));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenOffset512(4));
         Assert.False(SimdDispatch.CanWidenOffset512(16));
+        Assert.Equal(wide && !prefer256 && !intel, SimdDispatch.CanWidenClamp512(8));
+        Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenClamp512(4));
+        Assert.False(SimdDispatch.CanWidenClamp512(16));
         Assert.Equal(wide && !prefer256 && !zen5, SimdDispatch.CanWidenUpdate512<float>(8));
         Assert.Equal(wide && !prefer256 && !zen5, SimdDispatch.CanWidenUpdate512<short>(16));
         Assert.Equal(wide && !prefer256, SimdDispatch.CanWidenUpdate512<float>(4));
@@ -148,6 +158,23 @@ public class WideDispatchTests
             Assert.Equal(expected, actual);
             WideKernels.SaturateRange_ParallelSimd(a, b, a, Start, end, chunk);
             Assert.Equal(expected, a);
+        }
+    }
+
+    [Fact]
+    public void DoubleExponentialPreservesChunkBoundsAndTail()
+    {
+        const int Start = 3, End = 65542;
+        double[] input = [.. Enumerable.Range(0, End + 5).Select(i => (i % 129 - 64) / 16.0)];
+        double[] expected = [.. input], actual = [.. input], parallel = [.. input];
+        WideKernels.Exposure(input, expected, 0.75, Start, End);
+        WideKernels.Exposure_Simd(actual, actual, 0.75, Start, End);
+        WideKernels.Exposure_ParallelSimd(input, parallel, 0.75, Start, End, 4 * VDouble.LaneCount);
+        for (int i = 0; i < input.Length; i++)
+        {
+            double tolerance = i is >= Start and < End ? 1e-12 : 0;
+            Assert.Equal(expected[i], actual[i], tolerance);
+            Assert.Equal(expected[i], parallel[i], tolerance);
         }
     }
 
@@ -300,12 +327,12 @@ public class WideDispatchTests
         Assert.DoesNotContain("__end - 4 * global::System.Runtime.Intrinsics.Vector", Kernel("Scale"));
         Assert.Contains("CanWidenUpdate512<float>(__w)", Kernel("Update"));
         Assert.Contains("CanWidenUpdate512<short>(__w)", Kernel("Saturate"));
-        foreach (string name in new[] { "Scale", "Saturate" })
-        {
-            Assert.Contains("Unsafe.Add(ref __base", Kernel(name));
-            Assert.Contains("Vector256.IsHardwareAccelerated ? 3 * (nuint)__w : (uint)__i", Kernel(name));
-            Assert.Contains("Vector256.IsHardwareAccelerated ? (uint)__i : 3 * (nuint)__w", Kernel(name));
-        }
+        Assert.Contains("CanWidenClamp512(__w)", Kernel("Scale"));
+        Assert.Contains("SimdDispatch.ClampOrdered(v, __broadcast0.V", Kernel("Scale"));
+        Assert.DoesNotContain("Unsafe.Add(ref __base", Kernel("Scale"));
+        Assert.Contains("Unsafe.Add(ref __base", Kernel("Saturate"));
+        Assert.Contains("Vector256.IsHardwareAccelerated ? 3 * (nuint)__w : (uint)__i", Kernel("Saturate"));
+        Assert.Contains("Vector256.IsHardwareAccelerated ? (uint)__i : 3 * (nuint)__w", Kernel("Saturate"));
 
         Assert.Contains("!global::System.MemoryExtensions.Overlaps<long>", shifts);
         Assert.Contains("Avx512F.ShiftLeftLogicalVariable", shifts);

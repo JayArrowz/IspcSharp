@@ -89,7 +89,8 @@ public static partial class Memory
 
         // A parallel worker may own just one chunk of a much larger output.
         bool stream = output.Length >= 1 << 21 && end - start >= 16384 && SimdDispatch.CanStream();
-        if (stream || UseAlignedBlocks<TOp>(w, end - start))
+        if (stream || (w != 8 && Vector256.IsHardwareAccelerated) ||
+            (Vector512.IsHardwareAccelerated && UseAlignedBlocks<TOp>(w, end - start)))
         {
             return AlignedBlocks<TOp>(a, b, output, start, end, gain, stream);
         }
@@ -100,8 +101,6 @@ public static partial class Memory
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool UseAlignedBlocks<TOp>(int w, int length) where TOp : struct, IFloatOperation
     {
-        if (w != 8 && Vector256.IsHardwareAccelerated)
-            return true;
         // Keep longer cached scaled updates at 256 bits on Zen 5.
         if (w == 8 && typeof(TOp) == typeof(ScaledSum) && length >= 2048)
             return SimdDispatch.CanWidenUpdate512<float>(w);

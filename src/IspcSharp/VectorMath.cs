@@ -1,7 +1,6 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.Intrinsics;
 
 namespace IspcSharp;
 
@@ -67,16 +66,7 @@ public static class VectorMath
     /// <summary>Clamp with ordered bounds, preserving the input on ties and unordered comparisons.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VFloat ClampOrdered(VFloat x, VFloat lo, VFloat hi)
-    {
-        if (SimdDispatch.Avx512FGang())
-            return new(SimdDispatch.ClampOrdered(x.V.AsVector512(), lo.V.AsVector512(), hi.V.AsVector512()).AsVector());
-        if (SimdDispatch.AvxGang())
-            return new(SimdDispatch.ClampOrdered(x.V.AsVector256(), lo.V.AsVector256(), hi.V.AsVector256()).AsVector());
-
-        // Compare/select also preserves NaNs and signed zero on NEON.
-        return new(Vector.ConditionalSelect(Vector.LessThan(x.V, lo.V), lo.V,
-            Vector.ConditionalSelect(Vector.GreaterThan(x.V, hi.V), hi.V, x.V)));
-    }
+        => new(SimdDispatch.ClampOrdered(x.V, lo.V, hi.V));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static VInt Clamp(VInt x, VInt lo, VInt hi) => Min(Max(x, lo), hi);

@@ -417,6 +417,25 @@ public class FeatureTests
         Assert.Equal(expected, actual);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OrdinaryGatherChecksUnsampledKeysAndPreservesGuards(bool shared)
+    {
+        const int Start = 3, End = Start + 32768 + 256;
+        int[] table = [13, 29, -17];
+        int[] keys = [.. Enumerable.Range(0, End).Select(i => shared ? 1 : i % 3)];
+        int[] output = new int[End + 1];
+        int interior = Start + 8192 + 1;
+        keys[interior] = 2;
+        Assert.Equal(End, Memory.Gather(table, keys, output, Start, End));
+        Assert.All(output.Take(Start), x => Assert.Equal(0, x));
+        Assert.Equal(0, output[End]);
+        Assert.Equal(keys.Skip(Start).Select(k => table[k]), output[Start..End]);
+        keys[interior] = table.Length;
+        _ = Assert.Throws<IndexOutOfRangeException>(() => Memory.Gather(table, keys, output, Start, End));
+    }
+
     [Fact]
     public void UnmaskedCoherentLookupChecksEveryIndexBeforeGather()
     {

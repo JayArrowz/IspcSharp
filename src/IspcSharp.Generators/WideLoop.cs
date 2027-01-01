@@ -21,9 +21,10 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
     private int _version = 8;
     private int _intProducts;
     private bool _variableShifts;
+    private bool _orderedClamp;
     private bool _streamUpdate;
 
-    public static string? TryEmit(ContiguousLoop plan, string fast, List<ParamInfo> parameters)
+    public static string? TryEmit(ContiguousLoop plan, ref string fast, List<ParamInfo> parameters)
     {
         var buffer = plan.Buffers.Values.First();
         if (plan.Buffers.Values.Any(p => p.ElemKind != buffer.ElemKind || p.IsUnsigned != buffer.IsUnsigned ||
@@ -45,10 +46,10 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         };
         if (SyntaxFactory.ParseStatement("{" + fast + "}") is not BlockSyntax block || block.ContainsDiagnostics)
             return null;
-        return new WideLoop(plan, parameters, element, wrapper).Emit(block);
+        return new WideLoop(plan, parameters, element, wrapper).Emit(block, ref fast);
     }
 
-    private string? Emit(BlockSyntax block)
+    private string? Emit(BlockSyntax block, ref string fast)
     {
         var body = new StringBuilder();
         string? output = null;
@@ -89,6 +90,22 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
         if (output == null)
             return null;
 
+        // Use the same validated expression tree at native width. In a
+        // four-way unroll the ARM64 JIT otherwise stops inlining the VFloat
+        // constructors and operators partway through the last copy.
+        if (_orderedClamp && _version == 8)
+        {
+            fast = body.ToString();
+            foreach (var pair in plan.Broadcasts)
+            {
+                if (pair.Value.Type == wrapper)
+                    fast = fast.Replace($"{Fixed}WIDTH.Create<float>({pair.Value.Value})", pair.Key + ".V");
+            }
+
+            fast = fast.Replace(Fixed + "WIDTH.Create<float>", "new " + Numerics + "<float>")
+                .Replace(Fixed + "WIDTH", Numerics);
+        }
+
         // Two arrays are disjoint or start at the same index. A span may instead
         // alias a later gang. Do not change load/store order in that case.
         var dst = plan.Buffers[output];
@@ -118,6 +135,7 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
             string probe = bits switch
             {
                 512 when _streamUpdate && block.Statements.Count == 1 => $"CanWidenUpdate512<{element}>",
+                512 when _orderedClamp => "CanWidenClamp512",
                 512 when offsetOnly => "CanWidenOffset512",
                 512 when _variableShifts => "CanWidenShifts512",
                 512 when _intProducts >= 2 => $"CanWidenProducts512<{element}>",
@@ -272,6 +290,7 @@ internal sealed class WideLoop(ContiguousLoop plan, List<ParamInfo> parameters, 
                     return null;
                 if (owner == "VectorMath" && name == "ClampOrdered" && values.Length == 3 && element == "float")
                 {
+                    _orderedClamp = true;
                     return $"global::IspcSharp.CompilerServices.SimdDispatch.ClampOrdered({string.Join(", ", values)})";
                 }
 

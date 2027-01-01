@@ -303,39 +303,44 @@ public static partial class Reduce
     /// Exact sum of a byte span. On x86 accumulate the eight-byte partial sums in
     /// 64-bit lanes and perform a single horizontal reduction after the loop.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long SumBytes(ReadOnlySpan<byte> source)
+        => SimdDispatch.UseWideByteSum() && source.Length >= 64 ? SumBytes512(source) : SumBytesNarrow(source);
+
+    // Keep the two-accumulator loop out of the 256-bit path on Xeon.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long SumBytes512(ReadOnlySpan<byte> source)
+    {
+        int i = 0;
+        ref byte start = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source);
+        var acc = Vector512<ulong>.Zero;
+        var second = Vector512<ulong>.Zero;
+        for (; i <= source.Length - 128; i += 128)
+        {
+            acc += Avx512BW.SumAbsoluteDifferences(
+                Vector512.LoadUnsafe(ref start, (uint)i), Vector512<byte>.Zero).AsUInt64();
+            second += Avx512BW.SumAbsoluteDifferences(
+                Vector512.LoadUnsafe(ref start, (uint)i + 64u), Vector512<byte>.Zero).AsUInt64();
+        }
+
+        acc += second;
+        if (i <= source.Length - 64)
+        {
+            acc += Avx512BW.SumAbsoluteDifferences(
+                Vector512.LoadUnsafe(ref start, (uint)i), Vector512<byte>.Zero).AsUInt64();
+            i += 64;
+        }
+
+        long sum = (long)Vector512.Sum(acc);
+        return i == source.Length ? sum : sum + SumBytesNarrow(source[i..]);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long SumBytesNarrow(ReadOnlySpan<byte> source)
     {
         int i = 0;
         long sum = 0;
         ref byte start = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source);
-        // A span has no gang width. Use the remaining full 256-bit block before the tail.
-        if (SimdDispatch.UseWideByteSum() && source.Length >= 64)
-        {
-            var acc = Vector512<ulong>.Zero;
-            var second = Vector512<ulong>.Zero;
-            for (; i <= source.Length - 128; i += 128)
-            {
-                acc += Avx512BW.SumAbsoluteDifferences(
-                    Vector512.LoadUnsafe(ref start, (uint)i), Vector512<byte>.Zero).AsUInt64();
-                second += Avx512BW.SumAbsoluteDifferences(
-                    Vector512.LoadUnsafe(ref start, (uint)i + 64u), Vector512<byte>.Zero).AsUInt64();
-            }
-
-            acc += second;
-            if (i <= source.Length - 64)
-            {
-                acc += Avx512BW.SumAbsoluteDifferences(
-                    Vector512.LoadUnsafe(ref start, (uint)i), Vector512<byte>.Zero).AsUInt64();
-                i += 64;
-            }
-
-            sum = (long)Vector512.Sum(acc);
-            // Only a wide prefix can consume the whole range here. Keep
-            // its exit test out of the native AVX2 SAD loop's prologue.
-            if (i == source.Length)
-                return sum;
-        }
-
         if (SimdDispatch.CanUseAvx2())
         {
             var acc = Vector256<ulong>.Zero;

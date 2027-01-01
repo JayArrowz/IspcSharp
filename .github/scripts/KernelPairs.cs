@@ -61,23 +61,35 @@ foreach (int padding in new[] { 0, 1, 2, 3, 4, 8, 16, 32, 128, 256 })
 
 // These large working sets are sensitive to host load. Share the initialized
 // arrays across revisions and alternate the order to expose time drift.
-foreach (var (type, method, parameter, value, calls) in new[]
-{
-    ("ByteSumBench", "SimdVByte", "N", 1 << 22, 16),
-    ("ShortSaturateMixBench", "SimdVShort", "N", 1 << 22, 4),
-    ("ShortSaturateMixBench", "GeneratedParallelSimd", "N", 1 << 22, 16),
-    ("ClampScaleBench", "GeneratedSimd", "N", 1 << 16, 512),
-    ("PackedFilterBench", "Packed", "MatchPercent", 99, 16),
-    ("RmqBuildBench", "GeneratedSimd", "N", 1 << 22, 1)
-})
+CompareFixture("ByteSumBench", "SimdVByte", 16, ("N", 1 << 22));
+CompareFixture("ByteSumBench", "GeneratedSimd", 16, ("N", 1 << 22));
+CompareFixture("ShortSaturateMixBench", "SimdVShort", 4, ("N", 1 << 22));
+CompareFixture("ShortSaturateMixBench", "GeneratedParallelSimd", 16, ("N", 1 << 22));
+CompareFixture("ClampScaleBench", "GeneratedSimd", 512, ("N", 1 << 16));
+CompareFixture("ClampScaleBench", "GeneratedParallelSimd", 128, ("N", 1 << 16));
+CompareFixture("ClampScaleBench", "GeneratedSimd", 4, ("N", 1 << 22));
+CompareFixture("PackedFilterBench", "Packed", 16, ("MatchPercent", 99));
+CompareFixture("RmqBuildBench", "GeneratedSimd", 1, ("N", 1 << 22));
+CompareFixture("FloatStreamsBench", "GeneratedSimd", 256, ("N", 1 << 16), ("Scale", true));
+CompareFixture("DoubleTonemapBench", "GeneratedSimd", 4, ("N", 1 << 20));
+CompareFixture("DoubleTonemapBench", "GeneratedParallelSimd", 6, ("N", 1 << 20));
+CompareFixture("SpatialWorkBench", "Compact", 2, ("Pattern", "Stripes"));
+CompareFixture("CoherentBranchBench", "AnyGuards", 8, ("Grouped", true));
+CompareFixture("CoherentLookupBench", "Gather", 8, ("SharedPercent", 100));
+CompareFixture("CoherentLookupBench", "Coherent", 8, ("SharedPercent", 90));
+CompareFixture("PairedTrigBench", "Separate", 2);
+
+void CompareFixture(string type, string method, int calls, params (string Name, object Value)[] parameters)
 {
     var previous = Fixture(baseline, type);
     var current = Fixture(candidate, type);
-    Set(previous, parameter, value);
+    foreach (var (name, value) in parameters)
+        Set(previous, name, value);
     Bind(previous, "Setup")();
     foreach (var field in previous.GetType().GetFields(Fields))
         Set(current, field.Name, field.GetValue(previous)!);
-    Compare($"{type}.{method},,,", Bind(previous, method), Bind(current, method), calls);
+    string argsText = string.Concat(parameters.Select(p => $" {p.Name}={p.Value}"));
+    Compare($"{type}.{method}{argsText},,,", Bind(previous, method), Bind(current, method), calls);
 }
 
 void Compare(string key, Action previous, Action current, int calls)
@@ -107,7 +119,12 @@ static object Fixture(Assembly assembly, string name)
     => Activator.CreateInstance(assembly.GetType("IspcSharp.Benchmarks." + name, throwOnError: true)!)!;
 
 static void Set(object fixture, string field, object value)
-    => fixture.GetType().GetField(field, Fields)!.SetValue(fixture, value);
+{
+    if (fixture.GetType().GetField(field, Fields) is { } info)
+        info.SetValue(fixture, value);
+    else
+        fixture.GetType().GetProperty(field, Fields)!.SetValue(fixture, value);
+}
 
 static Action Bind(object fixture, string name)
 {

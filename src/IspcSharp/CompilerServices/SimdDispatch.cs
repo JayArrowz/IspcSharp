@@ -30,11 +30,28 @@ public static partial class SimdDispatch
     public static bool CanWidenOffset512(int lanes)
         => CanWidenStream512<float>(lanes) && (lanes != 8 || !ProcessorPolicy.Settings.Prefer256BitOffsets);
 
+    /// <summary>Xeon clamp loops prefer the unrolled 256-bit path, as do float offsets.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool CanWidenClamp512(int lanes) => CanWidenOffset512(lanes);
+
     /// <summary>Choose the width for pointwise float multiply-add and saturating short addition.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool CanWidenUpdate512<T>(int lanes) where T : unmanaged
         => CanWidenStream512<T>(lanes) &&
            (lanes != Vector256<T>.Count || !ProcessorPolicy.Settings.Prefer256BitUpdates);
+
+    /// <summary>Clamp at native width, retaining the input on equal and unordered lanes.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector<float> ClampOrdered(Vector<float> value, Vector<float> lo, Vector<float> hi)
+    {
+        if (Avx512FGang())
+            return ClampOrdered(value.AsVector512(), lo.AsVector512(), hi.AsVector512()).AsVector();
+        if (AvxGang())
+            return ClampOrdered(value.AsVector256(), lo.AsVector256(), hi.AsVector256()).AsVector();
+
+        return Vector.ConditionalSelect(Vector.LessThan(value, lo), lo,
+            Vector.ConditionalSelect(Vector.GreaterThan(value, hi), hi, value));
+    }
 
     // The generated bounds are ordered literals. On x86 the second operand
     // wins unordered comparisons and equal zeros, just like the scalar branches.
@@ -100,6 +117,13 @@ public static partial class SimdDispatch
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Avx2Gang() => Avx2.IsSupported && Vector<byte>.Count == 32;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool ProbeSharedGathers() => Avx2Gang() && ProcessorPolicy.Settings.ProbeSharedGathers;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool UnrollIndependentReads()
+        => HasAdvSimdArm64() || (System.OperatingSystem.IsWindows() && Avx2Gang() && !Avx512F.IsSupported);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Avx2Gang128() => Avx2.IsSupported && Vector<byte>.Count == 16;
@@ -415,7 +439,7 @@ public static partial class SimdDispatch
         // the runtime's ISA support, including when features are disabled.
         internal readonly record struct Hints(int Samples, int MixedPer64, bool Prefer256BitStreams = false,
             bool SparseWalk = false, bool Prefer256BitProducts = false, bool Prefer256BitByteSum = false,
-            bool Prefer256BitOffsets = false, bool Prefer256BitUpdates = false);
+            bool Prefer256BitOffsets = false, bool Prefer256BitUpdates = false, bool ProbeSharedGathers = false);
 
         internal static readonly Hints Settings = Select();
 
@@ -435,7 +459,8 @@ public static partial class SimdDispatch
                 // The Xeon multiply chains are faster at 256 bits, even
                 // though compression and saturating byte arithmetic benefit
                 // from 512. SAD and single-add float maps also won at 256.
-                return new(32, 0, Prefer256BitProducts: true, Prefer256BitByteSum: true, Prefer256BitOffsets: true);
+                return new(32, 0, Prefer256BitProducts: true, Prefer256BitByteSum: true,
+                    Prefer256BitOffsets: true, ProbeSharedGathers: true);
             }
 
             // Zen 3 reaches break-even near 90% sharing. Use the family

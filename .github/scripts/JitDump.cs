@@ -49,6 +49,8 @@ foreach (var (typeName, methodName) in new[]
 {
     ("IspcSharp.Reduce", "TopK"),
     ("IspcSharp.Reduce", "SumBytes"),
+    ("IspcSharp.Reduce", "SumBytesNarrow"),
+    ("IspcSharp.Reduce", "SumBytes512"),
     ("IspcSharp.Memory", "Lookup"),
     ("IspcSharp.Memory", "MostlyShared"),
     ("IspcSharp.Memory+IntLookup", "IsLogTable"),

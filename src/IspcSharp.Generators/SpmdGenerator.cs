@@ -517,7 +517,7 @@ public sealed class SpmdGenerator : IIncrementalGenerator
             }
         }
         else if (!byteFilter && !compact && !streaming && !paramInfos.Any(p => p.IsUnsigned || p.IsHalf) && ContiguousLoop.TryCreate(body, loopVar, paramInfos, uniformPreLocals) is { } plan &&
-                 SmallEnoughToDuplicate(body, fnMap))
+                 SmallEnoughToDuplicate(body, fnMap, doubleMode))
         {
             string fast = MakeEmitter(plan).EmitStatements(body, maskExpr: null, indent: "            ");
             bool independent = explicitUnroll == 0 && profile == null && reductions.Count == 0 && !doubleMode && !longMode;
@@ -560,7 +560,8 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         if (profile == null && explicitUnroll == 0 && reductions.Count == 0 && vectorBody is
             { Contiguous: { } contiguous, Fast: { } fastBody, Bulk: null, Paired: null, Sparse: null })
         {
-            vectorBody = vectorBody with { Wide = WideLoop.TryEmit(contiguous, fastBody, paramInfos) };
+            string? wide = WideLoop.TryEmit(contiguous, ref fastBody, paramInfos);
+            vectorBody = vectorBody with { Wide = wide, Fast = fastBody };
         }
 
         vectorBody = vectorBody with { Profile = profile };
@@ -1397,10 +1398,10 @@ public sealed class SpmdGenerator : IIncrementalGenerator
         // and add constant offsets without truncating back to 32 bits.
         if (stores && k > 0)
         {
-            // For unrolled clamps and saturated adds, x86 folds a constant
+            // For saturated adds, x86 folds a constant
             // base displacement into [base + index * scale + displacement].
             // ARM64 can instead reuse base + index with fixed vector offsets.
-            if (body.Contains("VectorMath.ClampOrdered(") || body.Contains("VShort.AddSaturate("))
+            if (body.Contains("VShort.AddSaturate("))
             {
                 const string Wide = "global::System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated";
                 string offset = $"{k} * (nuint)__w";
@@ -1477,11 +1478,19 @@ public sealed class SpmdGenerator : IIncrementalGenerator
 
     // A second loop is worthwhile for cheap memory operations. Avoid duplicating
     // large expressions and expensive helpers that already dominate the access cost.
-    private static bool SmallEnoughToDuplicate(SyntaxList<StatementSyntax> body, Dictionary<string, FunctionInfo> fnMap)
+    private static bool SmallEnoughToDuplicate(SyntaxList<StatementSyntax> body, Dictionary<string, FunctionInfo> fnMap, bool doubleMode)
     {
         var memo = new Dictionary<string, int>(StringComparer.Ordinal);
         int limit = body.Any(st => st is WhileStatementSyntax) ? UnrollCostLimit :
             body.Count > 5 || body.Any(st => st is IfStatementSyntax) ? UnrollCostLimit / 2 : UnrollCostLimit / 3;
+        // A single double exponential is already too expensive to unroll,
+        // but the checked loads and stores can still be hoisted per chunk.
+        if (doubleMode && body.Count == 1 && body[0] is ExpressionStatementSyntax &&
+            body[0].DescendantNodes().OfType<InvocationExpressionSyntax>().Any(c => c.Expression.ToString() == "Math.Exp"))
+        {
+            limit += IntrinsicCost("Math.Exp");
+        }
+
         return body.Sum(st => BodyCost(st, fnMap, memo, depth: 0)) <= limit;
     }
 
