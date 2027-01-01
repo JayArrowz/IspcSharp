@@ -482,6 +482,33 @@ public class WideDispatchTests
     }
 
     [Fact]
+    public void SparseFilterKeepsEveryMaskBitInOrderAcrossBothHalves()
+    {
+        if (!Avx2.IsSupported && !Avx512F.IsSupported)
+            return;
+
+        const int Start = 3, Length = 64 * 64;
+        float[] input = [.. Enumerable.Repeat(float.NaN, Start + Length + 5)];
+        for (int block = 0; block < 64; block++)
+        {
+            int start = Start + block * 64;
+            // Exercise every position, with more than one bit set so
+            // accidentally swapping 128-bit halves cannot pass.
+            foreach (int lane in new[] { block, (block + 13) % 64, (block + 41) % 64 })
+                input[start + lane] = start + lane;
+        }
+
+        float[] expected = [.. input.Where(x => x > 0f)];
+        float[] output = [.. Enumerable.Repeat(-1f, Length + 2)];
+        var (next, written) = Memory.PackGreaterThan(input, output, 0f, Start, Start + Length, 1);
+        Assert.Equal(Start + Length, next);
+        Assert.Equal(expected.Length + 1, written);
+        Assert.Equal(expected, output[1..written]);
+        Assert.Equal(-1f, output[0]);
+        Assert.All(output.Skip(written), x => Assert.Equal(-1f, x));
+    }
+
+    [Fact]
     public void NearlyFullPackedBatchesPreserveTheUnwrittenSuffix()
     {
         for (int missing = 0; missing < 16; missing++)

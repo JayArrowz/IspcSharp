@@ -27,11 +27,15 @@ foreach (int padding in new[] { 0, 1, 2, 3, 4, 8, 16, 32, 128, 256 })
     var data = GC.AllocateArray<long>(N + padding, pinned: true);
     var counts = GC.AllocateArray<long>(N + padding, pinned: true);
     var output = GC.AllocateArray<long>(N, pinned: true);
+    // Consume the same random sequence as LaneFeatureBench.Setup,
+    // including the score and bit width between successive lanes.
     var rng = new Random(731);
     for (int i = 0; i < N; i++)
     {
         data[i] = rng.NextInt64() ^ ((long)(i & 1) << 63);
         counts[i] = rng.Next(-64, 128);
+        _ = rng.Next(-32768, 32768);
+        _ = rng.Next(1, 65);
     }
 
     foreach (var fixture in new[] { oldLane, newLane })
@@ -69,14 +73,23 @@ CompareFixture("ClampScaleBench", "GeneratedSimd", 512, ("N", 1 << 16));
 CompareFixture("ClampScaleBench", "GeneratedParallelSimd", 128, ("N", 1 << 16));
 CompareFixture("ClampScaleBench", "GeneratedSimd", 4, ("N", 1 << 22));
 CompareFixture("PackedFilterBench", "Packed", 16, ("MatchPercent", 99));
+CompareFixture("BurstPackedFilterBench", "DenseLast", 16);
+CompareFixture("GeneratedReductionBench", "GeneratedSimd", 32, ("N", 1 << 20));
+CompareFixture("RmqBuildBench", "GeneratedSimd", 1, ("N", 1 << 20));
 CompareFixture("RmqBuildBench", "GeneratedSimd", 1, ("N", 1 << 22));
+CompareFixture("SaxpyBench", "GeneratedSimd", 1, ("N", 1 << 24));
+CompareFixture("SaxpyBench", "GeneratedParallelSimd", 1, ("N", 1 << 24));
 CompareFixture("FloatStreamsBench", "GeneratedSimd", 256, ("N", 1 << 16), ("Scale", true));
 CompareFixture("DoubleTonemapBench", "GeneratedSimd", 4, ("N", 1 << 20));
 CompareFixture("DoubleTonemapBench", "GeneratedParallelSimd", 6, ("N", 1 << 20));
 CompareFixture("SpatialWorkBench", "Compact", 2, ("Pattern", "Stripes"));
 CompareFixture("CoherentBranchBench", "AnyGuards", 8, ("Grouped", true));
-CompareFixture("CoherentLookupBench", "Gather", 8, ("SharedPercent", 100));
-CompareFixture("CoherentLookupBench", "Coherent", 8, ("SharedPercent", 90));
+foreach (int percent in new[] { 0, 10, 25, 50, 75, 90, 100 })
+{
+    CompareFixture("CoherentLookupBench", "Gather", 8, ("SharedPercent", percent));
+    CompareFixture("CoherentLookupBench", "Coherent", 8, ("SharedPercent", percent));
+}
+
 CompareFixture("PairedTrigBench", "Separate", 2);
 
 void CompareFixture(string type, string method, int calls, params (string Name, object Value)[] parameters)
@@ -89,17 +102,31 @@ void CompareFixture(string type, string method, int calls, params (string Name, 
     foreach (var field in previous.GetType().GetFields(Fields))
         Set(current, field.Name, field.GetValue(previous)!);
     string argsText = string.Concat(parameters.Select(p => $" {p.Name}={p.Value}"));
-    Compare($"{type}.{method}{argsText},,,", Bind(previous, method), Bind(current, method), calls);
+    // SAXPY reads its destination. Restore the shared array outside
+    // the timer so both revisions get exactly the same starting values.
+    Action? reset = null;
+    if (type == "SaxpyBench")
+    {
+        var y = (float[])previous.GetType().GetField("_y", Fields)!.GetValue(previous)!;
+        float[] initial = (float[])y.Clone();
+        reset = () => initial.CopyTo(y, 0);
+    }
+
+    Compare($"{type}.{method}{argsText},,,", Bind(previous, method), Bind(current, method), calls, reset);
 }
 
-void Compare(string key, Action previous, Action current, int calls)
+void Compare(string key, Action previous, Action current, int calls, Action? reset = null)
 {
+    reset?.Invoke();
     previous();
+    reset?.Invoke();
     current();
     for (int pair = 0; pair < 8; pair++)
     {
         bool reverse = pair % 2 != 0;
+        reset?.Invoke();
         double first = Measure(reverse ? current : previous, calls);
+        reset?.Invoke();
         double second = Measure(reverse ? previous : current, calls);
         csv.WriteLine($"{key},{pair},{(reverse ? "candidate" : "baseline")},{calls},{(reverse ? second : first):F2},{(reverse ? first : second):F2}");
     }

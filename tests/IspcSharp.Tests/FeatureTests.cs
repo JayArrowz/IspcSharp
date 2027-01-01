@@ -436,6 +436,29 @@ public class FeatureTests
         _ = Assert.Throws<IndexOutOfRangeException>(() => Memory.Gather(table, keys, output, Start, End));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LookupHandlesMixedRegionsBetweenUniformSamples(bool coherent)
+    {
+        const int Start = 5, Length = 4 * 32768;
+        int end = Start + Length + VInt.LaneCount - 1;
+        int[] keys = new int[end];
+        int[] table = [17, 19, 23, 31];
+        int[] output = new int[end];
+        for (int i = Start + 32768; i < Start + 65536; i++)
+            keys[i] = i % table.Length;
+
+        int Gather() => coherent ? Memory.GatherCoherent(table, keys, output, Start, end)
+                                 : Memory.Gather(table, keys, output, Start, end);
+        Assert.Equal(Start + Length, Gather());
+        Assert.Equal(keys.Skip(Start).Take(Length).Select(k => table[k]), output[Start..(Start + Length)]);
+        Assert.All(output.Take(Start), x => Assert.Equal(0, x));
+        Assert.All(output.Skip(Start + Length), x => Assert.Equal(0, x));
+        keys[Start + 40961] = -1;
+        _ = Assert.Throws<IndexOutOfRangeException>(() => Gather());
+    }
+
     [Fact]
     public void UnmaskedCoherentLookupChecksEveryIndexBeforeGather()
     {

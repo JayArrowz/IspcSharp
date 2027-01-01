@@ -122,10 +122,6 @@ public static partial class SimdDispatch
     internal static bool ProbeSharedGathers() => Avx2Gang() && ProcessorPolicy.Settings.ProbeSharedGathers;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool UnrollIndependentReads()
-        => HasAdvSimdArm64() || (System.OperatingSystem.IsWindows() && Avx2Gang() && !Avx512F.IsSupported);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool Avx2Gang128() => Avx2.IsSupported && Vector<byte>.Count == 16;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

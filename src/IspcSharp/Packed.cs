@@ -278,17 +278,28 @@ public static partial class Memory
     private static unsafe (int, int) WalkSparse(float* src, float* target, float threshold, int i, int end, int dst)
     {
         var limit = Vector256.Create(threshold);
+        var order = Vector256.Create(0, 4, 1, 5, 2, 6, 3, 7);
+
         // Eight gangs fit in a single bit walk. Only visit lanes that passed.
-        static uint Matches(float* p, Vector256<float> limit)
-            => unchecked((uint)(Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p))) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 8))) << 8) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 16))) << 16) |
-                (Avx.MoveMask(Avx.CompareLessThan(limit, Avx.LoadVector256(p + 24))) << 24)));
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static uint Matches(float* p, Vector256<float> limit, Vector256<int> order)
+        {
+            // Compare masks are 0 or -1, so signed packing preserves every
+            // bit. AVX2 packs the two 128-bit halves independently. Restore
+            // lane order before extracting one mask for all 32 values.
+            var a = Avx.CompareLessThan(limit, Avx.LoadVector256(p)).AsInt32();
+            var b = Avx.CompareLessThan(limit, Avx.LoadVector256(p + 8)).AsInt32();
+            var c = Avx.CompareLessThan(limit, Avx.LoadVector256(p + 16)).AsInt32();
+            var d = Avx.CompareLessThan(limit, Avx.LoadVector256(p + 24)).AsInt32();
+            var bytes = Avx2.PackSignedSaturate(Avx2.PackSignedSaturate(a, b), Avx2.PackSignedSaturate(c, d));
+            var ordered = Avx2.PermuteVar8x32(bytes.AsInt32(), order);
+            return ordered.AsByte().ExtractMostSignificantBits();
+        }
 
         for (; i <= end - 64; i += 64)
         {
             float* p = src + i;
-            ulong hits = Matches(p, limit) | ((ulong)Matches(p + 32, limit) << 32);
+            ulong hits = Matches(p, limit, order) | ((ulong)Matches(p + 32, limit, order) << 32);
             if (BitOperations.PopCount(hits) > 16)
                 break;
 

@@ -153,13 +153,14 @@ public static partial class Memory
         end -= (end - start) % width;
         ref int input = ref MemoryMarshal.GetReference(keys);
         ref int dest = ref MemoryMarshal.GetReference(output);
-        // On Xeon, fully shared gangs also benefit from a broadcast for
-        // ordinary gathers. Sampling chooses a loop, never a key.
+        // An ordinary gather pays for at most one sample. On Xeon this
+        // keeps broadcasts for uniform keys without probing random keys
+        // again every 32K entries. LookupShared still verifies every gang.
         bool probe = coherent || SimdDispatch.ProbeSharedGathers();
         int i = start;
         while (i < end)
         {
-            int stop = i + Math.Min(32768, end - i);
+            int stop = coherent ? i + Math.Min(32768, end - i) : end;
             if (probe && MostlyShared(ref input, i, stop))
             {
                 fixed (int* ptr = source)
@@ -214,10 +215,10 @@ public static partial class Memory
         // Only sequential accesses have been validated above. Every
         // indirect access still uses the span's own bounds check.
         nint i = start;
-        if (SimdDispatch.UnrollIndependentReads())
+        if (SimdDispatch.HasAdvSimdArm64())
         {
-            // Keep two independent sets of table reads in flight. ARM64
-            // can also pair the adjacent stores.
+            // ARM64 can pair adjacent stores. On Windows AVX2 the eight
+            // live reads cost extra registers, so keep four below.
             for (; i <= stop - 8; i += 8)
             {
                 int a = source[Unsafe.Add(ref input, i)];
@@ -252,9 +253,14 @@ public static partial class Memory
         if (count < 3)
             return false;
 
-        // Reject random keys from the first few gangs, while the line is hot.
-        if (!Shared(ref input, start) && !Shared(ref input, start + width) && !Shared(ref input, start + (2 * width)))
+        // A zero budget rejects even one mixed gang. In particular,
+        // avoid probing two more gangs on the common Xeon rejection.
+        ref readonly var hints = ref SimdDispatch.ProcessorPolicy.Settings;
+        if (!Shared(ref input, start) && (hints.MixedPer64 == 0 ||
+            (!Shared(ref input, start + width) && !Shared(ref input, start + (2 * width)))))
+        {
             return false;
+        }
 
         // Sample both halves so a dense prefix cannot choose the loop for
         // the entire block.
@@ -264,7 +270,6 @@ public static partial class Memory
         // Four lanes save fewer reads per broadcast, so require more sharing.
         // With fast AVX-512 gathers a larger sample avoids rejecting
         // nearly uniform blocks by chance.
-        var hints = SimdDispatch.ProcessorPolicy.Settings;
         int half = Math.Min(hints.Samples, count / 2);
         int budget = half * hints.MixedPer64 / 32;
         for (int j = 0; j < half; j++)

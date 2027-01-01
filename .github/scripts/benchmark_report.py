@@ -123,6 +123,8 @@ class Runner:
     # results[(bench, params)][method] = Measurement
     results: dict = field(default_factory=lambda: defaultdict(dict))
     lookup_pairs: dict[int, list[float]] = field(default_factory=lambda: defaultdict(list))
+    # Each pinned layout gets its own samples. Ordinary fixtures have no offsets.
+    kernel_pairs: dict = field(default_factory=dict)
 
 
 def parse_time(cell: str) -> float | None:
@@ -246,6 +248,16 @@ def load(root: Path) -> list[Runner]:
                         parse_report(md, target)
                     if (target.runtime, target.jit, target.cores) != (runner.runtime, runner.jit, runner.cores):
                         raise ValueError(f"Recheck used a different runtime, JIT or CPU count in {folder}")
+        pairs = d / "kernel-pairs.csv"
+        if pairs.exists():
+            with pairs.open(encoding="utf-8-sig", newline="") as f:
+                for sample in csv.DictReader(f):
+                    old, new = float(sample["baseline_ns"]), float(sample["candidate_ns"])
+                    if not (0 < old < math.inf and 0 < new < math.inf):
+                        raise ValueError(f"Invalid kernel pair in {pairs}")
+                    offsets = tuple(sample[name + "_mod4096"] for name in ("data", "counts", "output"))
+                    layouts = runner.kernel_pairs.setdefault(sample["case"], {})
+                    layouts.setdefault(offsets, []).append((old, new))
         pairs = d / "lookup-pairs.csv"
         if pairs.exists():
             with pairs.open(encoding="utf-8-sig", newline="") as f:
@@ -397,6 +409,38 @@ def scaling(runners, keys, multi):
             "|---|" + "---:|" * len(runners), *rows, ""]
 
 
+def paired_change(runner, key, method):
+    bench, params = key
+    case = method if bench == "LaneFeature" else f"{bench}Bench.{method}" + "".join(
+        f" {name}={value}" for name, value in params)
+    layouts = runner.kernel_pairs.get(case)
+    if not layouts:
+        return "–"
+    ratio = statistics.median(new / old for samples in layouts.values() for old, new in samples)
+    return f"{ratio - 1:+.1%}"
+
+
+def lane_layouts(runners):
+    rows = []
+    for r in runners:
+        for method, layouts in sorted(r.kernel_pairs.items()):
+            if len(layouts) < 2:
+                continue
+            def spread(index):
+                times = [statistics.median(pair[index] for pair in samples) for samples in layouts.values()]
+                return f"{max(times) / min(times):.2f}×"
+            change = paired_change(r, ("LaneFeature", ()), method)
+            rows.append(f"| {r.label} | `{method}` | {len(layouts)} | {spread(0)} | {spread(1)} | {change} |")
+    if not rows:
+        return []
+    return ["### Lane buffer placement", "",
+            "Each revision uses the same pinned buffers for each pair. Spread divides the slowest layout's "
+            "median time by the fastest. The CSV records offsets within a 4 KiB page. "
+            "These offsets describe the paired checks only. BenchmarkDotNet allocates its own buffers.",
+            "", "| Runner | Method | Layouts | Previous spread | Current spread | Paired time change |",
+            "|---|---|---:|---:|---:|---:|", *rows, ""]
+
+
 def history(runners, keys, multi):
     if not runners or not runners[0].previous:
         return []
@@ -432,7 +476,7 @@ def history(runners, keys, multi):
                     else:
                         change, status = "–", "Missing"
                     rechecks.append(f"| {r.label} | {kernel_label(k, multi)} | `{method}` | "
-                                    f"{ratio - 1:+.1%} | {change} | {status} |")
+                                    f"{ratio - 1:+.1%} | {change} | {status} | {paired_change(r, k, method)} |")
                 if loss or gain:
                     details.append((ratio, f"| {r.label} | {kernel_label(k, multi)} | `{method}` | "
                                     f"{fmt_time(before.mean)} | {fmt_time(now.mean)} | "
@@ -444,10 +488,12 @@ def history(runners, keys, multi):
     if rechecks:
         lines += ["", "### Reverse-order checks", "",
                   "The same runner repeated flagged methods with the current revision first. "
-                  "Both columns show current versus previous time. Repeated means the slowdown "
-                  "cleared the same thresholds both times. The original measurements remain unchanged.",
-                  "", "| Runner | Kernel | Method | Original | Recheck | Result |",
-                  "|---|---|---|---:|---:|---|", *rechecks]
+                  "Repeated means the slowdown cleared the same thresholds both times. "
+                  "The last column shows the median paired time change on identical buffers "
+                  "with alternating execution order. It does not affect the result.",
+                  "", "| Runner | Kernel | Method | Original | Recheck | Result | Same buffers |",
+                  "|---|---|---|---:|---:|---|---:|", *rechecks]
+    lines += [""] + lane_layouts(runners)
     if details:
         lines += ["", "<details><summary>Changes exceeding the timing and uncertainty thresholds</summary>", "",
                   "| Runner | Kernel | Method | Previous | Current | Time change |",

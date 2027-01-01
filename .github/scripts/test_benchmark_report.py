@@ -43,13 +43,33 @@ class BenchmarkReportTests(unittest.TestCase):
                                                 "IspcSharp.Benchmarks.ExampleBench.Scalar"])
         save(self.runner / "recheck" / "previous", [100, 100, 100, 100])
         save(self.runner / "recheck", [116, 80, 101, 190])
+        (self.runner / "kernel-pairs.csv").write_text(
+            "case,data_mod4096,counts_mod4096,output_mod4096,baseline_ns,candidate_ns\n"
+            "ExampleBench.GeneratedSimd N=0,,,,100,100\n"
+            "ExampleBench.GeneratedSimd N=1,,,,100,110\n"
+            "ExampleBench.GeneratedSimd N=0,,,,200,196\n", encoding="utf-8")
         runners = report.load(self.root)
         self.assertEqual(runners[0].results[("Example", (("N", "0"),))]["GeneratedSimd"].mean, 120)
         text = report.build(runners)
-        self.assertIn("+20.0% | +16.0% | Repeated", text)
-        self.assertIn("+10.0% | -20.0% | Reversed", text)
-        self.assertIn("+25.0% | +1.0% | Inconclusive", text)
+        self.assertIn("+20.0% | +16.0% | Repeated | -1.0%", text)
+        self.assertIn("+10.0% | -20.0% | Reversed | +10.0%", text)
+        self.assertIn("+25.0% | +1.0% | Inconclusive | –", text)
         self.assertNotIn("+90.0%", text)
+
+    def test_lane_layout_spread_uses_medians_for_each_offset_triple(self):
+        self.write("Example", "| Scalar | A | 3 | 1 | 2 ns | 0 ns |\n"
+                              "| GeneratedSimd | A | 3 | 1 | 1 ns | 0 ns |\n")
+        pairs = self.runner / "kernel-pairs.csv"
+        pairs.write_text("case,data_mod4096,counts_mod4096,output_mod4096,baseline_ns,candidate_ns\n"
+                         "ShiftSimd,0,8,16,100,100\n"
+                         "ShiftSimd,0,8,16,300,300\n"
+                         "ShiftSimd,0,24,16,500,600\n", encoding="utf-8")
+        text = "\n".join(report.lane_layouts(report.load(self.root)))
+        self.assertIn("| test | `ShiftSimd` | 2 | 2.50× | 3.00× | +0.0% |", text)
+        with pairs.open("a", encoding="utf-8") as f:
+            f.write("ShiftSimd,0,8,16,0,100\n")
+        with self.assertRaisesRegex(ValueError, "Invalid kernel pair"):
+            report.load(self.root)
 
     def test_instruction_kernels_are_independent_timings(self):
         methods = ("SignedShortDot", "MixedShortDot", "RoundedMix", "MinMax",
